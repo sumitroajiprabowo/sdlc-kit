@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.13.0] - 2026-12-02
+
+### Added
+- **Existing Project & Multi-Repo Workspace Auditor (`lib/project-audit.ts`, `sdlc-kit audit`, cockpit `/audit`, `/sdlc-audit`, MCP `sdlc_audit`)**:
+  - Zero-network, bounded deterministic workspace auditor scoring SDLC readiness (`0–100`, grade `A–D`) across single repositories and multi-repo root folders (`--repo <name>` filter, `--json`).
+  - Reports prioritized `P0` / `P1` / `P2` findings across unignored `.env` files, redacted secret signatures, missing CI/CD or tests/lint/lockfiles, oversized `AGENTS.md`/`CLAUDE.md` (`>4 KB`), unpinned `curl | sh` & `:latest` container tags, and destructive SQL migrations without Expand-Contract safety notes.
+  - Added `/sdlc-audit` AI slash command (`commands/sdlc-audit.md`) pairing `sdlc-kit audit --json` with targeted checklist inspection.
+- **Cross-Project Issue Scanner & Triage (`lib/issues-scanner.ts`, `sdlc-kit issues`, cockpit `/issues`, `/sdlc-issues`, MCP `sdlc_issues`)**:
+  - Auto-detects GitHub (`gh` + enterprise `GH_HOST`) and GitLab (`glab` + self-hosted `GITLAB_HOST`) git remotes plus local `.claude/tasks/` items across single repositories and multi-repo root directories (`--repo`, `--label`, `--milestone`, `--assignee`, `--search`, `--state`, `--limit`, `--json`).
+  - Infers suggested workflow (`hotfix` / `bugfix` / `feature`) and scope (`S` / `M` / `L`), supports interactive arrow-key issue picking (`sdlc-kit issues --pick` / cockpit `/issues pick`) to initialize runs directly, and adds `/sdlc-issues` (`commands/sdlc-issues.md`; `13` total slash commands, `24` cockpit commands, `11` MCP tools).
+
+### Fixed
+- **Narrow-Terminal TUI Redraw Clamping (`lib/tui.ts`, `lib/app-shell.ts`)**:
+  - Added ANSI-aware `stripAnsi`, `truncateAnsi`, and `countVisualRows` so `tuiSelect`, `tuiConfirm`, `withSpinner`, and live `/` dropdowns clamp lines to `columns - 1` (with compact `<92`-col hints) and count physical wrapped rows, eliminating header duplication on 80-column terminals.
+- **Animated README SVGs (`assets/demo.svg`, `assets/app-cli-demo.svg`, `assets/orchestrator-demo.svg`)**:
+  - Eliminated right-edge text clipping, `/` prompt cursor overlap, and blank `t=0` frames, and updated visuals for `v0.13.0`, `/audit`, `/issues`, `13` slash commands, `24` cockpit commands, and `11` MCP tools.
+
 ## [0.12.0] - 2026-12-01
 
 ### Added

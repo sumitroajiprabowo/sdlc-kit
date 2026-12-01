@@ -964,6 +964,18 @@ const CLI_SLASH_COMMANDS: readonly SlashCommandEntry[] = [
     usage: 'sdlc-kit inspect',
   },
   {
+    command: '/audit',
+    description: 'Audit existing project or multi-repo workspace SDLC readiness, security & CI/CD',
+    kind: 'cli',
+    usage: 'sdlc-kit audit [path] [--repo <name>] [--json]',
+  },
+  {
+    command: '/issues',
+    description: 'List & triage open issues across single project or multi-repo root workspace',
+    kind: 'cli',
+    usage: 'sdlc-kit issues [path] [--repo <name>] [--label <tag>] [--pick] [--json]',
+  },
+  {
     command: '/help',
     description: 'Show CLI flags and slash command reference',
     kind: 'cli',

@@ -26,7 +26,7 @@
 <rect width="880" height="470" rx="12" fill="#0d1117" stroke="#30363d"/>
 <rect width="880" height="36" rx="12" fill="#161b22"/><rect y="24" width="880" height="12" fill="#161b22"/>
 <circle cx="22" cy="18" r="5" fill="#ff5f56"/><circle cx="40" cy="18" r="5" fill="#ffbd2e"/><circle cx="58" cy="18" r="5" fill="#27c93f"/>
-<text x="440" y="22" text-anchor="middle" style="font-size:11.5px;fill:#8b949e">sdlc-kit v0.12.0 - Multi-LLM Orchestrator (12 CLIs · parallel DAG · MCP)</text>
+<text x="440" y="22" text-anchor="middle" style="font-size:11.5px;fill:#8b949e">sdlc-kit v0.13.0 - Multi-LLM Orchestrator (12 CLIs · /audit · /issues · MCP)</text>
 
 <!-- Row 1: Plan & Design Debate -->
 <text x="24" y="56" class="sub" style="font-weight:700;fill:#58a6ff">PHASE 1 · PLAN &amp; DESIGN REVIEW</text>
@@ -34,7 +34,7 @@
 
 <rect class="box p1" x="24" y="66" width="190" height="58" rx="8"/>
 <text x="36" y="86" class="lbl" style="fill:#10b981">Phase 0 · Init</text>
-<text x="36" y="101" class="sub">sdlc /init · --inspect</text>
+<text x="36" y="101" class="sub">/audit · /issues · init</text>
 <text x="36" y="115" class="sub" style="fill:#3fb950">12 CLIs · sha256 [OK]</text>
 
 <rect class="box p2" x="238" y="66" width="190" height="58" rx="8"/>
@@ -110,5 +110,5 @@
 <rect x="24" y="384" width="832" height="58" rx="8" fill="#161b22" stroke="#30363d"/>
 <circle class="dot" cx="42" cy="413" r="5" fill="#10b981"/>
 <text x="56" y="406" class="sub" style="fill:#c9d1d9" xml:space="preserve">Guards: <tspan fill="#10b950">12 CLIs + effort</tspan> · <tspan fill="#10b981">multi-repo OK</tspan> · <tspan fill="#10b981">sha256 baselines</tspan> · <tspan fill="#d29922">budget cap</tspan> · <tspan fill="#d29922">breaker (2x)</tspan></text>
-<text x="56" y="426" class="sub" style="fill:#c9d1d9" xml:space="preserve">Cockpit &amp; MCP: <tspan fill="#bc8cff">/run --all</tspan> · <tspan fill="#bc8cff">/dag</tspan> · <tspan fill="#bc8cff">/board</tspan> · <tspan fill="#bc8cff">/stats</tspan> · <tspan fill="#39c5cf">sdlc-kit mcp (9 stdio tools)</tspan></text>
+<text x="56" y="426" class="sub" style="fill:#c9d1d9" xml:space="preserve">Cockpit &amp; MCP: <tspan fill="#bc8cff">/audit</tspan> · <tspan fill="#bc8cff">/issues</tspan> · <tspan fill="#bc8cff">/run --all</tspan> · <tspan fill="#bc8cff">/dag</tspan> · <tspan fill="#39c5cf">sdlc-kit mcp (11 tools)</tspan></text>
 </svg>

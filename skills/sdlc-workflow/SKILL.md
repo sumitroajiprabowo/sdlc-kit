@@ -9,7 +9,7 @@ license: MIT
 ## Command Loop
 
 ```text
-/sdlc-spec (big features, approve) → /sdlc-start #id (size S/M/L)
+/sdlc-audit (brownfield/multi-repo) → /sdlc-issues (triage) → /sdlc-spec (big features) → /sdlc-start #id (S/M/L)
   → (complex task: use strong Planner model → approve)
   → Fast Executor model + targeted tests
   → ctx ≥70%: /sdlc-handoff → /clear → /sdlc-pickup   (personal)

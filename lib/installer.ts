@@ -53,6 +53,16 @@ export interface InstallerOptions {
   worktreeClean?: string;
   stats?: boolean;
   mcp?: boolean;
+  audit?: boolean | string;
+  issues?: boolean | string;
+  repo?: string;
+  label?: string;
+  milestone?: string;
+  assignee?: string;
+  search?: string;
+  state?: 'open' | 'closed' | 'all';
+  limit?: number;
+  pick?: boolean;
   rerunFrom?: { dir: string; step: string };
   from?: string;
   reason?: string;
@@ -216,6 +226,16 @@ export function parseArgs(argv: string[]): InstallerOptions {
   let worktreeClean: string | undefined;
   let stats: boolean | undefined;
   let mcp: boolean | undefined;
+  let audit: boolean | string | undefined;
+  let issues: boolean | string | undefined;
+  let repo: string | undefined;
+  let label: string | undefined;
+  let milestone: string | undefined;
+  let assignee: string | undefined;
+  let search: string | undefined;
+  let state: 'open' | 'closed' | 'all' | undefined;
+  let limit: number | undefined;
+  let pick: boolean | undefined;
   let rerunFrom: { dir: string; step: string } | undefined;
   let from: string | undefined;
   let reason: string | undefined;
@@ -384,6 +404,64 @@ export function parseArgs(argv: string[]): InstallerOptions {
       case '--mcp':
         mcp = true;
         break;
+      case 'audit':
+      case '/audit':
+      case '--audit': {
+        const next = argv[i + 1];
+        if (next && !next.startsWith('-')) {
+          audit = next;
+          i += 1;
+        } else {
+          audit = true;
+        }
+        break;
+      }
+      case 'issues':
+      case '/issues':
+      case '--issues': {
+        const next = argv[i + 1];
+        if (next && !next.startsWith('-')) {
+          issues = next;
+          i += 1;
+        } else {
+          issues = true;
+        }
+        break;
+      }
+      case '--repo':
+        repo = takeValue('--repo');
+        break;
+      case '--label':
+        label = takeValue('--label');
+        break;
+      case '--milestone':
+        milestone = takeValue('--milestone');
+        break;
+      case '--assignee':
+        assignee = takeValue('--assignee');
+        break;
+      case '--search':
+        search = takeValue('--search');
+        break;
+      case '--state': {
+        const s = takeValue('--state').toLowerCase();
+        if (s !== 'open' && s !== 'closed' && s !== 'all') {
+          throw new Error('--state must be open, closed, or all');
+        }
+        state = s;
+        break;
+      }
+      case '--limit': {
+        const n = Number.parseInt(takeValue('--limit'), 10);
+        if (!Number.isFinite(n) || n <= 0) {
+          throw new Error('--limit must be a positive integer');
+        }
+        limit = n;
+        break;
+      }
+      case '--pick':
+        pick = true;
+        break;
       case '--json':
         json = true;
         break;
@@ -449,6 +527,21 @@ export function parseArgs(argv: string[]): InstallerOptions {
   if (base !== undefined && checkPaths === undefined && worktreeSetup === undefined) {
     throw new Error('--base requires --check-paths <wt> or --worktree-setup <dir>');
   }
+  if (repo !== undefined && audit === undefined && issues === undefined) {
+    throw new Error('--repo requires audit or issues');
+  }
+  if (
+    (label !== undefined ||
+      milestone !== undefined ||
+      assignee !== undefined ||
+      search !== undefined ||
+      state !== undefined ||
+      limit !== undefined ||
+      pick !== undefined) &&
+    issues === undefined
+  ) {
+    throw new Error('--label, --milestone, --assignee, --search, --state, --limit, and --pick require issues');
+  }
 
   return {
     targets: [...targets],
@@ -469,6 +562,16 @@ export function parseArgs(argv: string[]): InstallerOptions {
     ...(worktreeClean !== undefined ? { worktreeClean } : {}),
     ...(stats !== undefined ? { stats } : {}),
     ...(mcp !== undefined ? { mcp } : {}),
+    ...(audit !== undefined ? { audit } : {}),
+    ...(issues !== undefined ? { issues } : {}),
+    ...(repo !== undefined ? { repo } : {}),
+    ...(label !== undefined ? { label } : {}),
+    ...(milestone !== undefined ? { milestone } : {}),
+    ...(assignee !== undefined ? { assignee } : {}),
+    ...(search !== undefined ? { search } : {}),
+    ...(state !== undefined ? { state } : {}),
+    ...(limit !== undefined ? { limit } : {}),
+    ...(pick !== undefined ? { pick } : {}),
     ...(rerunFrom !== undefined ? { rerunFrom } : {}),
     ...(from !== undefined ? { from } : {}),
     ...(reason !== undefined ? { reason } : {}),

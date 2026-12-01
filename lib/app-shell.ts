@@ -8,7 +8,9 @@ import { buildDispatchCommand, resolveSpawnCommand } from './cli-discovery.js';
 import { inspectContext } from './context-inspector.js';
 import { runDoctor } from './doctor.js';
 import { parseArgs, runInstall } from './installer.js';
+import { formatIssuesReport, scanWorkspaceIssues } from './issues-scanner.js';
 import { DEFAULT_PACKAGE_ROOT, readPackageVersion } from './manifest.js';
+import { auditWorkspace, formatAuditReport } from './project-audit.js';
 import {
   approveGate,
   collectRunStats,
@@ -28,7 +30,7 @@ import {
   SetupCancelledError,
   type SlashCommandEntry,
 } from './team-setup.js';
-import { countVisualRows, createStyle, isInteractiveTty, truncateAnsi, withSpinner } from './tui.js';
+import { countVisualRows, createStyle, isInteractiveTty, truncateAnsi, tuiSelect, withSpinner } from './tui.js';
 
 export interface AppBannerInfo {
   version: string;
@@ -98,6 +100,18 @@ const APP_SLASH_COMMANDS: readonly SlashCommandEntry[] = [
     description: 'Inspect workspace stacks, scripts, profiles & multi-repo child repos',
     kind: 'cli',
     usage: '/inspect',
+  },
+  {
+    command: '/audit',
+    description: 'Audit existing project or multi-repo workspace SDLC readiness, security & CI/CD',
+    kind: 'cli',
+    usage: '/audit [repo] [--json]',
+  },
+  {
+    command: '/issues',
+    description: 'List & triage open issues across single or multi-repo workspace (/issues [pick|--repo <name>])',
+    kind: 'cli',
+    usage: '/issues [pick] [--repo <name>] [--label <tag>] [--search <q>] [--json]',
   },
   {
     command: '/status',
@@ -179,7 +193,7 @@ const APP_SLASH_COMMANDS: readonly SlashCommandEntry[] = [
   },
   {
     command: '/install',
-    description: 'Install or update skills & 11 slash commands (--claude|--codex|--copilot|--all)',
+    description: 'Install or update skills & 13 slash commands (--claude|--codex|--copilot|--all)',
     kind: 'cli',
     usage: '/install [--claude|--codex|--antigravity|--copilot|--gemini|--opencode|--all|--project]',
   },
@@ -218,6 +232,8 @@ const COMMANDS_WITH_ARGS = new Set([
   '/status',
   '/team',
   '/refresh',
+  '/audit',
+  '/issues',
 ]);
 
 /**
@@ -706,6 +722,87 @@ export async function executeShellCommand(rawLine: string, ctx: AppShellContext)
       }
     } else {
       ctx.write(`Scripts: ${JSON.stringify(summary.commands)}`);
+    }
+    return 'continue';
+  }
+
+  if (cmd === '/audit') {
+    try {
+      const wantJson = args.includes('--json');
+      const repoIdx = args.indexOf('--repo');
+      const repoArg = repoIdx !== -1 ? args[repoIdx + 1] : args.find((a) => !a.startsWith('-'));
+      const report = auditWorkspace(ctx.cwd, { ...(repoArg ? { repo: repoArg } : {}) });
+      if (wantJson) {
+        ctx.write(JSON.stringify(report, null, 2));
+      } else {
+        ctx.write(formatAuditReport(report, Boolean(ctx.output?.isTTY)));
+      }
+    } catch (err) {
+      ctx.write(`Error: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    return 'continue';
+  }
+
+  if (cmd === '/issues') {
+    try {
+      const wantJson = args.includes('--json');
+      const wantPick = args.includes('pick') || args.includes('--pick');
+      const takeFlag = (flag: string): string | undefined => {
+        const idx = args.indexOf(flag);
+        return idx !== -1 ? args[idx + 1] : undefined;
+      };
+      const repoOpt = takeFlag('--repo');
+      const labelOpt = takeFlag('--label');
+      const milestoneOpt = takeFlag('--milestone');
+      const searchOpt = takeFlag('--search');
+      const stateRaw = takeFlag('--state');
+      const stateOpt = stateRaw === 'closed' || stateRaw === 'all' ? stateRaw : 'open';
+
+      const report = scanWorkspaceIssues(ctx.cwd, {
+        state: stateOpt,
+        ...(repoOpt ? { repo: repoOpt } : {}),
+        ...(labelOpt ? { label: labelOpt } : {}),
+        ...(milestoneOpt ? { milestone: milestoneOpt } : {}),
+        ...(searchOpt ? { search: searchOpt } : {}),
+      });
+
+      if (wantJson) {
+        ctx.write(JSON.stringify(report, null, 2));
+        return 'continue';
+      }
+
+      ctx.write(formatIssuesReport(report, Boolean(ctx.output?.isTTY)));
+
+      if (wantPick && report.issues.length > 0 && isInteractiveTty(ctx.input, ctx.output)) {
+        const pickedKey = await tuiSelect({
+          title: 'Select issue to initialize run',
+          options: report.issues.map((item, idx) => ({
+            label: `${item.repo} ${item.id} — ${item.title}`,
+            value: String(idx),
+            hint: `[${item.suggestedWorkflow} · ${item.suggestedSize}]`,
+          })),
+          ...(ctx.input ? { input: ctx.input } : {}),
+          ...(ctx.output ? { output: ctx.output } : {}),
+        });
+        const chosen = report.issues[Number.parseInt(pickedKey, 10)];
+        if (chosen) {
+          const cleanId = chosen.id.replace(/^#/, 'issue-').replace(/[^a-zA-Z0-9_-]/g, '-');
+          const slug = report.mode === 'multi-repo' ? `${chosen.repo}-${cleanId}` : cleanId;
+          const taskDir = resolveTaskDir(ctx.cwd, slug);
+          const initRes = initRun(taskDir, chosen.suggestedWorkflow, {
+            cwd: ctx.cwd,
+            homeDir: ctx.homeDir,
+            packageRoot: ctx.packageRoot,
+          });
+          ctx.write(`Initialized ${initRes.workflow} run "${slug}" at ${initRes.runPath}. Next: /run ${slug} --all`);
+        }
+      }
+    } catch (err) {
+      if (err instanceof SetupCancelledError) {
+        ctx.write('Issue selection cancelled.');
+      } else {
+        ctx.write(`Error: ${err instanceof Error ? err.message : String(err)}`);
+      }
     }
     return 'continue';
   }

@@ -13,12 +13,12 @@ text{font:13px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;fill:#c9d1d9
 <rect width="800" height="520" rx="12" fill="#0d1117" stroke="#30363d"/>
 <rect width="800" height="38" rx="12" fill="#161b22"/><rect y="26" width="800" height="12" fill="#161b22"/>
 <circle cx="24" cy="19" r="6" fill="#ff5f56"/><circle cx="44" cy="19" r="6" fill="#ffbd2e"/><circle cx="64" cy="19" r="6" fill="#27c93f"/>
-<text x="400" y="24" text-anchor="middle" class="dim" style="font-size:12px">sdlc - Interactive SDLC Cockpit (22 built-in + 11 /sdlc-* commands)</text>
+<text x="400" y="24" text-anchor="middle" class="dim" style="font-size:12px">sdlc - Interactive SDLC Cockpit (24 built-in + 13 /sdlc-* commands)</text>
 
 <!-- Status Banner -->
 <g class="s1">
   <rect x="24" y="52" width="752" height="82" rx="8" fill="#11161d" stroke="#1f6feb" stroke-width="1.2"/>
-  <text x="40" y="75" xml:space="preserve"><tspan fill="#39c5cf" style="font-weight:700">sdlc-kit</tspan><tspan class="dim"> v0.12.0  ·  Interactive SDLC Cockpit</tspan></text>
+  <text x="40" y="75" xml:space="preserve"><tspan fill="#39c5cf" style="font-weight:700">sdlc-kit</tspan><tspan class="dim"> v0.13.0  ·  Interactive SDLC Cockpit</tspan></text>
   <text x="40" y="97" class="sm" xml:space="preserve"><tspan class="dim">Workspace: </tspan><tspan fill="#3fb950">multi-repo</tspan><tspan class="dim"> (2 repos)  ·  Team: </tspan><tspan fill="#c9d1d9">.sdlc/team.json (7 roles)</tspan></text>
   <text x="40" y="119" class="sm" xml:space="preserve"><tspan class="dim">Active runs: </tspan><tspan fill="#c9d1d9">invoice (feature · 6/9 done)  ·  </tspan><tspan class="dim">CLIs: </tspan><tspan fill="#c9d1d9">12 supported</tspan></text>
 </g>
@@ -29,13 +29,13 @@ text{font:13px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;fill:#c9d1d9
   <rect class="cur" x="128" y="147" width="8" height="15"/>
   <rect x="24" y="174" width="752" height="172" rx="8" fill="#161b22" stroke="#30363d"/>
   <rect x="32" y="182" width="736" height="25" rx="5" fill="#1f6feb" opacity="0.24"/>
-  <text x="40" y="199" class="sm" xml:space="preserve"><tspan fill="#58a6ff" style="font-weight:700">&gt; /run        </tspan><tspan fill="#c9d1d9">Execute step or parallel DAG wave (--all) until gate</tspan></text>
-  <text x="40" y="223" class="sm" xml:space="preserve"><tspan fill="#bc8cff">  /init       </tspan><tspan class="dim">One-command onboarding: skills, scaffold, team, doctor</tspan></text>
-  <text x="40" y="246" class="sm" xml:space="preserve"><tspan fill="#bc8cff">  /team       </tspan><tspan class="dim">4-step arrow-key wizard (role &gt; CLI &gt; model &gt; effort)</tspan></text>
-  <text x="40" y="269" class="sm" xml:space="preserve"><tspan fill="#bc8cff">  /dag        </tspan><tspan class="dim">Visual DAG pipeline, step statuses, dissents &amp; cost</tspan></text>
-  <text x="40" y="292" class="sm" xml:space="preserve"><tspan fill="#bc8cff">  /board      </tspan><tspan class="dim">Colorized inter-role board.md · /logs · /stats</tspan></text>
-  <text x="40" y="315" class="sm" xml:space="preserve"><tspan fill="#bc8cff">  /sdlc-start </tspan><tspan class="dim">Start a task cleanly (11 /sdlc-* AI workflow refs)</tspan></text>
-  <text x="40" y="338" style="font-size:11px" class="dim" xml:space="preserve">Arrows: navigate · Tab: complete · Enter: run · Esc: close (22 built-in + 11 /sdlc-*)</text>
+  <text x="40" y="199" class="sm" xml:space="preserve"><tspan fill="#58a6ff" style="font-weight:700">&gt; /audit      </tspan><tspan fill="#c9d1d9">Audit project or multi-repo workspace SDLC readiness &amp; security</tspan></text>
+  <text x="40" y="223" class="sm" xml:space="preserve"><tspan fill="#bc8cff">  /issues     </tspan><tspan class="dim">List &amp; triage GitHub/GitLab/local issues across repos (pick)</tspan></text>
+  <text x="40" y="246" class="sm" xml:space="preserve"><tspan fill="#bc8cff">  /run        </tspan><tspan class="dim">Execute step or parallel DAG wave (--all) until gate</tspan></text>
+  <text x="40" y="269" class="sm" xml:space="preserve"><tspan fill="#bc8cff">  /team       </tspan><tspan class="dim">4-step arrow-key wizard (role &gt; CLI &gt; model &gt; effort)</tspan></text>
+  <text x="40" y="292" class="sm" xml:space="preserve"><tspan fill="#bc8cff">  /dag        </tspan><tspan class="dim">Visual DAG pipeline · /board · /logs · /stats</tspan></text>
+  <text x="40" y="315" class="sm" xml:space="preserve"><tspan fill="#bc8cff">  /sdlc-audit </tspan><tspan class="dim">Deep AI audit &amp; /sdlc-issues triage (13 /sdlc-* refs)</tspan></text>
+  <text x="40" y="338" style="font-size:11px" class="dim" xml:space="preserve">Arrows: navigate · Tab: complete · Enter: run · Esc: close (24 built-in + 13 /sdlc-*)</text>
 </g>
 
 <!-- Bottom Live Panel (populated at t=0 + streaming parallel wave) -->

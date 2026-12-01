@@ -7,7 +7,9 @@ import { runAppShell } from '../lib/app-shell.js';
 import { checkRun, loadRoster } from '../lib/check-run.js';
 import { inspectContext } from '../lib/context-inspector.js';
 import { DEFAULT_PACKAGE_ROOT, parseArgs, runDoctor, runInstall } from '../lib/installer.js';
+import { formatIssuesReport, scanWorkspaceIssues } from '../lib/issues-scanner.js';
 import { startMcpServer } from '../lib/mcp-server.js';
+import { auditWorkspace, formatAuditReport } from '../lib/project-audit.js';
 import {
   approveGate,
   cleanRoleWorktrees,
@@ -23,7 +25,7 @@ import {
   verifyOwnedPaths,
 } from '../lib/run-engine.js';
 import { detectClisWithModels, runSlashPalette, runTeamSetup, SetupCancelledError } from '../lib/team-setup.js';
-import { isInteractiveTty } from '../lib/tui.js';
+import { isInteractiveTty, tuiSelect } from '../lib/tui.js';
 
 const HELP_TEXT = `sdlc-kit — SDLC skills, slash commands & multi-agent orchestrator protocol
 
@@ -33,9 +35,9 @@ Usage:
   npx github:sumitroajiprabowo/sdlc-kit [options]
 
 Targets (auto-detected if omitted):
-  --claude            Install skills, 11 slash commands & 2 subagents to ~/.claude/
-  --codex             Install skills to ~/.agents/skills/ and 11 $sdlc-* skills to ~/.codex/skills/
-  --antigravity       Install skills to ~/.agents/skills/ and 11 /sdlc-* skills to ~/.gemini/config/skills/
+  --claude            Install skills, 13 slash commands & 2 subagents to ~/.claude/
+  --codex             Install skills to ~/.agents/skills/ and 13 $sdlc-* skills to ~/.codex/skills/
+  --antigravity       Install skills to ~/.agents/skills/ and 13 /sdlc-* skills to ~/.gemini/config/skills/
   --cursor            Install skills & commands to ~/.cursor/
   --opencode          Install skills to ~/.agents/skills/ and commands to ~/.config/opencode/commands/
   --copilot           Install skills to ~/.agents/skills/ and commands to ~/.copilot/commands/
@@ -48,7 +50,7 @@ Options:
   --install           Run installer directly (auto-runs in non-TTY or when target flags are passed)
   --optimize          (With --claude) Add opusplan, 200k cap, tool search & statusline (ctx %, cost, tokens) to ~/.claude/settings.json (keeps your existing values)
   --doctor            Run a read-only health & token-efficiency audit
-  --json              Output JSON for --doctor, --check-run, or --run-status
+  --json              Output JSON for --doctor, audit, issues, stats, --check-run, or --run-status
   --no-orchestrator   Skip installing the multi-agent sdlc-orchestrator skill
   --dry-run           Preview planned changes without writing files
   --uninstall         Remove sdlc-kit managed files from selected targets (skips files you edited)
@@ -59,13 +61,15 @@ Options:
 Orchestration CLI:
   app     | --app                   Launch interactive SDLC App CLI (banner + live / commands)
   inspect | --inspect               Inspect current repo stack, scripts, profiles & CI/E2E
+  audit   | --audit [dir]           Audit existing project or multi-repo workspace (--repo <name>, --json)
+  issues  | --issues [dir]          List & triage GitHub/GitLab/local issues across repos (--repo, --label, --pick, --json)
   clis    | --detect-clis           Detect installed AI CLIs & available models as JSON
   team    | --setup-team [-p|-g]    Interactive wizard to configure team.json (--role, --no-probe, --dry-run, --force)
   refresh | /refresh [-p|-g]        Refresh detected CLIs, models & team.json (confirms overwrite)
   /       | commands                Show interactive slash command reference palette (English)
   doctor  | --doctor                Run read-only health & token-efficiency audit
   stats   | --stats                 Show cumulative tokens, cost & sendbacks (--json)
-  mcp     | --mcp                   Start zero-dependency stdio MCP server (9 tools)
+  mcp     | --mcp                   Start zero-dependency stdio MCP server (11 tools)
   --init-run <dir>                  Initialize orchestration workspace (--workflow <name>)
   --prepare-step <dir> <step>       Record artifact baselines & build scoped step brief
   --run-step <dir> <step>           Execute a script, owner, panel, or agent step (--role, --force)
@@ -124,6 +128,8 @@ async function main(): Promise<void> {
       }
       if (picked.command === '/doctor') parsed.doctor = true;
       else if (picked.command === '/inspect') parsed.inspect = true;
+      else if (picked.command === '/audit') parsed.audit = true;
+      else if (picked.command === '/issues') parsed.issues = true;
       else if (picked.command === '/clis') parsed.detectClis = true;
       else if (picked.command === '/team') parsed.setupTeam = true;
       else if (picked.command === '/refresh') {
@@ -179,6 +185,69 @@ async function main(): Promise<void> {
 
   if (parsed.inspect) {
     console.log(JSON.stringify(inspectContext(process.cwd()), null, 2));
+    return;
+  }
+
+  if (parsed.audit !== undefined) {
+    try {
+      const targetDir = typeof parsed.audit === 'string' ? path.resolve(parsed.audit) : process.cwd();
+      const report = auditWorkspace(targetDir, { ...(parsed.repo ? { repo: parsed.repo } : {}) });
+      if (parsed.json) {
+        console.log(JSON.stringify(report, null, 2));
+      } else {
+        console.log(formatAuditReport(report, Boolean(process.stdout.isTTY)));
+      }
+    } catch (err) {
+      console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
+      process.exitCode = 1;
+    }
+    return;
+  }
+
+  if (parsed.issues !== undefined) {
+    try {
+      const targetDir = typeof parsed.issues === 'string' ? path.resolve(parsed.issues) : process.cwd();
+      const report = scanWorkspaceIssues(targetDir, {
+        ...(parsed.repo ? { repo: parsed.repo } : {}),
+        ...(parsed.label ? { label: parsed.label } : {}),
+        ...(parsed.milestone ? { milestone: parsed.milestone } : {}),
+        ...(parsed.assignee ? { assignee: parsed.assignee } : {}),
+        ...(parsed.search ? { search: parsed.search } : {}),
+        ...(parsed.state ? { state: parsed.state } : {}),
+        ...(parsed.limit ? { limit: parsed.limit } : {}),
+      });
+      if (parsed.json) {
+        console.log(JSON.stringify(report, null, 2));
+        return;
+      }
+      console.log(formatIssuesReport(report, Boolean(process.stdout.isTTY)));
+
+      if (parsed.pick && report.issues.length > 0 && isInteractiveTty()) {
+        const pickedIdx = await tuiSelect({
+          title: 'Select issue to initialize run',
+          options: report.issues.map((item, idx) => ({
+            label: `${item.repo} ${item.id} — ${item.title}`,
+            value: String(idx),
+            hint: `[${item.suggestedWorkflow} · ${item.suggestedSize}]`,
+          })),
+        });
+        const chosen = report.issues[Number.parseInt(pickedIdx, 10)];
+        if (chosen) {
+          const cleanId = chosen.id.replace(/^#/, 'issue-').replace(/[^a-zA-Z0-9_-]/g, '-');
+          const slug = report.mode === 'multi-repo' ? `${chosen.repo}-${cleanId}` : cleanId;
+          const taskDir = path.join(targetDir, '.claude', 'tasks', slug);
+          const initRes = initRun(taskDir, chosen.suggestedWorkflow, { cwd: targetDir });
+          console.log(`Initialized ${initRes.workflow} run "${slug}" at ${initRes.runPath}`);
+        }
+      }
+    } catch (err) {
+      if (err instanceof SetupCancelledError) {
+        process.exitCode = 130;
+        return;
+      }
+      console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
+      process.exitCode = 1;
+    }
     return;
   }
 

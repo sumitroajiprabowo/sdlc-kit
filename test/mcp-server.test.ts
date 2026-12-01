@@ -37,7 +37,22 @@ test('handleMcpMessage supports initialize, ping, tools/list, and tools/call', (
 
   const list = handleMcpMessage({ jsonrpc: '2.0', id: 3, method: 'tools/list' }, ctx);
   const tools = (list?.result as { tools?: typeof MCP_TOOLS } | undefined)?.tools ?? [];
-  assert.equal(tools.length, 9);
+  assert.equal(tools.length, 11);
+
+  const auditCall = handleMcpMessage(
+    { jsonrpc: '2.0', id: 40, method: 'tools/call', params: { name: 'sdlc_audit', arguments: {} } },
+    ctx,
+  );
+  const auditText = (auditCall?.result as { content?: Array<{ text: string }> } | undefined)?.content?.[0]?.text ?? '';
+  assert.ok(auditText.includes('"score"'));
+
+  const issuesCall = handleMcpMessage(
+    { jsonrpc: '2.0', id: 41, method: 'tools/call', params: { name: 'sdlc_issues', arguments: {} } },
+    ctx,
+  );
+  const issuesText =
+    (issuesCall?.result as { content?: Array<{ text: string }> } | undefined)?.content?.[0]?.text ?? '';
+  assert.ok(issuesText.includes('"reposScanned"'));
 
   const inspectCall = handleMcpMessage(
     { jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'sdlc_inspect', arguments: {} } },

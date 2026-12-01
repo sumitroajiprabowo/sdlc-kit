@@ -34,8 +34,8 @@ test('getAppSlashCommands and filterAppCommands provide English slash command au
   const cmds = getAppSlashCommands(DEFAULT_PACKAGE_ROOT);
   const cliCmds = cmds.filter((c) => c.kind === 'cli');
   const wfCmds = cmds.filter((c) => c.kind === 'workflow');
-  assert.equal(cliCmds.length, 22);
-  assert.equal(wfCmds.length, 11);
+  assert.equal(cliCmds.length, 24);
+  assert.equal(wfCmds.length, 13);
   assert.ok(cmds.every((c) => c.description.trim().length > 10));
 
   assert.equal(filterAppCommands(cmds, '/').length, cmds.length);
@@ -167,8 +167,10 @@ test('executeShellCommand and runAppShell run cockpit commands end-to-end', asyn
   const script = [
     '/help',
     '/inspect',
+    '/audit',
     '/doctor',
     '/start demo-run feature',
+    '/issues',
     '/status',
     '/check demo-run',
     '/sdlc-spec',
@@ -190,6 +192,8 @@ test('executeShellCommand and runAppShell run cockpit commands end-to-end', asyn
   assert.ok(joined.includes('Multi-CLI SDLC Cockpit'));
   assert.ok(joined.includes('Slash Commands Reference'));
   assert.ok(joined.includes('Mode: single-repo'));
+  assert.ok(joined.includes('SDLC Project Audit'));
+  assert.ok(joined.includes('Workspace Issues'));
   assert.ok(joined.includes('sdlc-kit --doctor'));
   assert.ok(joined.includes('Initialized feature run'));
   assert.ok(joined.includes('demo-run'));

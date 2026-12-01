@@ -1,7 +1,7 @@
 {
   "name": "sdlc-kit",
-  "version": "0.12.0",
-  "description": "Interactive SDLC App CLI (sdlc), token-efficient workflow skills, 11 slash commands, and multi-CLI orchestrator protocol for Claude Code, Codex, Antigravity, GitHub Copilot CLI, OpenCode, Cursor, Gemini CLI, Aider, Goose, and local LLMs.",
+  "version": "0.13.0",
+  "description": "Interactive SDLC App CLI (sdlc), token-efficient workflow skills, 13 slash commands, project auditor, cross-repo issue scanner, and multi-CLI orchestrator protocol for Claude Code, Codex, Antigravity, GitHub Copilot CLI, OpenCode, Cursor, Gemini CLI, Aider, Goose, and local LLMs.",
   "type": "module",
   "license": "MIT",
   "bin": {
@@ -32,7 +32,7 @@
     "lint": "biome check bin lib test",
     "format": "biome check --write bin lib test",
     "prepare": "npm run build",
-    "test": "npm run build && node --test dist/test/cli.test.js dist/test/cli-discovery.test.js dist/test/mcp-server.test.js dist/test/check-run.test.js dist/test/doctor.test.js dist/test/context-inspector.test.js dist/test/run-engine.test.js dist/test/tui.test.js dist/test/team-setup.test.js dist/test/app-shell.test.js dist/test/orchestrator-e2e.test.js"
+    "test": "npm run build && node --test dist/test/cli.test.js dist/test/cli-discovery.test.js dist/test/project-audit.test.js dist/test/issues-scanner.test.js dist/test/mcp-server.test.js dist/test/check-run.test.js dist/test/doctor.test.js dist/test/context-inspector.test.js dist/test/run-engine.test.js dist/test/tui.test.js dist/test/team-setup.test.js dist/test/app-shell.test.js dist/test/orchestrator-e2e.test.js"
   },
   "keywords": [
     "claude-code",

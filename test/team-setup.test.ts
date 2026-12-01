@@ -710,9 +710,11 @@ test('slash command aliases, English reference table, and CLI / palette output',
   const cmds = getSlashCommands(DEFAULT_PACKAGE_ROOT);
   const cliCmds = cmds.filter((c) => c.kind === 'cli');
   const wfCmds = cmds.filter((c) => c.kind === 'workflow');
-  assert.equal(cliCmds.length, 6);
-  assert.equal(wfCmds.length, 11);
+  assert.equal(cliCmds.length, 8);
+  assert.equal(wfCmds.length, 13);
   assert.ok(wfCmds.some((c) => c.command === '/sdlc-refresh'));
+  assert.ok(wfCmds.some((c) => c.command === '/sdlc-audit'));
+  assert.ok(wfCmds.some((c) => c.command === '/sdlc-issues'));
   assert.ok(cmds.every((c) => c.description.trim().length > 10));
 
   const rendered = formatSlashCommandReference(cmds);
