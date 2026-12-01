@@ -18,7 +18,7 @@ text{font:13px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;fill:#c9d1d9
 <!-- Status Banner -->
 <g class="s1">
   <rect x="24" y="54" width="712" height="82" rx="8" fill="#11161d" stroke="#1f6feb" stroke-width="1.2"/>
-  <text x="40" y="77" xml:space="preserve"><tspan fill="#39c5cf" style="font-weight:700">sdlc-kit</tspan><tspan class="dim"> v0.11.0  ·  Interactive SDLC Cockpit</tspan></text>
+  <text x="40" y="77" xml:space="preserve"><tspan fill="#39c5cf" style="font-weight:700">sdlc-kit</tspan><tspan class="dim"> v0.12.0  ·  Interactive SDLC Cockpit</tspan></text>
   <text x="40" y="99" class="sm" xml:space="preserve"><tspan class="dim">Workspace: </tspan><tspan fill="#3fb950">multi-repo</tspan><tspan class="dim"> (child repos)  ·  Team: </tspan><tspan fill="#c9d1d9">.sdlc/team.json (7 roles)</tspan></text>
   <text x="40" y="121" class="sm" xml:space="preserve"><tspan class="dim">Detected CLIs: </tspan><tspan fill="#c9d1d9">claude, codex, agy, copilot, opencode (+7 more)</tspan></text>
 </g>
