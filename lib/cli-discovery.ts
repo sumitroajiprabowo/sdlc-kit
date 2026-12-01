@@ -200,7 +200,18 @@ export function findExecutableInPath(
 ): string | null {
   if (!envPath) return null;
   const dirs = envPath.split(path.delimiter).filter(Boolean);
-  const exts = platform === 'win32' ? [...pathExt.split(';').filter(Boolean), ''] : [''];
+  const exts =
+    platform === 'win32'
+      ? [
+          ...dedupe(
+            pathExt
+              .split(';')
+              .filter(Boolean)
+              .flatMap((e) => [e, e.toLowerCase()]),
+          ),
+          '',
+        ]
+      : [''];
 
   for (const dir of dirs) {
     for (const ext of exts) {
