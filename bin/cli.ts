@@ -83,7 +83,7 @@ function main() {
 
   if (parsed.initRun) {
     try {
-      const res = initRun(path.resolve(parsed.initRun), parsed.workflow ?? 'feature');
+      const res = initRun(path.resolve(parsed.initRun), parsed.workflow ?? 'feature', { force: parsed.force });
       console.log(`Initialized ${res.workflow} run at ${res.runPath} (${Object.keys(res.steps).length} steps)`);
     } catch (err) {
       console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
@@ -136,9 +136,14 @@ function main() {
       process.exitCode = 1;
       return;
     }
+    const READ_ONLY_ROLES = new Set(['reviewer', 'security']);
     const owned = roster.get(parsed.role)?.paths ?? [];
+    const readOnly = READ_ONLY_ROLES.has(parsed.role) && owned.length === 0;
     try {
-      const res = verifyOwnedPaths(wt, owned, parsed.base ? { baseRef: parsed.base } : {});
+      const res = verifyOwnedPaths(wt, owned, {
+        ...(parsed.base ? { baseRef: parsed.base } : {}),
+        ...(readOnly ? { readOnly: true } : {}),
+      });
       if (!res.ok) {
         console.error(`Path ownership violations for ${parsed.role}:`);
         for (const v of res.violations) console.error(`  - ${v}`);

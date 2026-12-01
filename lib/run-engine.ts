@@ -86,7 +86,7 @@ function loadValidatedWorkflow(
 export function initRun(
   taskDir: string,
   workflowName: string = 'feature',
-  opts: { packageRoot?: string; homeDir?: string; cwd?: string; rosterPath?: string } = {},
+  opts: { packageRoot?: string; homeDir?: string; cwd?: string; rosterPath?: string; force?: boolean } = {},
 ): { runPath: string; boardPath: string; workflow: string; steps: Record<string, StepState> } {
   const packageRoot = opts.packageRoot ?? DEFAULT_PACKAGE_ROOT;
   const homeDir = opts.homeDir ?? os.homedir();
@@ -95,6 +95,11 @@ export function initRun(
   const rosterErrors: string[] = [];
   const roster = loadRoster(taskDir, homeDir, rosterErrors, opts.rosterPath);
   if (rosterErrors.length > 0) throw new Error(rosterErrors.join('; '));
+
+  const runPath = path.join(taskDir, 'run.json');
+  if (!opts.force && fs.existsSync(runPath)) {
+    throw new Error(`run.json already exists in ${taskDir} (use --force to overwrite)`);
+  }
 
   fs.mkdirSync(path.join(taskDir, 'contracts'), { recursive: true });
   const boardPath = path.join(taskDir, 'board.md');
@@ -289,34 +294,50 @@ function matchesOwnedPrefix(file: string, prefixRaw: string): boolean {
   return file === prefix || file.startsWith(`${prefix}/`);
 }
 
+function unquoteGitPath(p: string): string {
+  if (p.length >= 2 && p.startsWith('"') && p.endsWith('"')) {
+    return p.slice(1, -1).replace(/\\(["\\])/g, '$1');
+  }
+  return p;
+}
+
 /**
  * Verify all modified/untracked files in a git worktree stay within a role's owned paths.
  */
 export function verifyOwnedPaths(
   worktreeDir: string,
   ownedPaths: string[],
-  opts: { baseRef?: string } = {},
+  opts: { baseRef?: string; readOnly?: boolean } = {},
 ): { ok: boolean; changedFiles: string[]; violations: string[] } {
+  if (opts.baseRef && opts.baseRef.startsWith('-')) {
+    throw new Error(`Invalid baseRef "${opts.baseRef}"`);
+  }
   const files = new Set<string>();
-  const statusOut = execFileSync('git', ['status', '--porcelain', '-uall'], { cwd: worktreeDir, encoding: 'utf8' });
+  const statusOut = execFileSync('git', ['-c', 'core.quotepath=false', 'status', '--porcelain', '-uall'], {
+    cwd: worktreeDir,
+    encoding: 'utf8',
+  });
   for (const raw of statusOut.split(/\r?\n/)) {
     if (!raw.trim()) continue;
     const entry = raw.slice(3).trim();
     const target = entry.includes(' -> ') ? entry.split(' -> ').pop()!.trim() : entry;
-    if (target) files.add(normalizePath(target));
+    if (target) files.add(normalizePath(unquoteGitPath(target)));
   }
   if (opts.baseRef) {
-    const diffOut = execFileSync('git', ['diff', '--name-only', `${opts.baseRef}...HEAD`], {
+    const diffOut = execFileSync('git', ['-c', 'core.quotepath=false', 'diff', '--name-only', `${opts.baseRef}...HEAD`], {
       cwd: worktreeDir,
       encoding: 'utf8',
     });
     for (const raw of diffOut.split(/\r?\n/)) {
       const trimmed = raw.trim();
-      if (trimmed) files.add(normalizePath(trimmed));
+      if (trimmed) files.add(normalizePath(unquoteGitPath(trimmed)));
     }
   }
 
   const changedFiles = [...files].sort();
+  if (opts.readOnly) {
+    return { ok: changedFiles.length === 0, changedFiles, violations: changedFiles };
+  }
   if (ownedPaths.length === 0) {
     return { ok: true, changedFiles, violations: [] };
   }

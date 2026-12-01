@@ -296,6 +296,16 @@ export function parseArgs(argv: string[]): InstallerOptions {
     }
   }
 
+  if (workflow !== undefined && initRun === undefined) {
+    throw new Error('--workflow requires --init-run <dir>');
+  }
+  if ((from !== undefined || reason !== undefined) && rerunFrom === undefined) {
+    throw new Error('--from and --reason require --rerun-from <dir> <step>');
+  }
+  if ((role !== undefined || base !== undefined) && checkPaths === undefined) {
+    throw new Error('--role and --base require --check-paths <wt>');
+  }
+
   return {
     targets: [...targets],
     optimize,

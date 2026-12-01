@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
 import { checkRun } from '../lib/check-run.js';
+import { parseArgs } from '../lib/installer.js';
 import { DEFAULT_PACKAGE_ROOT } from '../lib/manifest.js';
 import {
   extractWorkerOutput,
@@ -374,4 +375,76 @@ test('prepareStep scopes panel messages and rerunFromStep preserves disabled rol
   afterRerun.steps.clarify = { status: 'done', attempts: 2 };
   fs.writeFileSync(init.runPath, JSON.stringify(afterRerun, null, 2));
   assert.ok(checkRun(taskDir, { homeDir: home }).errors.some((e) => e.includes('unchanged since prepare')));
+});
+
+test('initRun overwrite guard, orphan modifier rejection, and verifyOwnedPaths edge cases', () => {
+  const cliPath = path.join(DEFAULT_PACKAGE_ROOT, 'dist/bin/cli.js');
+  const home = makeTempDir('sdlc-re-hard-home-');
+  const proj = makeTempDir('sdlc-re-hard-proj-');
+  const taskDir = path.join(proj, '.claude', 'tasks', 'guard');
+  const env = { ...process.env, HOME: home, USERPROFILE: home };
+
+  initRun(taskDir, 'hotfix', { homeDir: home, cwd: proj });
+  assert.throws(() => initRun(taskDir, 'feature', { homeDir: home, cwd: proj }), /already exists/);
+  const forced = initRun(taskDir, 'bugfix', { homeDir: home, cwd: proj, force: true });
+  assert.equal(forced.workflow, 'bugfix');
+
+  // CLI --init-run refuses overwrite without --force and succeeds with --force
+  assert.throws(
+    () => execFileSync(process.execPath, [cliPath, '--init-run', taskDir, '--workflow', 'hotfix'], { stdio: 'pipe', env }),
+    (err: NodeJS.ErrnoException & { status?: number }) => err.status === 1,
+  );
+  const cliForced = execFileSync(
+    process.execPath,
+    [cliPath, '--init-run', taskDir, '--workflow', 'hotfix', '--force'],
+    { encoding: 'utf8', env },
+  );
+  assert.ok(cliForced.includes('Initialized hotfix run'));
+
+  // parseArgs rejects orphan modifier flags
+  for (const args of [
+    ['--workflow', 'hotfix'],
+    ['--from', 'qa'],
+    ['--reason', 'fix'],
+    ['--role', 'backend'],
+    ['--base', 'main'],
+  ]) {
+    assert.throws(() => parseArgs(args), /requires? --/);
+  }
+
+  // verifyOwnedPaths: spaces in filenames, baseRef flag injection, and read-only roles
+  const repo = makeTempDir('sdlc-re-hard-git-');
+  execFileSync('git', ['init', '-b', 'main'], { cwd: repo, stdio: 'pipe' });
+  execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repo, stdio: 'pipe' });
+  execFileSync('git', ['config', 'user.name', 'Test'], { cwd: repo, stdio: 'pipe' });
+  fs.mkdirSync(path.join(repo, '.sdlc'), { recursive: true });
+  fs.mkdirSync(path.join(repo, 'src/api'), { recursive: true });
+  fs.writeFileSync(
+    path.join(repo, '.sdlc', 'team.json'),
+    JSON.stringify({
+      roles: {
+        backend: { cli: 'agy', model: 'gemini-4-neon-low', paths: ['src/api/'] },
+        reviewer: { cli: 'claude', model: 'haiku', paths: [] },
+      },
+    }),
+  );
+  fs.writeFileSync(path.join(repo, 'src/api/base.ts'), 'export const x = 1;\n');
+  execFileSync('git', ['add', '.'], { cwd: repo, stdio: 'pipe' });
+  execFileSync('git', ['commit', '-m', 'init'], { cwd: repo, stdio: 'pipe' });
+
+  fs.writeFileSync(path.join(repo, 'src/api/my file.ts'), 'export const y = 2;\n');
+  const spaceOk = verifyOwnedPaths(repo, ['src/api/']);
+  assert.equal(spaceOk.ok, true);
+  assert.ok(spaceOk.changedFiles.includes('src/api/my file.ts'));
+
+  assert.throws(() => verifyOwnedPaths(repo, ['src/api/'], { baseRef: '--output=/tmp/x' }), /Invalid baseRef/);
+
+  const roRes = verifyOwnedPaths(repo, [], { readOnly: true });
+  assert.equal(roRes.ok, false);
+  assert.deepEqual(roRes.violations, ['src/api/my file.ts']);
+
+  assert.throws(
+    () => execFileSync(process.execPath, [cliPath, '--check-paths', repo, '--role', 'reviewer'], { stdio: 'pipe', env }),
+    (err: NodeJS.ErrnoException & { status?: number }) => err.status === 1,
+  );
 });
