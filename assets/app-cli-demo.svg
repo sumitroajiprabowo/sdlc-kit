@@ -1,45 +1,48 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="760" height="470" viewBox="0 0 760 470" role="img" aria-label="sdlc-kit interactive App CLI cockpit: status banner, live slash command autocomplete, and 4-step arrow-key team setup wizard">
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="520" viewBox="0 0 800 520" role="img" aria-label="sdlc-kit interactive App CLI cockpit: status banner, live slash command autocomplete, 4-step TUI wizard, and parallel run">
 <style>
 text{font:13px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;fill:#c9d1d9}
 .sm{font-size:12px}
 .dim{fill:#8b949e}
 .cur{fill:#58a6ff;animation:blink 1s steps(1) infinite}@keyframes blink{50%{opacity:0}}
-.s1{opacity:1;animation:f1 16s infinite}@keyframes f1{0%,94%{opacity:1}97%,99%{opacity:0}100%{opacity:1}}
-.s2{opacity:1;animation:f2 16s infinite}@keyframes f2{0%,94%{opacity:1}97%,99%{opacity:0}100%{opacity:1}}
-.s3{opacity:0;animation:f3 16s infinite}@keyframes f3{0%,42%{opacity:0}46%,94%{opacity:1}99%,100%{opacity:0}}
-.s4{opacity:0;animation:f4 16s infinite}@keyframes f4{0%,62%{opacity:0}66%,94%{opacity:1}99%,100%{opacity:0}}
-@media (prefers-reduced-motion:reduce){.s1,.s2,.s3,.s4{animation:none;opacity:1}.cur{animation:none;opacity:0}}
+.s1,.s2{opacity:1;animation:kf 16s infinite}@keyframes kf{0%,94%{opacity:1}97%,99%{opacity:0}100%{opacity:1}}
+.s3{opacity:0;animation:f3 16s infinite}@keyframes f3{0%,21%{opacity:0}23%,94%{opacity:1}98%,100%{opacity:0}}
+.s4{opacity:0;animation:f4 16s infinite}@keyframes f4{0%,41%{opacity:0}43%,94%{opacity:1}98%,100%{opacity:0}}
+.s5{opacity:0;animation:f5 16s infinite}@keyframes f5{0%,61%{opacity:0}63%,94%{opacity:1}98%,100%{opacity:0}}
+@media (prefers-reduced-motion:reduce){.s1,.s2,.s3,.s4,.s5{animation:none;opacity:1}.cur{animation:none;opacity:0}}
 </style>
-<rect width="760" height="470" rx="12" fill="#0d1117" stroke="#30363d"/>
-<rect width="760" height="38" rx="12" fill="#161b22"/><rect y="26" width="760" height="12" fill="#161b22"/>
+<rect width="800" height="520" rx="12" fill="#0d1117" stroke="#30363d"/>
+<rect width="800" height="38" rx="12" fill="#161b22"/><rect y="26" width="800" height="12" fill="#161b22"/>
 <circle cx="24" cy="19" r="6" fill="#ff5f56"/><circle cx="44" cy="19" r="6" fill="#ffbd2e"/><circle cx="64" cy="19" r="6" fill="#27c93f"/>
-<text x="380" y="24" text-anchor="middle" class="dim" style="font-size:12px">sdlc - Interactive SDLC App CLI (type / for live commands)</text>
+<text x="400" y="24" text-anchor="middle" class="dim" style="font-size:12px">sdlc - Interactive SDLC Cockpit (22 built-in + 11 /sdlc-* commands)</text>
 
 <!-- Status Banner -->
 <g class="s1">
-  <rect x="24" y="54" width="712" height="82" rx="8" fill="#11161d" stroke="#1f6feb" stroke-width="1.2"/>
-  <text x="40" y="77" xml:space="preserve"><tspan fill="#39c5cf" style="font-weight:700">sdlc-kit</tspan><tspan class="dim"> v0.12.0  ·  Interactive SDLC Cockpit</tspan></text>
-  <text x="40" y="99" class="sm" xml:space="preserve"><tspan class="dim">Workspace: </tspan><tspan fill="#3fb950">multi-repo</tspan><tspan class="dim"> (child repos)  ·  Team: </tspan><tspan fill="#c9d1d9">.sdlc/team.json (7 roles)</tspan></text>
-  <text x="40" y="121" class="sm" xml:space="preserve"><tspan class="dim">Detected CLIs: </tspan><tspan fill="#c9d1d9">claude, codex, agy, copilot, opencode (+7 more)</tspan></text>
+  <rect x="24" y="52" width="752" height="82" rx="8" fill="#11161d" stroke="#1f6feb" stroke-width="1.2"/>
+  <text x="40" y="75" xml:space="preserve"><tspan fill="#39c5cf" style="font-weight:700">sdlc-kit</tspan><tspan class="dim"> v0.12.0  ·  Interactive SDLC Cockpit</tspan></text>
+  <text x="40" y="97" class="sm" xml:space="preserve"><tspan class="dim">Workspace: </tspan><tspan fill="#3fb950">multi-repo</tspan><tspan class="dim"> (2 repos)  ·  Team: </tspan><tspan fill="#c9d1d9">.sdlc/team.json (7 roles)</tspan></text>
+  <text x="40" y="119" class="sm" xml:space="preserve"><tspan class="dim">Active runs: </tspan><tspan fill="#c9d1d9">invoice (feature · 6/9 done)  ·  </tspan><tspan class="dim">CLIs: </tspan><tspan fill="#c9d1d9">12 supported</tspan></text>
 </g>
 
 <!-- Prompt + Live Slash Dropdown -->
 <g class="s2">
-  <text x="26" y="164" xml:space="preserve"><tspan fill="#39c5cf" style="font-weight:700">sdlc-kit &gt; </tspan><tspan fill="#bc8cff">/</tspan></text>
-  <rect class="cur" x="122" y="151" width="8" height="15"/>
-  <rect x="24" y="178" width="712" height="148" rx="8" fill="#161b22" stroke="#30363d"/>
-  <rect x="32" y="186" width="696" height="26" rx="5" fill="#1f6feb" opacity="0.24"/>
-  <text x="40" y="204" class="sm" xml:space="preserve"><tspan fill="#58a6ff" style="font-weight:700">&gt; /team       </tspan><tspan fill="#c9d1d9">Configure multi-CLI team.json (role &gt; CLI &gt; model &gt; effort)</tspan></text>
-  <text x="40" y="230" class="sm" xml:space="preserve"><tspan fill="#bc8cff">  /refresh    </tspan><tspan class="dim">Refresh detected AI CLIs, model caches &amp; team.json</tspan></text>
-  <text x="40" y="254" class="sm" xml:space="preserve"><tspan fill="#bc8cff">  /clis       </tspan><tspan class="dim">Show 12 terminal coding agents, models &amp; effort tiers</tspan></text>
-  <text x="40" y="278" class="sm" xml:space="preserve"><tspan fill="#bc8cff">  /doctor     </tspan><tspan class="dim">Run read-only health, separation-of-duties &amp; token audit</tspan></text>
-  <text x="40" y="302" class="sm" xml:space="preserve"><tspan fill="#bc8cff">  /sdlc-start </tspan><tspan class="dim">Start a task cleanly: inspect context, branch &amp; plan</tspan></text>
-  <text x="40" y="320" style="font-size:11px" class="dim" xml:space="preserve">Arrows: navigate  ·  Tab: complete  ·  Enter: run  ·  Esc: close</text>
+  <text x="26" y="160" xml:space="preserve"><tspan fill="#39c5cf" style="font-weight:700">sdlc-kit &gt; </tspan><tspan fill="#bc8cff">/</tspan></text>
+  <rect class="cur" x="128" y="147" width="8" height="15"/>
+  <rect x="24" y="174" width="752" height="172" rx="8" fill="#161b22" stroke="#30363d"/>
+  <rect x="32" y="182" width="736" height="25" rx="5" fill="#1f6feb" opacity="0.24"/>
+  <text x="40" y="199" class="sm" xml:space="preserve"><tspan fill="#58a6ff" style="font-weight:700">&gt; /run        </tspan><tspan fill="#c9d1d9">Execute step or parallel DAG wave (--all) until gate</tspan></text>
+  <text x="40" y="223" class="sm" xml:space="preserve"><tspan fill="#bc8cff">  /init       </tspan><tspan class="dim">One-command onboarding: skills, scaffold, team, doctor</tspan></text>
+  <text x="40" y="246" class="sm" xml:space="preserve"><tspan fill="#bc8cff">  /team       </tspan><tspan class="dim">4-step arrow-key wizard (role &gt; CLI &gt; model &gt; effort)</tspan></text>
+  <text x="40" y="269" class="sm" xml:space="preserve"><tspan fill="#bc8cff">  /dag        </tspan><tspan class="dim">Visual DAG pipeline, step statuses, dissents &amp; cost</tspan></text>
+  <text x="40" y="292" class="sm" xml:space="preserve"><tspan fill="#bc8cff">  /board      </tspan><tspan class="dim">Colorized inter-role board.md · /logs · /stats</tspan></text>
+  <text x="40" y="315" class="sm" xml:space="preserve"><tspan fill="#bc8cff">  /sdlc-start </tspan><tspan class="dim">Start a task cleanly (11 /sdlc-* AI workflow refs)</tspan></text>
+  <text x="40" y="338" style="font-size:11px" class="dim" xml:space="preserve">Arrows: navigate · Tab: complete · Enter: run · Esc: close (22 built-in + 11 /sdlc-*)</text>
 </g>
 
-<!-- 4-Step TUI Wizard Preview -->
-<rect x="24" y="344" width="712" height="104" rx="8" fill="#11161d" stroke="#30363d"/>
-<text x="40" y="368" class="sm s3" xml:space="preserve"><tspan fill="#10b981" style="font-weight:700">4-Step Arrow-Key TUI: </tspan><tspan fill="#c9d1d9">[1] Role: </tspan><tspan fill="#58a6ff">devops</tspan><tspan class="dim">  &gt;  </tspan><tspan fill="#c9d1d9">[2] CLI: </tspan><tspan fill="#3fb950">copilot [OK]</tspan></text>
-<text x="40" y="394" class="sm s3" xml:space="preserve"><tspan fill="#c9d1d9">[3] Model: </tspan><tspan fill="#58a6ff">gpt-5.4</tspan><tspan class="dim">  &gt;  </tspan><tspan fill="#c9d1d9">[4] Effort: </tspan><tspan fill="#d29922">[high]</tspan><tspan class="dim">  medium  low (matched)</tspan></text>
-<text x="40" y="424" class="sm s4" xml:space="preserve"><tspan fill="#3fb950">[OK] </tspan><tspan fill="#c9d1d9">Probe PONG (1.8s) · Separation of duties OK · Saved .sdlc/team.json</tspan></text>
+<!-- Bottom Live Panel (populated at t=0 + streaming parallel wave) -->
+<rect x="24" y="360" width="752" height="136" rx="8" fill="#11161d" stroke="#30363d"/>
+<text x="40" y="384" class="sm s1" xml:space="preserve"><tspan fill="#10b981" style="font-weight:700">4-Step Arrow-Key TUI (/team): </tspan><tspan fill="#c9d1d9">[1] devops &gt; [2] copilot </tspan><tspan fill="#3fb950">[OK]</tspan></text>
+<text x="40" y="406" class="sm s1" xml:space="preserve"><tspan fill="#c9d1d9">[3] Model: </tspan><tspan fill="#58a6ff">gpt-5.4</tspan><tspan class="dim">  &gt;  </tspan><tspan fill="#c9d1d9">[4] Effort: </tspan><tspan fill="#d29922">[high]</tspan><tspan class="dim">  medium  low  ·  PONG </tspan><tspan fill="#3fb950">[OK]</tspan></text>
+<text x="40" y="432" class="sm s3" xml:space="preserve"><tspan fill="#58a6ff" style="font-weight:700">Live Cockpit (/run invoice --all): </tspan><tspan fill="#c9d1d9">wave 2 parallel (Ctrl+C safe)</tspan></text>
+<text x="40" y="454" class="sm s4" xml:space="preserve"><tspan fill="#3fb950">  [OK] </tspan><tspan fill="#c9d1d9">backend (agy) 42s · </tspan><tspan fill="#3fb950">[OK] </tspan><tspan fill="#c9d1d9">frontend (codex) 38s · </tspan><tspan fill="#3fb950">[OK] </tspan><tspan fill="#c9d1d9">checks</tspan></text>
+<text x="40" y="476" class="sm s5" xml:space="preserve"><tspan fill="#d29922">  [GATE] </tspan><tspan fill="#c9d1d9">gate-accept ready · </tspan><tspan fill="#bc8cff">/stats: </tspan><tspan fill="#c9d1d9">$0.38 · 19.7k tok · 0 errors</tspan></text>
 </svg>
