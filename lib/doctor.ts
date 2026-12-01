@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { findSeparationViolations, type RosterRole } from './check-run.js';
+import { findSeparationViolations, isSafeRelativeArtifact, type RosterRole } from './check-run.js';
+import { inspectContext } from './context-inspector.js';
 import {
   AGENT_FILES,
   ANTIGRAVITY_SKILLS_DIR,
@@ -239,7 +240,25 @@ export function runDoctor(options: { homeDir?: string; cwd?: string; packageRoot
       } else {
         add('OK', 'team-config', 'Team roster passes separation-of-duties check');
       }
+      const repoRoles = [...mergedRoster.entries()].filter(
+        ([, cfg]) => cfg.enabled !== false && cfg.repo !== undefined,
+      );
+      if (repoRoles.length > 0) {
+        const badRepos = repoRoles
+          .filter(([, cfg]) => !isSafeRelativeArtifact(cfg.repo) || !fs.existsSync(path.join(cwd, cfg.repo, '.git')))
+          .map(([role, cfg]) => `${role} (${String(cfg.repo)})`);
+        if (badRepos.length > 0) {
+          add('WARN', 'team-repos', `Missing or non-git role repo(s): ${badRepos.join(', ')}`);
+        } else {
+          add('OK', 'team-repos', `All ${repoRoles.length} configured role repo(s) exist`);
+        }
+      }
     }
+  }
+
+  const ctx = inspectContext(cwd);
+  if (ctx.mode === 'multi-repo' && ctx.repos) {
+    add('OK', 'workspace', `Multi-repo workspace detected (${ctx.repos.length} child git repo(s))`);
   }
 
   const okCount = checks.filter((c) => c.level === 'OK').length;

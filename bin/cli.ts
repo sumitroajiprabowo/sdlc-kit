@@ -6,7 +6,7 @@ import path from 'node:path';
 import { checkRun, loadRoster } from '../lib/check-run.js';
 import { inspectContext } from '../lib/context-inspector.js';
 import { DEFAULT_PACKAGE_ROOT, parseArgs, runDoctor, runInstall } from '../lib/installer.js';
-import { getRunStatus, initRun, prepareStep, rerunFromStep, verifyOwnedPaths } from '../lib/run-engine.js';
+import { getRunStatus, initRun, prepareStep, rerunFromStep, resolveRoleRepoDir, verifyOwnedPaths } from '../lib/run-engine.js';
 
 const HELP_TEXT = `sdlc-kit — SDLC skills, slash commands & multi-agent orchestrator protocol
 
@@ -125,7 +125,7 @@ function main() {
     }
     const wt = path.resolve(parsed.checkPaths);
     const rosterErrors: string[] = [];
-    const roster = loadRoster(wt, os.homedir(), rosterErrors);
+    const roster = loadRoster(wt, os.homedir(), rosterErrors, undefined, process.cwd());
     if (rosterErrors.length > 0) {
       console.error(`Error: ${rosterErrors.join('; ')}`);
       process.exitCode = 1;
@@ -137,10 +137,12 @@ function main() {
       return;
     }
     const READ_ONLY_ROLES = new Set(['reviewer', 'security']);
-    const owned = roster.get(parsed.role)?.paths ?? [];
+    const roleCfg = roster.get(parsed.role);
+    const owned = roleCfg?.paths ?? [];
     const readOnly = READ_ONLY_ROLES.has(parsed.role) && owned.length === 0;
+    const gitDir = resolveRoleRepoDir(wt, roleCfg?.repo);
     try {
-      const res = verifyOwnedPaths(wt, owned, {
+      const res = verifyOwnedPaths(gitDir, owned, {
         ...(parsed.base ? { baseRef: parsed.base } : {}),
         ...(readOnly ? { readOnly: true } : {}),
       });

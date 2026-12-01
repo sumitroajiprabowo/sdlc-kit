@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.0] - 2026-12-01
+
+### Added
+- **Native Multi-Repo Workspace Support (`--inspect`, `team.json`, `--check-paths`, `--doctor`)**:
+  - `inspectContext` (`--inspect`) now outputs `mode: "single-repo" | "multi-repo"`, scans child `.git` repositories (`repos[]` with per-repo stacks, package manager, scripts, profiles, CI, and E2E), and detects nested `frontend/package.json` (e.g. Nuxt/Vite apps).
+  - `team.json` roles support optional `"repo": "<child-dir>"`, included in `roleFingerprints` and validated by `--check-run` and `--doctor` (`workspace` + `team-repos` checks).
+  - `prepareStep` adds a `## Scope` block (`Repo` + `Owned paths`) to `<step>-brief.md`, and `--check-paths` resolves `role.repo` (plus `process.cwd()` `.sdlc/team.json` fallback for external worktrees).
+
 ## [0.10.0] - 2026-12-01
 
 ### Added

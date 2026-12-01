@@ -132,9 +132,10 @@ export function initRun(
 export function prepareStep(
   taskDir: string,
   stepId: string,
-  opts: { packageRoot?: string } = {},
+  opts: { packageRoot?: string; homeDir?: string; rosterPath?: string } = {},
 ): { briefPath: string; baselines: Record<string, string> } {
   const packageRoot = opts.packageRoot ?? DEFAULT_PACKAGE_ROOT;
+  const homeDir = opts.homeDir ?? os.homedir();
   const state = readRunState(taskDir);
   const byId = loadValidatedWorkflow(packageRoot, taskDir, state.workflow);
   const step = byId.get(stepId);
@@ -185,6 +186,15 @@ export function prepareStep(
     }
   }
 
+  const rosterErrors: string[] = [];
+  const roster = loadRoster(taskDir, homeDir, rosterErrors, opts.rosterPath);
+  const roleCfg = step.role && roster ? roster.get(step.role) : undefined;
+  const scopeLines: string[] = [];
+  if (roleCfg?.repo) scopeLines.push(`- Repo: \`${roleCfg.repo}\``);
+  if (Array.isArray(roleCfg?.paths) && roleCfg.paths.length > 0) {
+    scopeLines.push(`- Owned paths: ${roleCfg.paths.map((p) => `\`${p}\``).join(', ')}`);
+  }
+
   const artifactsList = (step.artifacts ?? []).map((a) => `- \`${a}\``).join('\n') || '- (none)';
   const boardSection = scopedLines.length > 0 ? scopedLines.join('\n') : '(no scoped messages)';
   const contractsSection = contractBlocks.length > 0 ? contractBlocks.join('\n\n') : '(none)';
@@ -192,6 +202,7 @@ export function prepareStep(
   const brief = [
     `# Brief: ${stepId} (role: ${step.role ?? step.type})`,
     '',
+    ...(scopeLines.length > 0 ? ['## Scope', ...scopeLines, ''] : []),
     '## Expected Artifacts',
     artifactsList,
     '',
@@ -299,6 +310,16 @@ function unquoteGitPath(p: string): string {
     return p.slice(1, -1).replace(/\\(["\\])/g, '$1');
   }
   return p;
+}
+
+/**
+ * Resolve a role's target git directory when running in a multi-repo umbrella workspace.
+ */
+export function resolveRoleRepoDir(targetDir: string, roleRepo?: string): string {
+  if (!roleRepo || !isSafeRelativeArtifact(roleRepo)) return targetDir;
+  const nested = path.join(targetDir, roleRepo);
+  if (fs.existsSync(path.join(nested, '.git'))) return nested;
+  return targetDir;
 }
 
 /**

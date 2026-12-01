@@ -412,3 +412,105 @@ test('orchestrator E2E: hotfix workflow and custom routed when/join workflow', (
   });
   assert.ok(runCli(['--check-run', rtDir], { cwd: proj, env }).includes('0 error(s)'));
 });
+
+test('orchestrator E2E: multi-repo umbrella workspace with child git repos & role.repo worktrees', () => {
+  const home = makeTempDir('sdlc-e2e-mr-home-');
+  const ws = makeTempDir('sdlc-e2e-mr-ws-');
+  const umbrella = path.join(ws, 'billing');
+  const apiRepo = path.join(umbrella, 'api-svc');
+  const webRepo = path.join(umbrella, 'web-app');
+  const wtApi = path.join(ws, 'api-svc-backend');
+  const wtWeb = path.join(ws, 'web-app-frontend');
+  const env = { ...process.env, HOME: home, USERPROFILE: home };
+
+  fs.mkdirSync(path.join(umbrella, '.sdlc'), { recursive: true });
+  fs.mkdirSync(path.join(apiRepo, 'internal'), { recursive: true });
+  fs.mkdirSync(path.join(webRepo, 'src'), { recursive: true });
+
+  fs.writeFileSync(path.join(apiRepo, 'go.mod'), 'module example.com/api\n');
+  fs.writeFileSync(path.join(apiRepo, 'internal/handler.go'), 'package internal\n');
+  git(['init', '-b', 'main'], apiRepo);
+  git(['config', 'user.email', 'e2e@example.com'], apiRepo);
+  git(['config', 'user.name', 'E2E'], apiRepo);
+  git(['add', '.'], apiRepo);
+  git(['commit', '-m', 'init api'], apiRepo);
+
+  fs.writeFileSync(path.join(webRepo, 'package.json'), JSON.stringify({ dependencies: { vue: '^3.0.0' } }));
+  fs.writeFileSync(path.join(webRepo, 'src/page.vue'), '<template>v1</template>\n');
+  git(['init', '-b', 'main'], webRepo);
+  git(['config', 'user.email', 'e2e@example.com'], webRepo);
+  git(['config', 'user.name', 'E2E'], webRepo);
+  git(['add', '.'], webRepo);
+  git(['commit', '-m', 'init web'], webRepo);
+
+  fs.writeFileSync(
+    path.join(umbrella, '.sdlc', 'team.json'),
+    JSON.stringify({
+      version: 1,
+      roles: {
+        'tech-lead': { cli: 'claude', model: 'claude-opus-5-5', enabled: true },
+        backend: { cli: 'agy', model: 'gemini-4-neon-medium', enabled: true, repo: 'api-svc', paths: ['internal/'] },
+        frontend: { cli: 'codex', model: 'gpt-6.2-sol', enabled: true, repo: 'web-app', paths: ['src/'] },
+        mobile: { cli: 'agy', model: 'gemini-4-hydrogen-medium', enabled: false },
+        qa: { cli: 'opencode', model: 'opencode/deepseek-v4.1-flash-free', enabled: true },
+        devops: { cli: 'agy', model: 'gemini-4-hydrogen-medium', enabled: false },
+        security: { cli: 'agy', model: 'gemini-4-neon-high', enabled: true },
+        reviewer: { cli: 'claude', model: 'claude-opus-5-5', enabled: true },
+      },
+    }),
+  );
+
+  const inspected = JSON.parse(runCli(['--inspect'], { cwd: umbrella, env })) as {
+    mode: string;
+    repos?: Array<{ name: string }>;
+  };
+  assert.equal(inspected.mode, 'multi-repo');
+  assert.equal(inspected.repos?.length, 2);
+
+  const taskDir = path.join(umbrella, '.claude', 'tasks', 'cross-repo-feat');
+  runCli(['--init-run', taskDir, '--workflow', 'feature'], { cwd: umbrella, env });
+  runCli(['--prepare-step', taskDir, 'clarify'], { cwd: umbrella, env });
+  fs.writeFileSync(path.join(taskDir, 'plan.md'), '# Plan\nCross-repo feature.\n');
+  runCli(['--prepare-step', taskDir, 'design'], { cwd: umbrella, env });
+  fs.writeFileSync(path.join(taskDir, 'contracts', 'api.md'), '# API v1\n');
+  runCli(['--prepare-step', taskDir, 'design-review'], { cwd: umbrella, env });
+  fs.writeFileSync(path.join(taskDir, 'design-review.md'), '# Design Review\nOK.\n');
+  updateRunJson(taskDir, (d) => {
+    const steps = d.steps as Record<string, unknown>;
+    steps.clarify = { status: 'done', attempts: 1 };
+    steps.design = { status: 'done', attempts: 1 };
+    steps['design-review'] = { status: 'done', attempts: 1 };
+    steps['gate-design'] = { status: 'done', attempts: 1, approvedBy: 'user' };
+  });
+
+  runCli(['--prepare-step', taskDir, 'backend'], { cwd: umbrella, env });
+  assert.ok(fs.readFileSync(path.join(taskDir, 'backend-brief.md'), 'utf8').includes('Repo: `api-svc`'));
+  runCli(['--prepare-step', taskDir, 'frontend'], { cwd: umbrella, env });
+  assert.ok(fs.readFileSync(path.join(taskDir, 'frontend-brief.md'), 'utf8').includes('Repo: `web-app`'));
+
+  git(['worktree', 'add', wtApi, '-b', 'feat-cross'], apiRepo);
+  git(['worktree', 'add', wtWeb, '-b', 'feat-cross'], webRepo);
+  fs.writeFileSync(path.join(wtApi, 'internal/handler.go'), 'package internal\n// v2\n');
+  fs.writeFileSync(path.join(wtWeb, 'src/page.vue'), '<template>v2</template>\n');
+
+  assert.ok(runCli(['--check-paths', wtApi, '--role', 'backend', '--base', 'main'], { cwd: umbrella, env }).includes('OK'));
+  assert.ok(runCli(['--check-paths', wtWeb, '--role', 'frontend', '--base', 'main'], { cwd: umbrella, env }).includes('OK'));
+
+  git(['add', '.'], wtApi);
+  git(['commit', '-m', 'api v2'], wtApi);
+  git(['add', '.'], wtWeb);
+  git(['commit', '-m', 'web v2'], wtWeb);
+  git(['merge', '--no-ff', 'feat-cross', '-m', 'merge api'], apiRepo);
+  git(['merge', '--no-ff', 'feat-cross', '-m', 'merge web'], webRepo);
+  git(['worktree', 'remove', '--force', wtApi], apiRepo);
+  git(['worktree', 'remove', '--force', wtWeb], webRepo);
+
+  fs.writeFileSync(path.join(taskDir, 'backend-report.md'), 'Status: DONE\nUpdated api-svc.\n');
+  fs.writeFileSync(path.join(taskDir, 'frontend-report.md'), 'Status: DONE\nUpdated web-app.\n');
+  updateRunJson(taskDir, (d) => {
+    const steps = d.steps as Record<string, unknown>;
+    steps.backend = { status: 'done', attempts: 1 };
+    steps.frontend = { status: 'done', attempts: 1 };
+  });
+  assert.ok(runCli(['--check-run', taskDir], { cwd: umbrella, env }).includes('0 error(s)'));
+});

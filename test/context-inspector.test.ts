@@ -21,6 +21,8 @@ after(() => {
 
 test('inspectContext detects Node/TS, scripts, CI, and docs on sdlc-kit itself', () => {
   const ctx = inspectContext(DEFAULT_PACKAGE_ROOT);
+  assert.equal(ctx.mode, 'single-repo');
+  assert.equal(ctx.repos, undefined);
   assert.ok(ctx.stacks.includes('node'));
   assert.ok(ctx.stacks.includes('typescript'));
   assert.equal(ctx.packageManager, 'npm');
@@ -67,4 +69,40 @@ test('inspectContext detects full-stack, Go, Python, Rust, and empty repos', () 
   for (const p of ['frontend', 'backend', 'mobile', 'db']) {
     assert.ok(fullCtx.profiles.includes(p), `expected profile ${p}`);
   }
+});
+
+test('inspectContext detects multi-repo umbrella workspaces and nested frontend/ apps', () => {
+  const umbrella = makeTempDir('sdlc-ctx-multi-');
+  const apiDir = path.join(umbrella, 'billing-svc');
+  const feDir = path.join(umbrella, 'ops-fe');
+  const infraDir = path.join(umbrella, 'gitops');
+
+  fs.mkdirSync(path.join(apiDir, '.git'), { recursive: true });
+  fs.writeFileSync(path.join(apiDir, 'go.mod'), 'module example.com/billing\n');
+
+  fs.mkdirSync(path.join(feDir, '.git'), { recursive: true });
+  fs.mkdirSync(path.join(feDir, 'frontend'), { recursive: true });
+  fs.writeFileSync(
+    path.join(feDir, 'frontend', 'package.json'),
+    JSON.stringify({ scripts: { dev: 'nuxt dev', build: 'nuxt build' }, dependencies: { nuxt: '^3.0.0' } }),
+  );
+  fs.writeFileSync(path.join(feDir, 'frontend', 'tsconfig.json'), '{}');
+
+  fs.mkdirSync(path.join(infraDir, '.git'), { recursive: true });
+  fs.mkdirSync(path.join(infraDir, '.github', 'workflows'), { recursive: true });
+  fs.writeFileSync(path.join(infraDir, '.github', 'workflows', 'ci.yml'), 'name: ci\n');
+
+  const ctx = inspectContext(umbrella);
+  assert.equal(ctx.mode, 'multi-repo');
+  assert.equal(ctx.repos?.length, 3);
+  assert.ok(ctx.stacks.includes('go'));
+  assert.ok(ctx.stacks.includes('node'));
+  assert.ok(ctx.stacks.includes('typescript'));
+  assert.ok(ctx.profiles.includes('backend'));
+  assert.ok(ctx.profiles.includes('frontend'));
+  assert.ok(ctx.profiles.includes('infra'));
+  assert.equal(ctx.hasCi, true);
+  const opsFe = ctx.repos?.find((r) => r.name === 'ops-fe');
+  assert.ok(opsFe?.profiles.includes('frontend'));
+  assert.equal(opsFe?.commands.build, 'npm run build');
 });

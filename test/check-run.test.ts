@@ -523,3 +523,41 @@ test('checkRun allows sendbacks.from="user", rejects to="user", and catches newl
   );
   assert.ok(checkRun(taskDir, { homeDir: home }).errors.some((e) => e.includes('role "qa" config drifted')));
 });
+
+test('checkRun validates role.repo safety and detects role.repo drift in roleFingerprints', () => {
+  const home = makeTempDir('sdlc-cr-repo-home-');
+  const proj = makeTempDir('sdlc-cr-repo-proj-');
+  const sdlcDir = path.join(proj, '.sdlc');
+  const taskDir = path.join(proj, '.claude', 'tasks', 't');
+  fs.mkdirSync(sdlcDir, { recursive: true });
+  fs.mkdirSync(taskDir, { recursive: true });
+
+  const teamPath = path.join(sdlcDir, 'team.json');
+  fs.writeFileSync(
+    teamPath,
+    JSON.stringify({
+      roles: {
+        backend: { cli: 'agy', model: 'gemini-4-neon-medium', repo: '../escape', paths: ['src/'] },
+      },
+    }),
+  );
+  fs.writeFileSync(path.join(taskDir, 'run.json'), JSON.stringify({ workflow: 'feature', steps: {} }));
+  assert.ok(checkRun(taskDir, { homeDir: home }).errors.some((e) => e.includes('invalid repo')));
+
+  const fp = computeRoleFingerprints(
+    new Map([['backend', { cli: 'agy', model: 'gemini-4-neon-medium', repo: 'billgate-svc', paths: ['internal/'] }]]),
+  );
+  fs.writeFileSync(
+    teamPath,
+    JSON.stringify({
+      roles: {
+        backend: { cli: 'agy', model: 'gemini-4-neon-medium', repo: 'accounting-svc', paths: ['internal/'] },
+      },
+    }),
+  );
+  fs.writeFileSync(
+    path.join(taskDir, 'run.json'),
+    JSON.stringify({ workflow: 'feature', roleFingerprints: fp, steps: {} }),
+  );
+  assert.ok(checkRun(taskDir, { homeDir: home }).errors.some((e) => e.includes('role "backend" config drifted')));
+});

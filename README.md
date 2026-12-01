@@ -108,12 +108,12 @@ npx skills add sumitroajiprabowo/sdlc-kit
 | `--all` | Install across `claude`, `codex`, `antigravity`, `cursor`, `opencode`, and `local` |
 | `--optimize` | With `--claude`: backs up `~/.claude/settings.json` (the original `.bak` is never overwritten), then adds only the keys you haven't set: `opusplan` model, 200k context cap, tool search, auto-compact at 70%, bounded outputs, and a statusline showing context %, session cost, and token counts. Run `--claude --uninstall` to revert just those keys |
 | `--doctor` | Run a read-only health & token-efficiency audit |
-| `--inspect` | Inspect current repository stack, scripts, profiles (`frontend`, `backend`, `mobile`, `db`, `infra`), CI & E2E |
+| `--inspect` | Inspect current repository (or multi-repo umbrella workspace) stack, scripts, profiles, CI & E2E |
 | `--check-run <dir>` | Validate an orchestration run (`run.json` + `board.md`) including DAG, anti-cheat baselines/placeholders, role drift, `when`/`join`, and `[DISSENT]` |
 | `--init-run <dir>` | Initialize orchestration workspace (`--workflow <name>`, default `feature`) with `roleFingerprints` & repo `context` (refuses overwrite unless `--force` is passed) |
 | `--prepare-step <dir> <step>` | Record `artifactBaselines` (`sha256`) and generate a scoped `<step>-brief.md` with contracts & Message Enum |
 | `--rerun-from <dir> <step>` | Reset a step and all transitive downstream dependents to `pending` (`--from <step>`, `--reason <text>`) |
-| `--check-paths <wt>` | Verify `git diff` in a worktree stays within the role's owned `paths` (`--role <role>`, `--base <ref>`); enforces read-only (`0` changes) for `reviewer`/`security` with `paths: []` |
+| `--check-paths <wt>` | Verify `git diff` in a worktree (or `role.repo` child repo) stays within owned `paths` (`--role <role>`, `--base <ref>`); enforces read-only (`0` changes) for `reviewer`/`security` with `paths: []` |
 | `--run-status <dir>` | Show orchestration DAG status, ready steps, `[DISSENT]` lines, and duration/token/cost totals |
 | `--workflow <name>` | Modifier for `--init-run`: select workflow (`feature`, `bugfix`, `hotfix`, or `.sdlc/workflows/<name>.json`) |
 | `--from <step>` / `--reason <text>` | Modifiers for `--rerun-from`: record send-back source and reason in `run.json` |
@@ -170,6 +170,7 @@ Assign **any CLI and LLM model independently per SDLC division** (`tech-lead`, `
 
 - **Any LLM per division**: mix frontier reasoning models (`claude-opus-5-5`, `gemini-4-neon-high`), fast coding models (`gemini-4-neon-medium`, `gemini-4-hydrogen-medium`, `gpt-6.2-sol`), and free/local models (`opencode/deepseek-v4.1-flash-free` or any `opencode models` / `agy models` entry).
 - **Separation of duties**: `reviewer` and `security` must not share a CLI+model with any write division (setup warns and `--doctor` / `--check-run` enforce).
+- **Multi-repo workspaces**: when running from an umbrella directory with multiple child git repos, `--inspect` reports `mode: "multi-repo"` with each child repo's stack/scripts, and roles in `.sdlc/team.json` can set `"repo": "<child-dir>"` so `.claude/tasks/<slug>/` (`board.md`, `contracts/`, `run.json`) stays shared at root while worktrees, `--check-paths`, and PRs target each role's child repo.
 
 ```bash
 /sdlc-start-orchestration setup

@@ -122,3 +122,39 @@ test('runDoctor handles empty home and missing/corrupt claude settings.json', ()
   const badSettings = runDoctor({ homeDir: emptyHome, cwd });
   assert.equal(badSettings.checks.find((c) => c.area === 'claude-settings')?.level, 'WARN');
 });
+
+test('runDoctor reports workspace and team-repos checks for multi-repo workspaces', () => {
+  const home = makeTempDir('sdlc-kit-doc-mr-home-');
+  const umbrella = makeTempDir('sdlc-kit-doc-mr-ws-');
+  fs.mkdirSync(path.join(umbrella, 'api-svc', '.git'), { recursive: true });
+  fs.mkdirSync(path.join(umbrella, 'web-app', '.git'), { recursive: true });
+  fs.mkdirSync(path.join(umbrella, '.sdlc'), { recursive: true });
+
+  const teamPath = path.join(umbrella, '.sdlc', 'team.json');
+  fs.writeFileSync(
+    teamPath,
+    JSON.stringify({
+      roles: {
+        backend: { cli: 'agy', model: 'gemini-4-neon-medium', repo: 'api-svc', paths: ['internal/'] },
+        frontend: { cli: 'codex', model: 'gpt-6.2-sol', repo: 'missing-repo', paths: ['src/'] },
+        reviewer: { cli: 'claude', model: 'claude-opus-5-5' },
+      },
+    }),
+  );
+  const warnReport = runDoctor({ homeDir: home, cwd: umbrella });
+  assert.equal(warnReport.checks.find((c) => c.area === 'workspace')?.level, 'OK');
+  assert.equal(warnReport.checks.find((c) => c.area === 'team-repos')?.level, 'WARN');
+
+  fs.writeFileSync(
+    teamPath,
+    JSON.stringify({
+      roles: {
+        backend: { cli: 'agy', model: 'gemini-4-neon-medium', repo: 'api-svc', paths: ['internal/'] },
+        frontend: { cli: 'codex', model: 'gpt-6.2-sol', repo: 'web-app', paths: ['src/'] },
+        reviewer: { cli: 'claude', model: 'claude-opus-5-5' },
+      },
+    }),
+  );
+  const okReport = runDoctor({ homeDir: home, cwd: umbrella });
+  assert.equal(okReport.checks.find((c) => c.area === 'team-repos')?.level, 'OK');
+});
