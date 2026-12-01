@@ -3,30 +3,52 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { runAppShell } from '../lib/app-shell.js';
 import { checkRun, loadRoster } from '../lib/check-run.js';
 import { inspectContext } from '../lib/context-inspector.js';
 import { DEFAULT_PACKAGE_ROOT, parseArgs, runDoctor, runInstall } from '../lib/installer.js';
-import { getRunStatus, initRun, prepareStep, rerunFromStep, resolveRoleRepoDir, verifyOwnedPaths } from '../lib/run-engine.js';
+import { startMcpServer } from '../lib/mcp-server.js';
+import {
+  approveGate,
+  cleanRoleWorktrees,
+  collectRunStats,
+  getRunStatus,
+  initRun,
+  prepareStep,
+  rerunFromStep,
+  resolveRoleRepoDir,
+  runStepAsync,
+  runUntilGate,
+  setupRoleWorktree,
+  verifyOwnedPaths,
+} from '../lib/run-engine.js';
+import { detectClisWithModels, runSlashPalette, runTeamSetup, SetupCancelledError } from '../lib/team-setup.js';
+import { isInteractiveTty } from '../lib/tui.js';
 
 const HELP_TEXT = `sdlc-kit — SDLC skills, slash commands & multi-agent orchestrator protocol
 
 Usage:
-  npx sdlc-kit [options]
+  sdlc                              Launch interactive SDLC App CLI (also sdlc-kit in TTY)
+  npx sdlc-kit --install [options]  Run installer directly (auto-runs in non-TTY)
   npx github:sumitroajiprabowo/sdlc-kit [options]
 
 Targets (auto-detected if omitted):
-  --claude            Install skills, 10 slash commands & 2 subagents to ~/.claude/
-  --codex             Install skills to ~/.agents/skills/ and 10 \$sdlc-* skills to ~/.codex/skills/
-  --antigravity       Install skills to ~/.agents/skills/ and 10 /sdlc-* skills to ~/.gemini/config/skills/
+  --claude            Install skills, 11 slash commands & 2 subagents to ~/.claude/
+  --codex             Install skills to ~/.agents/skills/ and 11 $sdlc-* skills to ~/.codex/skills/
+  --antigravity       Install skills to ~/.agents/skills/ and 11 /sdlc-* skills to ~/.gemini/config/skills/
   --cursor            Install skills & commands to ~/.cursor/
   --opencode          Install skills to ~/.agents/skills/ and commands to ~/.config/opencode/commands/
+  --copilot           Install skills to ~/.agents/skills/ and commands to ~/.copilot/commands/
+  --gemini            Install skills to ~/.agents/skills/ and commands to ~/.gemini/commands/
   --local             Install a compact prompt (<800 tokens) to ~/.sdlc-kit/LOCAL_PROMPT.md
   --project           Scaffold docs/, PR template, AGENTS.md, CLAUDE.md bridge & .gitignore
-  --all               Install to claude, codex, antigravity, cursor, opencode, and local
+  --all               Install to claude, codex, antigravity, cursor, opencode, copilot, gemini, and local
 
 Options:
+  --install           Run installer directly (auto-runs in non-TTY or when target flags are passed)
   --optimize          (With --claude) Add opusplan, 200k cap, tool search & statusline (ctx %, cost, tokens) to ~/.claude/settings.json (keeps your existing values)
   --doctor            Run a read-only health & token-efficiency audit
+  --json              Output JSON for --doctor, --check-run, or --run-status
   --no-orchestrator   Skip installing the multi-agent sdlc-orchestrator skill
   --dry-run           Preview planned changes without writing files
   --uninstall         Remove sdlc-kit managed files from selected targets (skips files you edited)
@@ -35,19 +57,33 @@ Options:
   -v, --version       Show version
 
 Orchestration CLI:
-  --inspect                         Inspect current repo stack, scripts, profiles & CI/E2E
+  app     | --app                   Launch interactive SDLC App CLI (banner + live / commands)
+  inspect | --inspect               Inspect current repo stack, scripts, profiles & CI/E2E
+  clis    | --detect-clis           Detect installed AI CLIs & available models as JSON
+  team    | --setup-team [-p|-g]    Interactive wizard to configure team.json (--role, --no-probe, --dry-run, --force)
+  refresh | /refresh [-p|-g]        Refresh detected CLIs, models & team.json (confirms overwrite)
+  /       | commands                Show interactive slash command reference palette (English)
+  doctor  | --doctor                Run read-only health & token-efficiency audit
+  stats   | --stats                 Show cumulative tokens, cost & sendbacks (--json)
+  mcp     | --mcp                   Start zero-dependency stdio MCP server (9 tools)
   --init-run <dir>                  Initialize orchestration workspace (--workflow <name>)
   --prepare-step <dir> <step>       Record artifact baselines & build scoped step brief
+  --run-step <dir> <step>           Execute a script, owner, panel, or agent step (--role, --force)
+  --run-all <dir>                   Run ready DAG waves in parallel until gate/completion
+  --approve-gate <dir> <step>       Validate run & record user approval (approvedBy: user)
+  --worktree-setup <dir>            Create/reuse role git worktree (--role <role>, --base <ref>)
+  --worktree-clean <dir>            Remove managed role git worktrees
   --check-paths <wt> --role <role>  Verify git diff stays in role paths (--base <ref>)
   --check-run <dir>                 Validate an orchestration run (run.json + board.md)
   --run-status <dir>                Print DAG status, ready steps, dissents & totals
   --rerun-from <dir> <step>         Reset step & downstream dependents (--from, --reason)
 `;
 
-function main() {
+async function main(): Promise<void> {
+  const rawArgs = process.argv.slice(2);
   let parsed: ReturnType<typeof parseArgs>;
   try {
-    parsed = parseArgs(process.argv.slice(2));
+    parsed = parseArgs(rawArgs);
   } catch (err) {
     console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
     process.exit(1);
@@ -59,15 +95,80 @@ function main() {
   }
 
   if (parsed.version) {
-    const pkg = JSON.parse(
-      fs.readFileSync(path.join(DEFAULT_PACKAGE_ROOT, 'package.json'), 'utf8'),
-    );
+    const pkg = JSON.parse(fs.readFileSync(path.join(DEFAULT_PACKAGE_ROOT, 'package.json'), 'utf8'));
     console.log(pkg.version);
+    return;
+  }
+
+  if (parsed.app || (rawArgs.length === 0 && isInteractiveTty())) {
+    await runAppShell({
+      cwd: process.cwd(),
+      homeDir: os.homedir(),
+      packageRoot: DEFAULT_PACKAGE_ROOT,
+    });
+    return;
+  }
+
+  if (parsed.slashPalette) {
+    try {
+      const picked = await runSlashPalette({ packageRoot: DEFAULT_PACKAGE_ROOT });
+      if (!picked) return;
+      if (picked.kind === 'workflow') {
+        console.log(`${picked.command} — ${picked.description}`);
+        if (picked.usage) console.log(`Usage: ${picked.usage}`);
+        return;
+      }
+      if (picked.command === '/help') {
+        process.stdout.write(HELP_TEXT);
+        return;
+      }
+      if (picked.command === '/doctor') parsed.doctor = true;
+      else if (picked.command === '/inspect') parsed.inspect = true;
+      else if (picked.command === '/clis') parsed.detectClis = true;
+      else if (picked.command === '/team') parsed.setupTeam = true;
+      else if (picked.command === '/refresh') {
+        parsed.setupTeam = true;
+        parsed.refresh = true;
+      }
+    } catch (err) {
+      if (err instanceof SetupCancelledError) {
+        process.exitCode = 130;
+        return;
+      }
+      console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
+      process.exitCode = 1;
+      return;
+    }
+  }
+
+  if (parsed.mcp) {
+    await startMcpServer({ cwd: process.cwd(), homeDir: os.homedir(), packageRoot: DEFAULT_PACKAGE_ROOT });
+    return;
+  }
+
+  if (parsed.stats) {
+    const stats = collectRunStats(process.cwd());
+    if (parsed.json) {
+      console.log(JSON.stringify(stats, null, 2));
+      return;
+    }
+    console.log(
+      `SDLC Stats: ${stats.totalRuns} run(s) (${stats.completedRuns} completed) · ${stats.totalInputTokens + stats.totalOutputTokens} tokens · $${stats.totalCostUsd.toFixed(4)} · ${stats.totalSendbacks} sendback(s)`,
+    );
+    for (const r of stats.runs) {
+      console.log(
+        `  - ${r.slug.padEnd(20)} [${r.workflow}] ${r.doneSteps}/${r.totalSteps} steps · $${r.costUsd.toFixed(4)}`,
+      );
+    }
     return;
   }
 
   if (parsed.doctor) {
     const report = runDoctor();
+    if (parsed.json) {
+      console.log(JSON.stringify(report, null, 2));
+      return;
+    }
     console.log('sdlc-kit --doctor');
     for (const c of report.checks) {
       console.log(`  [${c.level}] ${c.area}: ${c.message}`);
@@ -81,11 +182,44 @@ function main() {
     return;
   }
 
+  if (parsed.detectClis) {
+    console.log(JSON.stringify({ clis: detectClisWithModels() }, null, 2));
+    return;
+  }
+
+  if (parsed.setupTeam) {
+    try {
+      const scope = parsed.global ? 'global' : parsed.targets.includes('project') ? 'project' : undefined;
+      await runTeamSetup({
+        cwd: process.cwd(),
+        homeDir: os.homedir(),
+        ...(scope ? { scope } : {}),
+        ...(parsed.role ? { role: parsed.role } : {}),
+        probe: !parsed.noProbe,
+        dryRun: parsed.dryRun,
+        force: parsed.force,
+        refresh: Boolean(parsed.refresh),
+      });
+    } catch (err) {
+      if (err instanceof SetupCancelledError) {
+        process.exitCode = 130;
+        return;
+      }
+      console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
+      process.exitCode = 1;
+    }
+    return;
+  }
+
   if (parsed.initRun) {
     try {
       const res = initRun(path.resolve(parsed.initRun), parsed.workflow ?? 'feature', { force: parsed.force });
       console.log(`Initialized ${res.workflow} run at ${res.runPath} (${Object.keys(res.steps).length} steps)`);
     } catch (err) {
+      if (err instanceof SetupCancelledError) {
+        process.exitCode = 130;
+        return;
+      }
       console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
       process.exitCode = 1;
     }
@@ -96,6 +230,110 @@ function main() {
     try {
       const res = prepareStep(path.resolve(parsed.prepareStep.dir), parsed.prepareStep.step);
       console.log(`Prepared ${parsed.prepareStep.step} -> ${res.briefPath}`);
+    } catch (err) {
+      if (err instanceof SetupCancelledError) {
+        process.exitCode = 130;
+        return;
+      }
+      console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
+      process.exitCode = 1;
+    }
+    return;
+  }
+
+  if (parsed.runStep) {
+    try {
+      const res = await runStepAsync(path.resolve(parsed.runStep.dir), parsed.runStep.step, {
+        ...(parsed.role ? { role: parsed.role } : {}),
+        force: parsed.force,
+      });
+      if (parsed.json) {
+        console.log(JSON.stringify(res, null, 2));
+      } else {
+        console.log(`[${res.status.toUpperCase()}] ${res.stepId} (${res.durationMs}ms)`);
+        if (res.reportPath) console.log(`Report: ${res.reportPath}`);
+      }
+      if (!res.ok) process.exitCode = 1;
+    } catch (err) {
+      console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
+      process.exitCode = 1;
+    }
+    return;
+  }
+
+  if (parsed.runAll) {
+    try {
+      const res = await runUntilGate(path.resolve(parsed.runAll), {
+        force: parsed.force,
+      });
+      if (parsed.json) {
+        console.log(JSON.stringify(res, null, 2));
+      } else {
+        console.log(
+          `[${res.status.toUpperCase()}] ${res.waves} wave(s), ${res.results.length} step(s), $${res.totals.costUsd.toFixed(4)}`,
+        );
+        if (res.gateSteps.length > 0) {
+          console.log(`Waiting gate(s): ${res.gateSteps.join(', ')}`);
+        }
+        for (const d of res.dissents) console.log(`  [DISSENT] ${d}`);
+      }
+      if (res.status === 'failed' || res.status === 'blocked-budget') process.exitCode = 1;
+    } catch (err) {
+      console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
+      process.exitCode = 1;
+    }
+    return;
+  }
+
+  if (parsed.approveGate) {
+    try {
+      const res = approveGate(path.resolve(parsed.approveGate.dir), parsed.approveGate.step, {
+        ...(parsed.reason ? { note: parsed.reason } : {}),
+      });
+      if (parsed.json) {
+        console.log(JSON.stringify(res, null, 2));
+      } else if (!res.ok) {
+        for (const err of res.errors) console.error(`  [ERROR] ${err}`);
+        console.error(`Gate "${parsed.approveGate.step}" NOT approved.`);
+      } else {
+        for (const d of res.dissents) console.log(`  [DISSENT] ${d}`);
+        console.log(`[OK] Gate "${parsed.approveGate.step}" approved by user.`);
+      }
+      if (!res.ok) process.exitCode = 1;
+    } catch (err) {
+      console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
+      process.exitCode = 1;
+    }
+    return;
+  }
+
+  if (parsed.worktreeSetup) {
+    if (!parsed.role) {
+      console.error('Error: --worktree-setup requires --role <role>');
+      process.exitCode = 1;
+      return;
+    }
+    try {
+      const res = setupRoleWorktree(path.resolve(parsed.worktreeSetup), parsed.role, parsed.workflow ?? 'work', {
+        ...(parsed.base ? { baseRef: parsed.base } : {}),
+      });
+      console.log(`${res.created ? 'Created' : 'Reused'} worktree: ${res.worktreeDir} (branch: ${res.branch})`);
+    } catch (err) {
+      console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
+      process.exitCode = 1;
+    }
+    return;
+  }
+
+  if (parsed.worktreeClean) {
+    try {
+      const target = path.resolve(parsed.worktreeClean);
+      const roster = loadRoster(target, os.homedir(), [], undefined, process.cwd());
+      const roles = parsed.role ? [parsed.role] : [...(roster?.keys() ?? [])];
+      const res = cleanRoleWorktrees(target, roles);
+      console.log(
+        res.removed.length > 0 ? `Removed worktrees:\n  ${res.removed.join('\n  ')}` : 'No managed worktrees removed.',
+      );
     } catch (err) {
       console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
       process.exitCode = 1;
@@ -111,6 +349,10 @@ function main() {
       });
       console.log(`Reset steps: ${res.resetSteps.join(', ')}`);
     } catch (err) {
+      if (err instanceof SetupCancelledError) {
+        process.exitCode = 130;
+        return;
+      }
       console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
       process.exitCode = 1;
     }
@@ -131,7 +373,7 @@ function main() {
       process.exitCode = 1;
       return;
     }
-    if (!roster || !roster.has(parsed.role)) {
+    if (!roster?.has(parsed.role)) {
       console.error(`Error: role "${parsed.role}" not found in team.json`);
       process.exitCode = 1;
       return;
@@ -154,6 +396,10 @@ function main() {
         console.log(`OK (${res.changedFiles.length} changed file(s) within ${parsed.role} paths)`);
       }
     } catch (err) {
+      if (err instanceof SetupCancelledError) {
+        process.exitCode = 130;
+        return;
+      }
       console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
       process.exitCode = 1;
     }
@@ -163,6 +409,11 @@ function main() {
   if (parsed.runStatus) {
     try {
       const status = getRunStatus(path.resolve(parsed.runStatus));
+      if (parsed.json) {
+        console.log(JSON.stringify(status, null, 2));
+        if (status.errors.length > 0) process.exitCode = 1;
+        return;
+      }
       console.log(`Workflow: ${status.workflow}`);
       for (const [id, st] of Object.entries(status.steps)) {
         const dur = st.durationMs !== undefined ? ` (${st.durationMs}ms)` : '';
@@ -172,6 +423,9 @@ function main() {
       for (const dissent of status.dissents) {
         console.log(`  [DISSENT] ${dissent}`);
       }
+      if (status.budgetExceeded) {
+        console.log('  [BUDGET] maxCostUsd limit reached');
+      }
       console.log(
         `Totals: ${status.totals.durationMs}ms, in ${status.totals.inputTokens} / out ${status.totals.outputTokens} tokens, $${status.totals.costUsd.toFixed(4)}`,
       );
@@ -180,6 +434,10 @@ function main() {
       );
       if (status.errors.length > 0) process.exitCode = 1;
     } catch (err) {
+      if (err instanceof SetupCancelledError) {
+        process.exitCode = 130;
+        return;
+      }
       console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
       process.exitCode = 1;
     }
@@ -188,6 +446,11 @@ function main() {
 
   if (parsed.checkRun) {
     const report = checkRun(path.resolve(parsed.checkRun));
+    if (parsed.json) {
+      console.log(JSON.stringify(report, null, 2));
+      if (report.errors.length > 0) process.exitCode = 1;
+      return;
+    }
     console.log(`sdlc-kit --check-run ${parsed.checkRun}`);
     for (const err of report.errors) {
       console.log(`  [ERROR] ${err}`);
@@ -221,4 +484,7 @@ function main() {
   }
 }
 
-main();
+main().catch((err) => {
+  console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
+  process.exitCode = 1;
+});

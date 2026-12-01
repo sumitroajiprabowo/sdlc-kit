@@ -10,9 +10,9 @@ import {
   AGENT_FILES,
   COMMAND_FILES,
   DEFAULT_PACKAGE_ROOT,
-  RESERVED_COMMAND_NAMES,
   detectTargets,
   parseArgs,
+  RESERVED_COMMAND_NAMES,
   runDoctor,
   runInstall,
 } from '../lib/installer.js';
@@ -50,7 +50,7 @@ test('detectTargets discovers existing agent dirs and falls back to antigravity'
   assert.deepEqual(detectTargets(claudeCodexHome), ['claude', 'codex']);
 });
 
-test('--claude installs 2 skills + 10 commands, and --no-orchestrator skips orchestrator', () => {
+test('--claude installs 2 skills + 11 commands, and --no-orchestrator skips orchestrator', () => {
   const home = makeTempDir('sdlc-kit-claude-');
   const res = runInstall({ targets: ['claude'], homeDir: home });
   assert.equal(res.warnings.length, 0);
@@ -154,7 +154,7 @@ test('--project scaffolds missing files, preserves existing AGENTS.md, and updat
 test('--dry-run writes nothing and --uninstall removes only sdlc-kit files', () => {
   const home = makeTempDir('sdlc-kit-dry-');
   const allTargets = parseArgs(['--all']).targets;
-  assert.deepEqual(allTargets, ['claude', 'codex', 'antigravity', 'cursor', 'opencode', 'local']);
+  assert.deepEqual(allTargets, ['claude', 'codex', 'antigravity', 'cursor', 'opencode', 'copilot', 'gemini', 'local']);
   runInstall({ targets: allTargets, dryRun: true, homeDir: home });
   assert.equal(fs.readdirSync(home).length, 0);
 
@@ -211,6 +211,8 @@ test('CLI subprocess smoke tests (--help, --version, invalid flag)', () => {
   assert.ok(helpOut.includes('npx sdlc-kit'));
   assert.ok(helpOut.includes('--claude'));
   assert.ok(helpOut.includes('--check-run'));
+  assert.ok(helpOut.includes('--detect-clis'));
+  assert.ok(helpOut.includes('--setup-team'));
 
   const verOut = execFileSync(process.execPath, [cliPath, '--version'], { encoding: 'utf8' }).trim();
   assert.equal(verOut, JSON.parse(fs.readFileSync(path.join(DEFAULT_PACKAGE_ROOT, 'package.json'), 'utf8')).version);
@@ -266,7 +268,10 @@ test('agentskills.io and command frontmatter compliance', () => {
     const descLine = (match[1] ?? '').split('\n').find((l) => l.startsWith('description:'));
     assert.ok(descLine, `Missing description in commands/${file}`);
     const rawDesc = descLine.slice('description:'.length).trim();
-    assert.ok(rawDesc.startsWith('"') && rawDesc.endsWith('"'), `Description in commands/${file} must be double-quoted`);
+    assert.ok(
+      rawDesc.startsWith('"') && rawDesc.endsWith('"'),
+      `Description in commands/${file} must be double-quoted`,
+    );
     assert.equal(/[<>]/.test(rawDesc), false, `Angle brackets disallowed in commands/${file} description`);
   }
 });
@@ -351,8 +356,7 @@ test('installed statusline runs with plain node (no bash or jq) and handles bad 
 });
 
 test('commands include size routing, spec approval gate, and stage resume state', () => {
-  const readCmd = (name: string): string =>
-    fs.readFileSync(path.join(DEFAULT_PACKAGE_ROOT, 'commands', name), 'utf8');
+  const readCmd = (name: string): string => fs.readFileSync(path.join(DEFAULT_PACKAGE_ROOT, 'commands', name), 'utf8');
 
   assert.ok(readCmd('sdlc-spec.md').includes('Gate'));
   const start = readCmd('sdlc-start.md');
@@ -398,7 +402,10 @@ test('upgrade removes unmodified pre-0.2.0 command names but keeps edited or use
   // Simulate a 0.1.x install: old names registered in the manifest.
   const manifestPath = path.join(home, '.sdlc-kit/manifest.json');
   const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-  const oldFiles: Array<[string, string]> = [['ship.md', 'old ship\n'], ['qa.md', 'old qa\n']];
+  const oldFiles: Array<[string, string]> = [
+    ['ship.md', 'old ship\n'],
+    ['qa.md', 'old qa\n'],
+  ];
   for (const [oldName, content] of oldFiles) {
     const dst = path.join(cmdDir, oldName);
     fs.writeFileSync(dst, content);
@@ -474,7 +481,7 @@ test('upgrade prunes stale unmodified files and doctor flags an outdated install
   fs.writeFileSync(stale, 'from an older version\n');
   const manifestPath = path.join(home, '.sdlc-kit/manifest.json');
   const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-  
+
   manifest.files[stale] = crypto.createHash('sha256').update('from an older version\n').digest('hex');
   manifest.version = '0.0.1';
   fs.writeFileSync(manifestPath, JSON.stringify(manifest));
@@ -499,7 +506,7 @@ test('--dry-run with existing manifest does not modify it', () => {
   assert.ok(fs.existsSync(path.join(home, '.claude/commands/sdlc-start.md')));
 });
 
-test('--cursor and --opencode also install and uninstall the 10 slash commands', () => {
+test('--cursor and --opencode also install and uninstall the 11 slash commands', () => {
   const home = makeTempDir('sdlc-kit-cmds-');
   runInstall({ targets: ['cursor', 'opencode'], homeDir: home });
   for (const cmd of COMMAND_FILES) {
@@ -529,7 +536,10 @@ test('--opencode upgrade moves 0.4.0 commands and skill copies, keeps edited fil
   files[dupSkill] = hash(dupSkill);
   fs.appendFileSync(path.join(oldCmdDir, 'sdlc-qa.md'), '\nmy edit\n');
   fs.mkdirSync(path.join(home, '.sdlc-kit'));
-  fs.writeFileSync(path.join(home, '.sdlc-kit/manifest.json'), JSON.stringify({ version: '0.4.0', files, settings: {} }));
+  fs.writeFileSync(
+    path.join(home, '.sdlc-kit/manifest.json'),
+    JSON.stringify({ version: '0.4.0', files, settings: {} }),
+  );
 
   const result = runInstall({ targets: ['opencode'], homeDir: home });
   assert.equal(fs.existsSync(path.join(oldCmdDir, 'sdlc-start.md')), false);
@@ -539,7 +549,7 @@ test('--opencode upgrade moves 0.4.0 commands and skill copies, keeps edited fil
   assert.ok(fs.existsSync(path.join(home, '.config/opencode/commands/sdlc-start.md')));
 });
 
-test('--antigravity installs the 10 commands as explicit-only global skills', () => {
+test('--antigravity installs the 11 commands as explicit-only global skills', () => {
   const home = makeTempDir('sdlc-kit-ag-cmd-');
   runInstall({ targets: ['antigravity'], homeDir: home });
   for (const cmd of COMMAND_FILES) {
@@ -552,7 +562,10 @@ test('--antigravity installs the 10 commands as explicit-only global skills', ()
     assert.ok(!skill.includes('$ARGUMENTS'), `${name} still references $ARGUMENTS`);
   }
   assert.equal(fs.existsSync(path.join(home, '.gemini/config/skills/sdlc-workflow')), false);
-  assert.equal(runDoctor({ homeDir: home, cwd: home }).checks.find((c) => c.area === 'antigravity-commands')?.level, 'OK');
+  assert.equal(
+    runDoctor({ homeDir: home, cwd: home }).checks.find((c) => c.area === 'antigravity-commands')?.level,
+    'OK',
+  );
 
   runInstall({ targets: ['antigravity'], uninstall: true, homeDir: home });
   assert.deepEqual(fs.readdirSync(path.join(home, '.gemini/config/skills')), []);
@@ -679,7 +692,7 @@ test('subagents have quoted frontmatter and stay under 30 lines', () => {
   }
 });
 
-test('--codex installs the 10 commands as explicit-only Codex skills', () => {
+test('--codex installs the 11 commands as explicit-only Codex skills', () => {
   const home = makeTempDir('sdlc-kit-codex-');
   runInstall({ targets: ['codex'], homeDir: home });
   for (const cmd of COMMAND_FILES) {
@@ -715,7 +728,10 @@ test('--codex upgrade removes 0.3.0 prompts and duplicate skills, keeps edited f
   fs.copyFileSync(path.join(DEFAULT_PACKAGE_ROOT, 'skills/sdlc-workflow/SKILL.md'), dupSkill);
   fs.appendFileSync(path.join(promptDir, 'sdlc-qa.md'), '\nmy edit\n');
   fs.mkdirSync(path.join(home, '.sdlc-kit'));
-  fs.writeFileSync(path.join(home, '.sdlc-kit/manifest.json'), JSON.stringify({ version: '0.3.0', files, settings: {} }));
+  fs.writeFileSync(
+    path.join(home, '.sdlc-kit/manifest.json'),
+    JSON.stringify({ version: '0.3.0', files, settings: {} }),
+  );
 
   const result = runInstall({ targets: ['codex'], homeDir: home });
   assert.equal(fs.existsSync(path.join(promptDir, 'sdlc-start.md')), false);
@@ -751,7 +767,10 @@ test('sdlc-start-orchestration command and team-dispatch reference are complete 
   assert.ok(cmd.includes('team-protocol.md'));
   assert.ok(cmd.includes('probe'), 'sdlc-start-orchestration.md must probe chosen models');
   const rosterLine = cmd.split('\n').find((line) => line.includes('active roster table')) ?? '';
-  assert.ok(rosterLine.includes('shares'), 'sdlc-start-orchestration.md roster step must warn when roles share a CLI+model');
+  assert.ok(
+    rosterLine.includes('shares'),
+    'sdlc-start-orchestration.md roster step must warn when roles share a CLI+model',
+  );
 
   const refsDir = path.join(DEFAULT_PACKAGE_ROOT, 'skills', 'sdlc-orchestrator', 'references');
   const ref = fs.readFileSync(path.join(refsDir, 'team-dispatch.md'), 'utf8');
@@ -760,6 +779,7 @@ test('sdlc-start-orchestration command and team-dispatch reference are complete 
     'claude -p',
     'codex exec',
     'agy --model',
+    'copilot --model',
     'opencode run',
     '--permission-mode plan',
     '-s read-only',
@@ -793,7 +813,10 @@ test('sdlc-start-orchestration command and team-dispatch reference are complete 
     assert.ok(ref.includes(snippet), `team-dispatch.md missing "${snippet}"`);
   }
   assert.equal(ref.includes('gpt-astra'), false, 'team-dispatch.md must not include gpt-astra');
-  assert.ok(/agy --model M --mode accept-edits -p "/.test(ref), 'team-dispatch.md must pass -p last with prompt for agy');
+  assert.ok(
+    /agy --model M --mode accept-edits -p "/.test(ref),
+    'team-dispatch.md must pass -p last with prompt for agy',
+  );
 
   const protocol = fs.readFileSync(path.join(refsDir, 'team-protocol.md'), 'utf8');
   assert.ok(protocol.split('\n').length <= 120, 'team-protocol.md must be <= 120 lines');
@@ -873,7 +896,10 @@ test('sdlc-start-orchestration command and team-dispatch reference are complete 
     const wf = JSON.parse(raw) as WorkflowDef;
     workflows.set(wfFile, wf);
     const byId = new Map(wf.steps.map((s) => [s.id, s]));
-    assert.ok(wf.steps.some((s) => s.type === 'gate'), `${wfFile} must include at least one gate step`);
+    assert.ok(
+      wf.steps.some((s) => s.type === 'gate'),
+      `${wfFile} must include at least one gate step`,
+    );
     for (const step of wf.steps) {
       assert.ok(allowedTypes.has(step.type), `${wfFile} step "${step.id}" has invalid type "${step.type}"`);
       if (step.type === 'agent') {
@@ -909,7 +935,8 @@ test('sdlc-start-orchestration command and team-dispatch reference are complete 
     }
   }
 
-  const feature = workflows.get('feature.json')!;
+  const feature = workflows.get('feature.json');
+  assert.ok(feature);
   const featureById = new Map(feature.steps.map((s) => [s.id, s]));
   for (const requiredId of ['integrate', 'checks', 'release-plan']) {
     assert.ok(featureById.has(requiredId), `feature.json missing step "${requiredId}"`);
@@ -918,7 +945,10 @@ test('sdlc-start-orchestration command and team-dispatch reference are complete 
   assert.ok(featureById.get('security')?.needs?.includes('checks'), 'feature.json security must depend on checks');
   assert.ok(featureById.get('qa')?.needs?.includes('review'), 'feature.json qa must depend on review');
   assert.ok(featureById.get('qa')?.needs?.includes('security'), 'feature.json qa must depend on security');
-  assert.ok(feature.steps.some((s) => s.role === 'devops'), 'feature.json must include a devops step');
+  assert.ok(
+    feature.steps.some((s) => s.role === 'devops'),
+    'feature.json must include a devops step',
+  );
   assert.equal(featureById.get('mobile')?.role, 'mobile', 'feature.json must have step mobile with role mobile');
   for (const dep of ['backend', 'frontend', 'mobile']) {
     assert.ok(featureById.get('integrate')?.needs?.includes(dep), `feature.json integrate must depend on ${dep}`);
@@ -930,8 +960,12 @@ test('sdlc-start-orchestration command and team-dispatch reference are complete 
     assert.ok(designReview.panel?.includes(member), `feature.json design-review panel must include ${member}`);
   }
   assert.deepEqual(designReview.needs, ['design'], 'feature.json design-review needs must be ["design"]');
-  assert.ok(featureById.get('gate-design')?.needs?.includes('design-review'), 'feature.json gate-design must depend on design-review');
-  const bugfix = workflows.get('bugfix.json')!;
+  assert.ok(
+    featureById.get('gate-design')?.needs?.includes('design-review'),
+    'feature.json gate-design must depend on design-review',
+  );
+  const bugfix = workflows.get('bugfix.json');
+  assert.ok(bugfix);
   const bugfixById = new Map(bugfix.steps.map((s) => [s.id, s]));
   assert.equal(bugfixById.get('fix')?.role, 'owner', 'bugfix.json fix step must have role "owner"');
 
@@ -947,10 +981,7 @@ test('sdlc-start-orchestration command and team-dispatch reference are complete 
 test('checkRun validates run.json, gates, needs, and board lines', () => {
   const proj = makeTempDir('sdlc-kit-check-run-');
   fs.mkdirSync(path.join(proj, '.sdlc'), { recursive: true });
-  fs.writeFileSync(
-    path.join(proj, '.sdlc', 'team.json'),
-    JSON.stringify({ roles: { 'tech-lead': {}, backend: {} } }),
-  );
+  fs.writeFileSync(path.join(proj, '.sdlc', 'team.json'), JSON.stringify({ roles: { 'tech-lead': {}, backend: {} } }));
   const taskDir = path.join(proj, '.claude', 'tasks', 't');
   fs.mkdirSync(path.join(taskDir, 'contracts'), { recursive: true });
   fs.writeFileSync(path.join(taskDir, 'plan.md'), '# plan\n');
@@ -1106,13 +1137,12 @@ test('--optimize without --claude warns and detectTargets discovers ~/.gemini', 
 });
 
 test('plugin.json registers agents, demo.svg is under 15KB, and invalid settings.json warns safely', () => {
-  const plugin = JSON.parse(
-    fs.readFileSync(path.join(DEFAULT_PACKAGE_ROOT, '.claude-plugin/plugin.json'), 'utf8'),
-  );
+  const plugin = JSON.parse(fs.readFileSync(path.join(DEFAULT_PACKAGE_ROOT, '.claude-plugin/plugin.json'), 'utf8'));
   assert.equal(plugin.agents, './agents');
 
   for (const svg of [
     'demo.svg',
+    'app-cli-demo.svg',
     'orchestrator-demo.svg',
     'logo-concept-a.svg',
     'logo-concept-b.svg',
@@ -1212,4 +1242,30 @@ test('CLI subprocess --dry-run --all, warning output, and --check-run strikes/er
   assert.ok(strikeOut.includes('[STRIKE]'));
   assert.ok(strikeOut.includes('[DISSENT]'));
   assert.ok(strikeOut.includes('Summary: 0 error(s), 1 strike(s), 1 dissent(s)'));
+
+  const jsonCheck = JSON.parse(
+    execFileSync(process.execPath, [cliPath, '--check-run', taskDir, '--json'], { encoding: 'utf8', env }),
+  );
+  assert.equal(jsonCheck.errors.length, 0);
+  assert.equal(jsonCheck.strikes.length, 1);
+  assert.equal(jsonCheck.dissents.length, 1);
+
+  const jsonDoc = JSON.parse(
+    execFileSync(process.execPath, [cliPath, '--doctor', '--json'], { encoding: 'utf8', env }),
+  );
+  assert.ok(Array.isArray(jsonDoc.checks));
+});
+
+test('--copilot and --gemini install and uninstall skills & commands cleanly', () => {
+  const home = makeTempDir('sdlc-kit-cop-gem-');
+  runInstall({ targets: ['copilot', 'gemini'], homeDir: home });
+  assert.ok(fs.existsSync(path.join(home, '.agents/skills/sdlc-workflow/SKILL.md')));
+  assert.ok(fs.existsSync(path.join(home, '.copilot/commands/sdlc-start.md')));
+  assert.ok(fs.existsSync(path.join(home, '.gemini/commands/sdlc-start.md')));
+  assert.equal(runDoctor({ homeDir: home, cwd: home }).checks.find((c) => c.area === 'copilot-commands')?.level, 'OK');
+  assert.equal(runDoctor({ homeDir: home, cwd: home }).checks.find((c) => c.area === 'gemini-commands')?.level, 'OK');
+
+  runInstall({ targets: ['copilot', 'gemini'], uninstall: true, homeDir: home });
+  assert.equal(fs.existsSync(path.join(home, '.copilot/commands/sdlc-start.md')), false);
+  assert.equal(fs.existsSync(path.join(home, '.gemini/commands/sdlc-start.md')), false);
 });

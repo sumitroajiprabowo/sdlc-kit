@@ -5,6 +5,38 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.12.0] - 2026-12-01
+
+### Added
+- **Interactive App CLI Cockpit (`lib/app-shell.ts`, `sdlc` + `sdlc-kit` binaries, `app` / `--app`, `--install`)**:
+  - Launching `sdlc` or `sdlc-kit` in an interactive TTY (or `sdlc-kit app` / `--app`) opens a Claude-CLI-style cockpit with a rounded status banner (`version`, `workspace`, active `team.json`, active runs) and `sdlc-kit › ` prompt.
+  - Live `/` dropdown autocomplete in English (`↑`/`↓`, `Tab`, `Enter`, `Esc`, history) covering 22 built-in cockpit commands (`/init`, `/team`, `/refresh`, `/clis`, `/doctor`, `/inspect`, `/status`, `/start`, `/prepare`, `/run`, `/dag`, `/board`, `/logs`, `/stats`, `/approve`, `/rerun`, `/check`, `/ask`, `/install`, `/help`, `/clear`, `/exit`) and all 11 `/sdlc-*` workflow references.
+  - Added `--install` flag for direct non-interactive/explicit installation in TTY environments while preserving automatic install in non-TTY/CI.
+- **Zero-Dependency Arrow-Key TUI (`lib/tui.ts`)**:
+  - Added `tuiSelect` (scrollable viewport, `PageUp`/`PageDown`, live type-to-filter, `Esc`/`Ctrl+C` handling), `tuiConfirm`, `tuiText`, `withSpinner`, `SetupCancelledError`, `createStyle` (respecting `NO_COLOR`), automatic non-TTY piped-stdin fallback, and guaranteed raw-mode + cursor restoration.
+- **12 Terminal Coding Agents & Live Model/Effort Discovery (`lib/cli-discovery.ts`, `lib/team-setup.ts`)**:
+  - Auto-detects 12 terminal coding agents (`claude`, `codex`, `agy`, `copilot`, `opencode`, `gemini`, `aider`, `goose`, `cline`, `roo`, `plandex`, `amp`) plus a `0) Custom CLI` fallback via `sdlc-kit clis` (`--detect-clis`), with a 10-minute `~/.sdlc-kit/cli-cache.json` TTL cache and `buildDispatchCommand` across all 12 CLIs.
+  - Reads live local model caches and CLI help/lists (`~/.claude.json` + `claude --help`, `~/.codex/models_cache.json`, `agy models`, `copilot help config` + `copilot --help` + `~/.copilot/settings.json`, `opencode models`, `aider --list-models ""`, `~/.gemini/settings.json`, `~/.config/goose/config.yaml`) and restricts each model's effort prompt to its actual supported levels.
+  - Interactive 4-step wizard (`role > CLI > model > effort`, `-p` / `-g`, `--role <name>` single-role edit, Auto-Preset, `--no-probe`, `--dry-run`, `--force`), async 45s read-only `PONG` probe with interactive retry on failure, separation-of-duties resolution, and existing `team.json` overwrite confirmation.
+  - Added 11th slash command `/sdlc-refresh` (`commands/sdlc-refresh.md`), `refresh` / `/refresh` CLI subcommand, and `/` / `commands` interactive English slash reference palette.
+- **GitHub Copilot CLI, Gemini Target, Guardrails & `effort` Support**:
+  - Added `--copilot` and `--gemini` installer targets, `team-clis` `PATH` verification in `--doctor`, `--json` output (`--doctor`, `--check-run`, `--run-status`, `stats`), `budget.maxCostUsd` pause guardrail, `--worktree-setup` / `--worktree-clean`, and optional `effort` field on `RosterRole` tracked in `roleFingerprints`.
+- **Biome Linting & Formatting (`biome.json`, `@biomejs/biome` dev-only)**:
+  - Added `npm run lint` / `npm run format` scripts and CI/Release lint checks (0 errors, 0 warnings).
+- **Autonomous Parallel DAG Engine, Streaming Cockpit, MCP Server & Broader Stack Detection**:
+  - Added async `runStepAsync` (handling `role: "owner"` auto-resolution, parallel `role: "panel"` execution, stack-aware `checks` synthesis, and `routeMessagesToBoard`), `runNextWave`, `runUntilGate` (`--run-all`), and `collectRunStats` (`stats` / `/stats`).
+  - Upgraded `sdlc` cockpit with non-blocking async `/run` (`--all` or single step) & `/ask` with `Ctrl+C` abort + live spinner, plus `/dag`, `/board`, `/logs`, `/stats`, and `/init` (`22` built-in cockpit commands).
+  - Expanded `lib/context-inspector.ts` for monorepos (`turbo.json`, `nx.json`, `pnpm-workspace.yaml`), Java (`pom.xml`/Gradle), PHP (`composer.json`), Flutter (`pubspec.yaml`), Terraform/Helm, and `Makefile` targets.
+  - Added zero-dependency stdio MCP server (`lib/mcp-server.ts`, `sdlc-kit mcp`) exposing 9 structured `sdlc_*` tools, plus `test/mcp-server.test.ts` (11 hermetic suites).
+
+### Changed
+- **Animated README Demos (`assets/demo.svg`, `assets/app-cli-demo.svg`, `assets/orchestrator-demo.svg`)**:
+  - Refreshed `demo.svg` and `orchestrator-demo.svg` for `sdlc` App CLI, 11 slash commands, 12 CLIs (including GitHub Copilot CLI), effort tiers, and multi-repo workspaces, and added `app-cli-demo.svg` showcasing the interactive cockpit, live `/` dropdown, and 4-step TUI wizard.
+
+### Fixed
+- **Windows CLI Shim Resolution & Execution (`lib/cli-discovery.ts`, `lib/run-engine.ts`, `lib/app-shell.ts`)**:
+  - Prioritized `PATHEXT` extensions (`.cmd`/`.bat`/`.exe`) before extensionless POSIX shims in `findExecutableInPath` on `win32`, and added `resolveSpawnCommand` (`cmd.exe /d /s /c` with `windowsVerbatimArguments: true`) so `.cmd`/`.bat` CLI shims execute cleanly across discovery, `PONG` probes, run steps, and cockpit `/ask` without Node `EINVAL`/`DEP0190` errors.
+
 ## [0.11.0] - 2026-12-01
 
 ### Added

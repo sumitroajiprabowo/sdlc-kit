@@ -26,7 +26,7 @@
 <rect width="820" height="440" rx="12" fill="#0d1117" stroke="#30363d"/>
 <rect width="820" height="36" rx="12" fill="#161b22"/><rect y="24" width="820" height="12" fill="#161b22"/>
 <circle cx="22" cy="18" r="5" fill="#ff5f56"/><circle cx="40" cy="18" r="5" fill="#ffbd2e"/><circle cx="58" cy="18" r="5" fill="#27c93f"/>
-<text x="410" y="22" text-anchor="middle" style="font-size:11.5px;fill:#8b949e">sdlc-kit - Multi-LLM Orchestrator (pick any CLI &amp; LLM per division)</text>
+<text x="410" y="22" text-anchor="middle" style="font-size:11.5px;fill:#8b949e">sdlc-kit - Multi-LLM Orchestrator (12 CLIs · pick CLI, model &amp; effort per division)</text>
 
 <!-- Row 1: Plan & Design Debate -->
 <text x="24" y="58" class="sub" style="font-weight:700;fill:#58a6ff">PHASE 1 · PLAN &amp; DESIGN REVIEW</text>
@@ -34,8 +34,8 @@
 
 <rect class="box p1" x="24" y="68" width="160" height="56" rx="8"/>
 <text x="36" y="88" class="lbl" style="fill:#10b981">Phase 0 · Init</text>
-<text x="36" y="103" class="sub">--inspect · --init-run</text>
-<text x="36" y="116" class="sub" style="fill:#3fb950">roleFingerprints [OK]</text>
+<text x="36" y="103" class="sub">sdlc /team · --inspect</text>
+<text x="36" y="116" class="sub" style="fill:#3fb950">12 CLIs · sha256 [OK]</text>
 
 <rect class="box p2" x="214" y="68" width="170" height="56" rx="8"/>
 <text x="226" y="88" class="lbl">tech-lead · Claude</text>
@@ -56,7 +56,7 @@
 <path class="edge" d="M 710 124 V 142 H 104 V 168 M 294 142 V 168 M 464 142 V 168"/>
 
 <!-- Row 2: Parallel Worktrees & Checks -->
-<text x="24" y="158" class="sub" style="font-weight:700;fill:#10b981">PHASE 2 · PARALLEL GIT WORKTREES (ANY LLM PER DIVISION)</text>
+<text x="24" y="158" class="sub" style="font-weight:700;fill:#10b981">PHASE 2 · PARALLEL GIT WORKTREES (12 CLIS · MULTI-REPO · EFFORT)</text>
 <path class="flow" d="M 184 196 H 214 M 374 196 H 390 V 236 H 538 V 196 H 554 M 710 224 V 250 H 118 V 284"/>
 
 <rect class="box p5" x="24" y="168" width="160" height="56" rx="8"/>
@@ -94,8 +94,8 @@
 <text x="256" y="335" class="sub" style="fill:#3fb950">on_fail: --rerun-from</text>
 
 <rect class="box p7" x="444" y="284" width="160" height="64" rx="8"/>
-<text x="456" y="303" class="lbl">devops · Antigravity</text>
-<text x="456" y="318" class="sub" style="fill:#c9d1d9">gemini-4-hydrogen</text>
+<text x="456" y="303" class="lbl">devops · Copilot</text>
+<text x="456" y="318" class="sub" style="fill:#c9d1d9">gpt-5.4 · medium</text>
 <text x="456" y="335" class="sub">release-plan + docs</text>
 
 <rect class="box p8" x="634" y="284" width="162" height="64" rx="8"/>
@@ -106,5 +106,5 @@
 <!-- Footer Telemetry Bar -->
 <rect x="24" y="372" width="772" height="44" rx="8" fill="#161b22" stroke="#30363d"/>
 <circle class="dot" cx="44" cy="394" r="5" fill="#10b981"/>
-<text x="58" y="398" class="sub" style="fill:#c9d1d9">Anti-Cheat &amp; State: <tspan fill="#10b981">artifactBaselines OK</tspan> · <tspan fill="#10b981">roleFingerprints OK</tspan> · <tspan fill="#58a6ff">sessions resume OK</tspan> · <tspan fill="#d29922">circuit breaker (2x)</tspan> · <tspan fill="#8b949e">--run-status</tspan></text>
+<text x="58" y="398" class="sub" style="fill:#c9d1d9">Guards: <tspan fill="#10b981">12 CLIs + effort</tspan> · <tspan fill="#10b981">multi-repo OK</tspan> · <tspan fill="#10b981">baselines OK</tspan> · <tspan fill="#58a6ff">sessions resume</tspan> · <tspan fill="#d29922">breaker (2x)</tspan> · <tspan fill="#8b949e">--run-status</tspan></text>
 </svg>

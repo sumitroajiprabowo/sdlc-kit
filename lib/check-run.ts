@@ -13,6 +13,7 @@ export interface CheckRunResult {
 export interface RosterRole {
   cli?: string;
   model?: string;
+  effort?: string;
   enabled?: boolean;
   repo?: string;
   paths?: string[];
@@ -39,14 +40,7 @@ export interface WorkflowDef {
 
 const ALLOWED_STEP_TYPES = new Set(['agent', 'script', 'gate']);
 
-const ALLOWED_STATUSES = new Set([
-  'pending',
-  'running',
-  'done',
-  'failed',
-  'waiting-gate',
-  'skipped',
-]);
+const ALLOWED_STATUSES = new Set(['pending', 'running', 'done', 'failed', 'waiting-gate', 'skipped']);
 
 const ALLOWED_BOARD_TYPES = new Set([
   'QUESTION',
@@ -156,6 +150,7 @@ export function computeRoleFingerprints(roster: Map<string, RosterRole>): Record
     const canonical = JSON.stringify({
       cli: cfg.cli ?? null,
       model: cfg.model ?? null,
+      ...(cfg.effort ? { effort: cfg.effort } : {}),
       enabled: cfg.enabled !== false,
       repo: cfg.repo ?? null,
       paths: Array.isArray(cfg.paths) ? [...cfg.paths].sort() : [],
@@ -289,14 +284,7 @@ export function loadWorkflow(packageRoot: string, taskDir: string, workflow: str
   const projectOverride = findSdlcFile(taskDir, ['workflows', `${workflow}.json`]);
   const wfPath =
     projectOverride ??
-    path.join(
-      packageRoot,
-      'skills',
-      'sdlc-orchestrator',
-      'references',
-      'workflows',
-      `${workflow}.json`,
-    );
+    path.join(packageRoot, 'skills', 'sdlc-orchestrator', 'references', 'workflows', `${workflow}.json`);
   if (!fs.existsSync(wfPath)) return null;
   try {
     const parsed = JSON.parse(fs.readFileSync(wfPath, 'utf8')) as WorkflowDef;
@@ -387,11 +375,7 @@ export function checkRun(
       if (typeof stepVal.status !== 'string' || !ALLOWED_STATUSES.has(stepVal.status)) {
         errors.push(`run.json: step "${stepId}" has invalid status "${String(stepVal.status)}"`);
       }
-      if (
-        typeof stepVal.attempts !== 'number' ||
-        !Number.isInteger(stepVal.attempts) ||
-        stepVal.attempts < 0
-      ) {
+      if (typeof stepVal.attempts !== 'number' || !Number.isInteger(stepVal.attempts) || stepVal.attempts < 0) {
         errors.push(`run.json: step "${stepId}" attempts must be an integer >= 0`);
       }
 
@@ -446,7 +430,9 @@ export function checkRun(
               errors.push(`run.json: step "${stepId}" artifact "${artifact}" contains unfilled placeholder`);
             }
             if (baselines && typeof baselines[artifact] === 'string' && sha256(artPath) === baselines[artifact]) {
-              errors.push(`run.json: step "${stepId}" artifact "${artifact}" is unchanged since prepare (stale artifact)`);
+              errors.push(
+                `run.json: step "${stepId}" artifact "${artifact}" is unchanged since prepare (stale artifact)`,
+              );
             }
           }
         }
@@ -545,10 +531,10 @@ export function checkRun(
         continue;
       }
 
-      const stepId = match[1]!;
-      const from = match[2]!;
-      const to = match[3]!;
-      const msgType = match[4]!;
+      const stepId = match[1] ?? '';
+      const from = match[2] ?? '';
+      const to = match[3] ?? '';
+      const msgType = match[4] ?? '';
 
       let hadFinding = false;
 

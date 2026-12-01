@@ -1,44 +1,46 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="760" height="540" viewBox="0 0 760 540" role="img" aria-label="sdlc-kit demo: install, spec, start, review, qa, ship, and multi-LLM per-division orchestration">
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="560" viewBox="0 0 760 560" role="img" aria-label="sdlc-kit demo: interactive App CLI, 11 slash commands, and 12-CLI multi-LLM orchestration">
 <style>
-text{font:14px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+text{font:13.5px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 .cur{fill:#c9d1d9;animation:blink 1s steps(1) infinite}@keyframes blink{50%{opacity:0}}
-.l0{opacity:0;animation:k0 22.0s infinite}@keyframes k0{0%,3.00%{opacity:0}3.80%,93%{opacity:1}99%,100%{opacity:0}}
-.l1{opacity:0;animation:k1 22.0s infinite}@keyframes k1{0%,8.00%{opacity:0}8.80%,93%{opacity:1}99%,100%{opacity:0}}
-.l2{opacity:0;animation:k2 22.0s infinite}@keyframes k2{0%,13.00%{opacity:0}13.80%,93%{opacity:1}99%,100%{opacity:0}}
-.l3{opacity:0;animation:k3 22.0s infinite}@keyframes k3{0%,18.00%{opacity:0}18.80%,93%{opacity:1}99%,100%{opacity:0}}
-.l4{opacity:0;animation:k4 22.0s infinite}@keyframes k4{0%,23.00%{opacity:0}23.80%,93%{opacity:1}99%,100%{opacity:0}}
-.l5{opacity:0;animation:k5 22.0s infinite}@keyframes k5{0%,28.00%{opacity:0}28.80%,93%{opacity:1}99%,100%{opacity:0}}
-.l6{opacity:0;animation:k6 22.0s infinite}@keyframes k6{0%,33.00%{opacity:0}33.80%,93%{opacity:1}99%,100%{opacity:0}}
-.l7{opacity:0;animation:k7 22.0s infinite}@keyframes k7{0%,38.00%{opacity:0}38.80%,93%{opacity:1}99%,100%{opacity:0}}
-.l8{opacity:0;animation:k8 22.0s infinite}@keyframes k8{0%,43.00%{opacity:0}43.80%,93%{opacity:1}99%,100%{opacity:0}}
-.l9{opacity:0;animation:k9 22.0s infinite}@keyframes k9{0%,48.00%{opacity:0}48.80%,93%{opacity:1}99%,100%{opacity:0}}
-.l10{opacity:0;animation:k10 22.0s infinite}@keyframes k10{0%,53.00%{opacity:0}53.80%,93%{opacity:1}99%,100%{opacity:0}}
-.l11{opacity:0;animation:k11 22.0s infinite}@keyframes k11{0%,58.00%{opacity:0}58.80%,93%{opacity:1}99%,100%{opacity:0}}
-.l12{opacity:0;animation:k12 22.0s infinite}@keyframes k12{0%,63.00%{opacity:0}63.80%,93%{opacity:1}99%,100%{opacity:0}}
-.l13{opacity:0;animation:k13 22.0s infinite}@keyframes k13{0%,68.00%{opacity:0}68.80%,93%{opacity:1}99%,100%{opacity:0}}
-.l14{opacity:0;animation:k14 22.0s infinite}@keyframes k14{0%,73.00%{opacity:0}73.80%,93%{opacity:1}99%,100%{opacity:0}}
-.l15{opacity:0;animation:k15 22.0s infinite}@keyframes k15{0%,78.00%{opacity:0}78.80%,93%{opacity:1}99%,100%{opacity:0}}
+.l0{opacity:1;animation:k0 24s infinite}@keyframes k0{0%,93%{opacity:1}97%,99%{opacity:0}100%{opacity:1}}
+.l1{opacity:1;animation:k1 24s infinite}@keyframes k1{0%,93%{opacity:1}97%,99%{opacity:0}100%{opacity:1}}
+.l2{opacity:1;animation:k2 24s infinite}@keyframes k2{0%,93%{opacity:1}97%,99%{opacity:0}100%{opacity:1}}
+.l3{opacity:0;animation:k3 24s infinite}@keyframes k3{0%,17%{opacity:0}18%,93%{opacity:1}99%,100%{opacity:0}}
+.l4{opacity:0;animation:k4 24s infinite}@keyframes k4{0%,22%{opacity:0}23%,93%{opacity:1}99%,100%{opacity:0}}
+.l5{opacity:0;animation:k5 24s infinite}@keyframes k5{0%,27%{opacity:0}28%,93%{opacity:1}99%,100%{opacity:0}}
+.l6{opacity:0;animation:k6 24s infinite}@keyframes k6{0%,32%{opacity:0}33%,93%{opacity:1}99%,100%{opacity:0}}
+.l7{opacity:0;animation:k7 24s infinite}@keyframes k7{0%,37%{opacity:0}38%,93%{opacity:1}99%,100%{opacity:0}}
+.l8{opacity:0;animation:k8 24s infinite}@keyframes k8{0%,42%{opacity:0}43%,93%{opacity:1}99%,100%{opacity:0}}
+.l9{opacity:0;animation:k9 24s infinite}@keyframes k9{0%,47%{opacity:0}48%,93%{opacity:1}99%,100%{opacity:0}}
+.l10{opacity:0;animation:k10 24s infinite}@keyframes k10{0%,52%{opacity:0}53%,93%{opacity:1}99%,100%{opacity:0}}
+.l11{opacity:0;animation:k11 24s infinite}@keyframes k11{0%,57%{opacity:0}58%,93%{opacity:1}99%,100%{opacity:0}}
+.l12{opacity:0;animation:k12 24s infinite}@keyframes k12{0%,62%{opacity:0}63%,93%{opacity:1}99%,100%{opacity:0}}
+.l13{opacity:0;animation:k13 24s infinite}@keyframes k13{0%,67%{opacity:0}68%,93%{opacity:1}99%,100%{opacity:0}}
+.l14{opacity:0;animation:k14 24s infinite}@keyframes k14{0%,72%{opacity:0}73%,93%{opacity:1}99%,100%{opacity:0}}
+.l15{opacity:0;animation:k15 24s infinite}@keyframes k15{0%,77%{opacity:0}78%,93%{opacity:1}99%,100%{opacity:0}}
+.l16{opacity:0;animation:k16 24s infinite}@keyframes k16{0%,82%{opacity:0}83%,93%{opacity:1}99%,100%{opacity:0}}
 @media (prefers-reduced-motion:reduce){[class^="l"]{animation:none;opacity:1}.cur{animation:none;opacity:0}}
 </style>
-<rect width="760" height="540" rx="12" fill="#0d1117" stroke="#30363d"/>
+<rect width="760" height="560" rx="12" fill="#0d1117" stroke="#30363d"/>
 <rect width="760" height="40" rx="12" fill="#161b22"/><rect y="28" width="760" height="12" fill="#161b22"/>
 <circle cx="24" cy="20" r="6" fill="#ff5f56"/><circle cx="44" cy="20" r="6" fill="#ffbd2e"/><circle cx="64" cy="20" r="6" fill="#27c93f"/>
-<text x="380" y="25" text-anchor="middle" fill="#8b949e" style="font-size:12px">sdlc-kit - plan -&gt; code -&gt; QA -&gt; ship · multi-LLM team</text>
-<text class="l0" x="28" y="88" xml:space="preserve"><tspan fill="#8b949e">$ </tspan><tspan fill="#c9d1d9">npx sdlc-kit --claude --optimize</tspan></text>
-<text class="l1" x="28" y="114" xml:space="preserve"><tspan fill="#3fb950">[OK] </tspan><tspan fill="#c9d1d9">2 skills · 10 slash commands (/sdlc-*) · 2 subagents</tspan></text>
-<text class="l2" x="28" y="140" xml:space="preserve"><tspan fill="#3fb950">[OK] </tspan><tspan fill="#c9d1d9">opusplan · 200k cap · statusline (ctx %, cost, tokens)</tspan></text>
-<text class="l3" x="28" y="166" xml:space="preserve"><tspan fill="#58a6ff">&gt; </tspan><tspan fill="#bc8cff">/sdlc-spec </tspan><tspan fill="#c9d1d9">"billing export" </tspan><tspan fill="#d29922">[GATE] Spec saved. Approve?</tspan></text>
-<text class="l4" x="28" y="192" xml:space="preserve"><tspan fill="#58a6ff">&gt; </tspan><tspan fill="#c9d1d9">approve  </tspan><tspan fill="#3fb950">[OK] Status: approved</tspan></text>
-<text class="l5" x="28" y="218" xml:space="preserve"><tspan fill="#58a6ff">&gt; </tspan><tspan fill="#bc8cff">/sdlc-start </tspan><tspan fill="#c9d1d9">#12  </tspan><tspan fill="#8b949e">-&gt; size M, plan saved to .claude/tasks/</tspan></text>
-<text class="l6" x="28" y="244" xml:space="preserve"><tspan fill="#58a6ff">&gt; </tspan><tspan fill="#bc8cff">/sdlc-review </tspan><tspan fill="#8b949e">-&gt; </tspan><tspan fill="#3fb950">APPROVE</tspan><tspan fill="#8b949e"> · </tspan><tspan fill="#bc8cff">/sdlc-qa </tspan><tspan fill="#3fb950">PASS</tspan><tspan fill="#8b949e"> · </tspan><tspan fill="#bc8cff">/sdlc-ship </tspan><tspan fill="#3fb950">PR [OK]</tspan></text>
-<text class="l7" x="28" y="276" xml:space="preserve"><tspan fill="#58a6ff">&gt; </tspan><tspan fill="#bc8cff">/sdlc-start-orchestration </tspan><tspan fill="#c9d1d9">"billing export"</tspan></text>
-<text class="l8" x="28" y="302" xml:space="preserve"><tspan fill="#8b949e">$ </tspan><tspan fill="#c9d1d9">npx sdlc-kit --inspect &amp;&amp; --init-run .claude/tasks/billing</tspan></text>
-<text class="l9" x="28" y="328" xml:space="preserve"><tspan fill="#8b949e">  lead: </tspan><tspan fill="#c9d1d9">Claude opus-5-5</tspan><tspan fill="#8b949e"> · be: </tspan><tspan fill="#c9d1d9">Antigravity gemini-4-neon-med</tspan></text>
-<text class="l10" x="28" y="354" xml:space="preserve"><tspan fill="#8b949e">  fe: </tspan><tspan fill="#c9d1d9">Codex gpt-6.2-sol</tspan><tspan fill="#8b949e"> · qa: </tspan><tspan fill="#c9d1d9">OpenCode deepseek-v4.1-flash</tspan></text>
-<text class="l11" x="28" y="380" xml:space="preserve"><tspan fill="#8b949e">  design-review -&gt; </tspan><tspan fill="#c9d1d9">2 OBJECTION -&gt; DECISION </tspan><tspan fill="#d29922">· 1 DISSENT #3</tspan></text>
-<text class="l12" x="28" y="406" xml:space="preserve"><tspan fill="#3fb950">  [OK] </tspan><tspan fill="#c9d1d9">--check-run: 0 errors  </tspan><tspan fill="#d29922">[GATE] gate-design: approve?</tspan></text>
-<text class="l13" x="28" y="432" xml:space="preserve"><tspan fill="#3fb950">  [OK] </tspan><tspan fill="#c9d1d9">--check-paths src/api/  checks · review · security · qa </tspan><tspan fill="#3fb950">PASS</tspan></text>
-<text class="l14" x="28" y="458" xml:space="preserve"><tspan fill="#8b949e">$ </tspan><tspan fill="#c9d1d9">npx sdlc-kit --run-status </tspan><tspan fill="#3fb950">-&gt; Ready: gate-accept </tspan><tspan fill="#8b949e">(19.7k tok)</tspan></text>
-<text class="l15" x="28" y="484" xml:space="preserve"><tspan fill="#8b949e">~/app  </tspan><tspan fill="#d29922">ctx 72% (/sdlc-handoff)</tspan><tspan fill="#8b949e">  $0.42  in 120k/out 8k  Opus</tspan></text>
-<rect class="cur" x="28" y="498" width="8" height="16"/>
+<text x="380" y="25" text-anchor="middle" fill="#8b949e" style="font-size:12px">sdlc-kit - Interactive App CLI · 11 slash commands · 12-CLI team</text>
+<text class="l0" x="28" y="76" xml:space="preserve"><tspan fill="#8b949e">$ </tspan><tspan fill="#c9d1d9">npm i -g sdlc-kit &amp;&amp; sdlc-kit --claude --optimize</tspan></text>
+<text class="l1" x="28" y="101" xml:space="preserve"><tspan fill="#3fb950">[OK] </tspan><tspan fill="#c9d1d9">2 skills · 11 slash commands (/sdlc-*) · 2 subagents</tspan></text>
+<text class="l2" x="28" y="126" xml:space="preserve"><tspan fill="#3fb950">[OK] </tspan><tspan fill="#c9d1d9">opusplan · 200k cap · statusline (ctx %, cost, tokens)</tspan></text>
+<text class="l3" x="28" y="154" xml:space="preserve"><tspan fill="#8b949e">$ </tspan><tspan fill="#58a6ff">sdlc  </tspan><tspan fill="#8b949e">-&gt; App CLI cockpit · multi-repo · 12 CLIs detected</tspan></text>
+<text class="l4" x="28" y="179" xml:space="preserve"><tspan fill="#58a6ff">sdlc-kit &gt; </tspan><tspan fill="#bc8cff">/team -p  </tspan><tspan fill="#8b949e">-&gt; role &gt; CLI &gt; model &gt; effort · PONG </tspan><tspan fill="#3fb950">[OK]</tspan></text>
+<text class="l5" x="28" y="207" xml:space="preserve"><tspan fill="#58a6ff">&gt; </tspan><tspan fill="#bc8cff">/sdlc-spec </tspan><tspan fill="#c9d1d9">"invoice export" </tspan><tspan fill="#d29922">[GATE] Spec saved. Approve?</tspan></text>
+<text class="l6" x="28" y="232" xml:space="preserve"><tspan fill="#58a6ff">&gt; </tspan><tspan fill="#c9d1d9">approve  </tspan><tspan fill="#3fb950">[OK] Status: approved</tspan></text>
+<text class="l7" x="28" y="257" xml:space="preserve"><tspan fill="#58a6ff">&gt; </tspan><tspan fill="#bc8cff">/sdlc-start </tspan><tspan fill="#c9d1d9">#12  </tspan><tspan fill="#8b949e">-&gt; size M, plan saved to .claude/tasks/</tspan></text>
+<text class="l8" x="28" y="282" xml:space="preserve"><tspan fill="#58a6ff">&gt; </tspan><tspan fill="#bc8cff">/sdlc-review </tspan><tspan fill="#8b949e">-&gt; </tspan><tspan fill="#3fb950">APPROVE</tspan><tspan fill="#8b949e"> · </tspan><tspan fill="#bc8cff">/sdlc-qa </tspan><tspan fill="#3fb950">PASS</tspan><tspan fill="#8b949e"> · </tspan><tspan fill="#bc8cff">/sdlc-ship </tspan><tspan fill="#3fb950">PR [OK]</tspan></text>
+<text class="l9" x="28" y="310" xml:space="preserve"><tspan fill="#58a6ff">&gt; </tspan><tspan fill="#bc8cff">/sdlc-start-orchestration </tspan><tspan fill="#c9d1d9">"invoice export"</tspan></text>
+<text class="l10" x="28" y="335" xml:space="preserve"><tspan fill="#8b949e">$ </tspan><tspan fill="#c9d1d9">sdlc-kit --inspect &amp;&amp; --init-run .claude/tasks/invoice</tspan></text>
+<text class="l11" x="28" y="360" xml:space="preserve"><tspan fill="#8b949e">  lead: </tspan><tspan fill="#c9d1d9">Claude</tspan><tspan fill="#8b949e"> · be: </tspan><tspan fill="#c9d1d9">Antigravity</tspan><tspan fill="#8b949e"> · fe: </tspan><tspan fill="#c9d1d9">Codex</tspan><tspan fill="#8b949e"> · devops: </tspan><tspan fill="#c9d1d9">Copilot</tspan></text>
+<text class="l12" x="28" y="385" xml:space="preserve"><tspan fill="#8b949e">  design-review -&gt; </tspan><tspan fill="#c9d1d9">2 OBJECTION -&gt; DECISION </tspan><tspan fill="#d29922">· 1 DISSENT #3</tspan></text>
+<text class="l13" x="28" y="410" xml:space="preserve"><tspan fill="#3fb950">  [OK] </tspan><tspan fill="#c9d1d9">--check-run: 0 errors  </tspan><tspan fill="#d29922">[GATE] gate-design: approve?</tspan></text>
+<text class="l14" x="28" y="435" xml:space="preserve"><tspan fill="#3fb950">  [OK] </tspan><tspan fill="#c9d1d9">--check-paths src/api/  checks · review · security · qa </tspan><tspan fill="#3fb950">PASS</tspan></text>
+<text class="l15" x="28" y="460" xml:space="preserve"><tspan fill="#8b949e">$ </tspan><tspan fill="#c9d1d9">sdlc-kit --run-status </tspan><tspan fill="#3fb950">-&gt; Ready: gate-accept </tspan><tspan fill="#8b949e">(19.7k tok)</tspan></text>
+<text class="l16" x="28" y="488" xml:space="preserve"><tspan fill="#8b949e">~/app  </tspan><tspan fill="#d29922">ctx 72% (/sdlc-handoff)</tspan><tspan fill="#8b949e">  $0.42  in 120k/out 8k  Opus</tspan></text>
+<rect class="cur" x="28" y="508" width="8" height="16"/>
 </svg>

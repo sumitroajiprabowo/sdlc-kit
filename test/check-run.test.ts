@@ -158,18 +158,21 @@ test('checkRun enforces separation of duties, CONTRACT routing, and session role
 
   const res = checkRun(taskDir, { homeDir: home });
   assert.ok(res.errors.some((e) => e.includes('separation of duties') && e.includes('backend')));
-  assert.equal(res.errors.some((e) => e.includes('frontend')), false);
+  assert.equal(
+    res.errors.some((e) => e.includes('frontend')),
+    false,
+  );
   assert.ok(res.errors.some((e) => e.includes('session "ghost" is not a roster role')));
   assert.ok(res.errors.some((e) => e.includes('CONTRACT from "backend" must be addressed to "tech-lead"')));
 
   // Same CONTRACT line with (strike: ...) becomes a strike, not an error
-  fs.writeFileSync(
-    path.join(taskDir, 'board.md'),
-    '[design] backend → frontend: CONTRACT v2 (strike: rerouted)\n',
-  );
+  fs.writeFileSync(path.join(taskDir, 'board.md'), '[design] backend → frontend: CONTRACT v2 (strike: rerouted)\n');
   const strikeRes = checkRun(taskDir, { homeDir: home });
   assert.equal(strikeRes.strikes.length, 1);
-  assert.equal(strikeRes.errors.some((e) => e.includes('CONTRACT')), false);
+  assert.equal(
+    strikeRes.errors.some((e) => e.includes('CONTRACT')),
+    false,
+  );
 });
 
 test('checkRun handles malformed inputs and error branches cleanly', () => {
@@ -289,7 +292,10 @@ test('checkRun closes skipped, attempts, artifacts, and lead-alias loopholes', (
   assert.ok(res.errors.some((e) => e.includes('gate-design') && e.includes('cannot be skipped')));
   assert.ok(res.errors.some((e) => e.includes('checks') && e.includes('cannot be skipped')));
   assert.ok(res.errors.some((e) => e.includes('security') && e.includes('cannot be skipped')));
-  assert.equal(res.errors.some((e) => e.includes('"mobile"')), false);
+  assert.equal(
+    res.errors.some((e) => e.includes('"mobile"')),
+    false,
+  );
   assert.ok(res.errors.some((e) => e.includes('unknown recipient "lead"')));
 
   // Unnormalized lead marked as strike -> 0 errors, 1 strike
@@ -422,7 +428,9 @@ test('checkRun validates conditional when/route, join any_success, and condition
     }),
   );
   fs.writeFileSync(path.join(taskDir, 'knowledge-report.md'), '# Knowledge\nLearned X.\n');
-  assert.ok(checkRun(taskDir, { homeDir: home }).errors.some((e) => e.includes('knowledge') && e.includes('any_success')));
+  assert.ok(
+    checkRun(taskDir, { homeDir: home }).errors.some((e) => e.includes('knowledge') && e.includes('any_success')),
+  );
 });
 
 test('checkRun validates invalid when/join definitions in custom workflows', () => {
@@ -560,4 +568,17 @@ test('checkRun validates role.repo safety and detects role.repo drift in roleFin
     JSON.stringify({ workflow: 'feature', roleFingerprints: fp, steps: {} }),
   );
   assert.ok(checkRun(taskDir, { homeDir: home }).errors.some((e) => e.includes('role "backend" config drifted')));
+});
+
+test('computeRoleFingerprints tracks effort when set and preserves hash when absent', () => {
+  const withoutEffort = new Map([['backend', { cli: 'claude', model: 'opus', paths: ['src/'] }]]);
+  const withHigh = new Map([['backend', { cli: 'claude', model: 'opus', effort: 'high', paths: ['src/'] }]]);
+  const withMax = new Map([['backend', { cli: 'claude', model: 'opus', effort: 'max', paths: ['src/'] }]]);
+
+  const fpBase = computeRoleFingerprints(withoutEffort);
+  const fpHigh = computeRoleFingerprints(withHigh);
+  const fpMax = computeRoleFingerprints(withMax);
+
+  assert.notEqual(fpBase.backend, fpHigh.backend);
+  assert.notEqual(fpHigh.backend, fpMax.backend);
 });

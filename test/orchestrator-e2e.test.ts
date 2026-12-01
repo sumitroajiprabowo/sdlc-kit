@@ -32,7 +32,10 @@ function runCli(args: string[], opts: { cwd?: string; env: NodeJS.ProcessEnv }):
   });
 }
 
-function runCliExpectFail(args: string[], opts: { cwd?: string; env: NodeJS.ProcessEnv }): {
+function runCliExpectFail(
+  args: string[],
+  opts: { cwd?: string; env: NodeJS.ProcessEnv },
+): {
   status: number | undefined;
   stdout: string;
   stderr: string;
@@ -104,10 +107,7 @@ test('orchestrator E2E: full feature lifecycle with real worktrees, debate, diss
       },
     }),
   );
-  fs.writeFileSync(
-    path.join(proj, '.sdlc', 'team.json'),
-    JSON.stringify({ roles: { mobile: { enabled: false } } }),
-  );
+  fs.writeFileSync(path.join(proj, '.sdlc', 'team.json'), JSON.stringify({ roles: { mobile: { enabled: false } } }));
 
   git(['init', '-b', 'main'], proj);
   git(['config', 'user.email', 'e2e@example.com'], proj);
@@ -177,12 +177,12 @@ test('orchestrator E2E: full feature lifecycle with real worktrees, debate, diss
   // 5. Design-review (panel) with OBJECTION, DECISION, DISSENT
   fs.appendFileSync(
     path.join(taskDir, 'board.md'),
-    [
+    `${[
       '[design] tech-lead → backend: QUESTION #1 pagination style?',
       '[design-review] backend → tech-lead: OBJECTION #1 prefer cursor pagination',
       '[design-review] tech-lead → backend: DECISION #1 keep offset for v1',
       '[design-review] backend → tech-lead: DISSENT #1 prefer cursor for scale',
-    ].join('\n') + '\n',
+    ].join('\n')}\n`,
   );
   runCli(['--prepare-step', taskDir, 'design-review'], { cwd: proj, env });
   const drBrief = fs.readFileSync(path.join(taskDir, 'design-review-brief.md'), 'utf8');
@@ -231,12 +231,16 @@ test('orchestrator E2E: full feature lifecycle with real worktrees, debate, diss
   assert.ok(leakCheck.stderr.includes('src/web/leak.js'));
 
   fs.unlinkSync(path.join(wtBackend, 'src/web/leak.js'));
-  assert.ok(runCli(['--check-paths', wtBackend, '--role', 'backend', '--base', 'main'], { cwd: proj, env }).includes('OK'));
+  assert.ok(
+    runCli(['--check-paths', wtBackend, '--role', 'backend', '--base', 'main'], { cwd: proj, env }).includes('OK'),
+  );
   git(['add', '.'], wtBackend);
   git(['commit', '-m', 'backend v2'], wtBackend);
 
   fs.writeFileSync(path.join(wtFrontend, 'src/web/app.js'), 'export const ui = () => "v2";\n');
-  assert.ok(runCli(['--check-paths', wtFrontend, '--role', 'frontend', '--base', 'main'], { cwd: proj, env }).includes('OK'));
+  assert.ok(
+    runCli(['--check-paths', wtFrontend, '--role', 'frontend', '--base', 'main'], { cwd: proj, env }).includes('OK'),
+  );
   git(['add', '.'], wtFrontend);
   git(['commit', '-m', 'frontend v2'], wtFrontend);
 
@@ -493,8 +497,12 @@ test('orchestrator E2E: multi-repo umbrella workspace with child git repos & rol
   fs.writeFileSync(path.join(wtApi, 'internal/handler.go'), 'package internal\n// v2\n');
   fs.writeFileSync(path.join(wtWeb, 'src/page.vue'), '<template>v2</template>\n');
 
-  assert.ok(runCli(['--check-paths', wtApi, '--role', 'backend', '--base', 'main'], { cwd: umbrella, env }).includes('OK'));
-  assert.ok(runCli(['--check-paths', wtWeb, '--role', 'frontend', '--base', 'main'], { cwd: umbrella, env }).includes('OK'));
+  assert.ok(
+    runCli(['--check-paths', wtApi, '--role', 'backend', '--base', 'main'], { cwd: umbrella, env }).includes('OK'),
+  );
+  assert.ok(
+    runCli(['--check-paths', wtWeb, '--role', 'frontend', '--base', 'main'], { cwd: umbrella, env }).includes('OK'),
+  );
 
   git(['add', '.'], wtApi);
   git(['commit', '-m', 'api v2'], wtApi);
@@ -513,4 +521,115 @@ test('orchestrator E2E: multi-repo umbrella workspace with child git repos & rol
     steps.frontend = { status: 'done', attempts: 1 };
   });
   assert.ok(runCli(['--check-run', taskDir], { cwd: umbrella, env }).includes('0 error(s)'));
+});
+
+test('orchestrator E2E: sdlc-kit team -p -> doctor -> init-run -> prepare-step -> check-run', () => {
+  const home = makeTempDir('sdlc-kit-team-e2e-home-');
+  const umbrella = makeTempDir('sdlc-kit-team-e2e-ws-');
+  const binDir = makeTempDir('sdlc-kit-team-e2e-bin-');
+
+  // Create cross-platform mock CLIs for claude & copilot
+  const claudeSh = '#!/bin/sh\necho "--effort <level> (low, medium, high)"\n';
+  const copilotSh =
+    '#!/bin/sh\necho "  \\`model\\`:"\necho "    - \\"gpt-5.4\\""\necho "--effort choices: \\"low\\", \\"high\\""\n';
+  fs.writeFileSync(path.join(binDir, 'claude'), claudeSh, { mode: 0o755 });
+  fs.writeFileSync(path.join(binDir, 'copilot'), copilotSh, { mode: 0o755 });
+  fs.writeFileSync(path.join(binDir, 'claude.cmd'), '@echo off\r\necho --effort (low, medium, high)\r\n');
+  fs.writeFileSync(path.join(binDir, 'copilot.cmd'), '@echo off\r\necho   `model`:\r\necho     - "gpt-5.4"\r\n');
+
+  const apiRepo = path.join(umbrella, 'api-svc');
+  const webRepo = path.join(umbrella, 'web-app');
+  fs.mkdirSync(path.join(apiRepo, 'internal'), { recursive: true });
+  fs.mkdirSync(path.join(webRepo, 'src'), { recursive: true });
+  fs.writeFileSync(path.join(apiRepo, 'go.mod'), 'module example.com/api\n\ngo 1.22\n');
+  fs.writeFileSync(
+    path.join(webRepo, 'package.json'),
+    JSON.stringify({ name: 'web-app', scripts: { build: 'echo ok' } }),
+  );
+
+  const existingPath = process.env.PATH ?? process.env.Path ?? '';
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    HOME: home,
+    USERPROFILE: home,
+    PATH: `${binDir}${path.delimiter}${existingPath}`,
+    GIT_AUTHOR_NAME: 'SDLC Test',
+    GIT_AUTHOR_EMAIL: 'test@example.com',
+    GIT_COMMITTER_NAME: 'SDLC Test',
+    GIT_COMMITTER_EMAIL: 'test@example.com',
+  };
+  delete env.Path;
+  const git = (args: string[], cwd: string) => execFileSync('git', args, { cwd, env, stdio: 'pipe' });
+  for (const repo of [apiRepo, webRepo]) {
+    git(['init', '-b', 'main'], repo);
+    git(['add', '.'], repo);
+    git(['commit', '-m', 'init'], repo);
+  }
+
+  // Piped answers (explicit CLI & model IDs so PATH order on host never affects selection):
+  // tech-lead: y, claude, opus, high
+  // backend: y, claude, sonnet, high, repo api-svc(2), paths ""
+  // frontend: y, claude, sonnet, high, repo web-app(3), paths ""
+  // mobile: n
+  // qa: y, claude, haiku (no effort), repo (1), paths ""
+  // devops: n
+  // security: y, copilot, gpt-5.4, high  [different CLI+model from write roles]
+  // reviewer: y, copilot, gpt-5.4, high
+  const piped = [
+    'y',
+    'claude',
+    'opus',
+    'high',
+    'y',
+    'claude',
+    'sonnet',
+    'high',
+    '2',
+    '',
+    'y',
+    'claude',
+    'sonnet',
+    'high',
+    '3',
+    '',
+    'n',
+    'y',
+    'claude',
+    'haiku',
+    '1',
+    '',
+    'n',
+    'y',
+    'copilot',
+    'gpt-5.4',
+    'high',
+    'y',
+    'copilot',
+    'gpt-5.4',
+    'high',
+    '',
+  ].join('\n');
+
+  const teamOut = execFileSync(process.execPath, [CLI_PATH, 'team', '-p', '--no-probe'], {
+    cwd: umbrella,
+    env,
+    input: piped,
+    encoding: 'utf8',
+  });
+  assert.ok(teamOut.includes('Active roster:'));
+  const teamJsonPath = path.join(umbrella, '.sdlc', 'team.json');
+  assert.ok(fs.existsSync(teamJsonPath));
+  const savedTeam = JSON.parse(fs.readFileSync(teamJsonPath, 'utf8'));
+  assert.equal(savedTeam.roles.backend.repo, 'api-svc');
+  assert.equal(savedTeam.roles.reviewer.cli, 'copilot');
+
+  const doctorOut = runCli(['doctor'], { cwd: umbrella, env });
+  assert.ok(doctorOut.includes('[OK] team-config:'), doctorOut);
+  assert.ok(doctorOut.includes('[OK] team-repos:'), doctorOut);
+
+  const taskDir = path.join(umbrella, '.claude', 'tasks', 'team-e2e');
+  runCli(['--init-run', taskDir, '--workflow', 'feature'], { cwd: umbrella, env });
+  runCli(['--prepare-step', taskDir, 'clarify'], { cwd: umbrella, env });
+  const checkOut = runCli(['--check-run', taskDir], { cwd: umbrella, env });
+  assert.ok(checkOut.includes('0 error(s)'), checkOut);
 });

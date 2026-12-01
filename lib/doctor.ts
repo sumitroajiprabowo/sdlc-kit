@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { findSeparationViolations, isSafeRelativeArtifact, type RosterRole } from './check-run.js';
+import { detectSystemClis, findExecutableInPath, getCliSpec, isKnownCliId } from './cli-discovery.js';
 import { inspectContext } from './context-inspector.js';
 import {
   AGENT_FILES,
@@ -9,9 +10,9 @@ import {
   COMMAND_FILES,
   DEFAULT_PACKAGE_ROOT,
   LOCAL_PROMPT_NAME,
+  loadManifest,
   PRE_RENAME_LOCAL_PROMPT_NAME,
   PROJECT_GITIGNORE_ENTRIES,
-  loadManifest,
   readPackageVersion,
 } from './manifest.js';
 
@@ -30,7 +31,9 @@ export interface DoctorResult {
 /**
  * Run a read-only health and token-efficiency audit across global and current-project configs.
  */
-export function runDoctor(options: { homeDir?: string; cwd?: string; packageRoot?: string } = {}): DoctorResult {
+export function runDoctor(
+  options: { homeDir?: string; cwd?: string; packageRoot?: string; envPath?: string } = {},
+): DoctorResult {
   const homeDir = options.homeDir ?? os.homedir();
   const cwd = options.cwd ?? process.cwd();
   const checks: DoctorCheck[] = [];
@@ -46,6 +49,8 @@ export function runDoctor(options: { homeDir?: string; cwd?: string; packageRoot
     ['antigravity', path.join(homeDir, '.agents/skills/sdlc-workflow/SKILL.md')],
     ['cursor', path.join(homeDir, '.cursor/skills/sdlc-workflow/SKILL.md')],
     ['antigravity', path.join(homeDir, '.gemini/config/skills/sdlc-start/SKILL.md')],
+    ['gemini', path.join(homeDir, '.gemini/commands/sdlc-start.md')],
+    ['copilot', path.join(homeDir, '.copilot/commands/sdlc-start.md')],
     ['opencode', path.join(homeDir, '.config/opencode/commands/sdlc-start.md')],
     ['opencode', path.join(homeDir, '.config/opencode/skills/sdlc-workflow/SKILL.md')],
     ['local', path.join(homeDir, LOCAL_PROMPT_NAME)],
@@ -64,7 +69,11 @@ export function runDoctor(options: { homeDir?: string; cwd?: string; packageRoot
     if (manifest.version === current) {
       add('OK', 'version', `Installed files match package version ${current}`);
     } else {
-      add('WARN', 'version', `Installed v${manifest.version} but package is v${current}. Re-run the installer to upgrade.`);
+      add(
+        'WARN',
+        'version',
+        `Installed v${manifest.version} but package is v${current}. Re-run the installer to upgrade.`,
+      );
     }
   }
 
@@ -80,7 +89,11 @@ export function runDoctor(options: { homeDir?: string; cwd?: string; packageRoot
       // unreadable plugin registry: skip the duplicate check
     }
     if (pluginInstalled && fs.existsSync(path.join(claudeDir, 'skills', 'sdlc-workflow'))) {
-      add('WARN', 'duplicate-install', 'sdlc-kit is installed as a Claude plugin AND via npx; skills load twice. Uninstall one (npx sdlc-kit --claude --uninstall).');
+      add(
+        'WARN',
+        'duplicate-install',
+        'sdlc-kit is installed as a Claude plugin AND via npx; skills load twice. Uninstall one (npx sdlc-kit --claude --uninstall).',
+      );
     }
   }
   const codexDir = path.join(homeDir, '.codex');
@@ -123,19 +136,33 @@ export function runDoctor(options: { homeDir?: string; cwd?: string; packageRoot
       `${cursorCount}/${COMMAND_FILES.length} commands installed in ~/.cursor/commands/`,
     );
   }
+  const copilotCmdDir = path.join(homeDir, '.copilot', 'commands');
+  if (fs.existsSync(copilotCmdDir)) {
+    const copilotCount = COMMAND_FILES.filter((f) => fs.existsSync(path.join(copilotCmdDir, f))).length;
+    add(
+      copilotCount === COMMAND_FILES.length ? 'OK' : 'WARN',
+      'copilot-commands',
+      `${copilotCount}/${COMMAND_FILES.length} commands installed in ~/.copilot/commands/`,
+    );
+  }
+  const geminiCmdDir = path.join(homeDir, '.gemini', 'commands');
+  if (fs.existsSync(geminiCmdDir)) {
+    const geminiCount = COMMAND_FILES.filter((f) => fs.existsSync(path.join(geminiCmdDir, f))).length;
+    add(
+      geminiCount === COMMAND_FILES.length ? 'OK' : 'WARN',
+      'gemini-commands',
+      `${geminiCount}/${COMMAND_FILES.length} commands installed in ~/.gemini/commands/`,
+    );
+  }
 
   if (fs.existsSync(claudeDir)) {
-    const cmdCount = COMMAND_FILES.filter((f) =>
-      fs.existsSync(path.join(claudeDir, 'commands', f)),
-    ).length;
+    const cmdCount = COMMAND_FILES.filter((f) => fs.existsSync(path.join(claudeDir, 'commands', f))).length;
     add(
       cmdCount === COMMAND_FILES.length ? 'OK' : 'WARN',
       'claude-commands',
       `${cmdCount}/${COMMAND_FILES.length} slash commands installed in ~/.claude/commands/`,
     );
-    const agentCount = AGENT_FILES.filter((f) =>
-      fs.existsSync(path.join(claudeDir, 'agents', f)),
-    ).length;
+    const agentCount = AGENT_FILES.filter((f) => fs.existsSync(path.join(claudeDir, 'agents', f))).length;
     add(
       agentCount === AGENT_FILES.length ? 'OK' : 'WARN',
       'claude-agents',
@@ -146,7 +173,11 @@ export function runDoctor(options: { homeDir?: string; cwd?: string; packageRoot
     if (fs.existsSync(skillsDir)) {
       const skillEntries = fs.readdirSync(skillsDir).filter((e) => e !== 'synced');
       if (skillEntries.length > 20) {
-        add('WARN', 'claude-skills', `${skillEntries.length} global skills in ~/.claude/skills/ (>20 increases baseline token overhead)`);
+        add(
+          'WARN',
+          'claude-skills',
+          `${skillEntries.length} global skills in ~/.claude/skills/ (>20 increases baseline token overhead)`,
+        );
       } else {
         add('OK', 'claude-skills', `${skillEntries.length} global skills in ~/.claude/skills/ (lean)`);
       }
@@ -189,15 +220,23 @@ export function runDoctor(options: { homeDir?: string; cwd?: string; packageRoot
       if (!file.endsWith('.md')) continue;
       const content = fs.readFileSync(path.join(rulesDir, file), 'utf8');
       const m = content.match(/^---\r?\n([\s\S]*?)\r?\n---/);
-      if (!m || !m[1]?.includes('paths:')) {
+      if (!m?.[1]?.includes('paths:')) {
         uncondCount += 1;
         uncondBytes += Buffer.byteLength(content, 'utf8');
       }
     }
     if (uncondBytes > 16384) {
-      add('WARN', 'project-rules', `${uncondCount} unconditional rule(s) in .claude/rules/ (~${Math.round(uncondBytes / 4)} tokens/turn). Add YAML paths: scoping.`);
+      add(
+        'WARN',
+        'project-rules',
+        `${uncondCount} unconditional rule(s) in .claude/rules/ (~${Math.round(uncondBytes / 4)} tokens/turn). Add YAML paths: scoping.`,
+      );
     } else {
-      add('OK', 'project-rules', `.claude/rules/ baseline is lean (${uncondCount} unconditional, ~${Math.round(uncondBytes / 4)} tokens)`);
+      add(
+        'OK',
+        'project-rules',
+        `.claude/rules/ baseline is lean (${uncondCount} unconditional, ~${Math.round(uncondBytes / 4)} tokens)`,
+      );
     }
   }
 
@@ -213,10 +252,9 @@ export function runDoctor(options: { homeDir?: string; cwd?: string; packageRoot
     }
   }
 
-  const teamPaths = [
-    path.join(homeDir, '.sdlc-kit', 'team.json'),
-    path.join(cwd, '.sdlc', 'team.json'),
-  ].filter((p) => fs.existsSync(p));
+  const teamPaths = [path.join(homeDir, '.sdlc-kit', 'team.json'), path.join(cwd, '.sdlc', 'team.json')].filter((p) =>
+    fs.existsSync(p),
+  );
   if (teamPaths.length > 0) {
     const mergedRoster = new Map<string, RosterRole>();
     let teamParseError = false;
@@ -251,6 +289,34 @@ export function runDoctor(options: { homeDir?: string; cwd?: string; packageRoot
           add('WARN', 'team-repos', `Missing or non-git role repo(s): ${badRepos.join(', ')}`);
         } else {
           add('OK', 'team-repos', `All ${repoRoles.length} configured role repo(s) exist`);
+        }
+      }
+
+      const cliRoles = [...mergedRoster.entries()].filter(
+        ([, cfg]) => cfg.enabled !== false && typeof cfg.cli === 'string' && cfg.cli.trim().length > 0,
+      );
+      if (cliRoles.length > 0) {
+        const detected = new Map(
+          detectSystemClis({ ...(options.envPath !== undefined ? { envPath: options.envPath } : {}) }).map((c) => [
+            c.id,
+            c.available,
+          ]),
+        );
+        const missingClis: string[] = [];
+        for (const [role, cfg] of cliRoles) {
+          const cliName = String(cfg.cli).trim();
+          const ok = isKnownCliId(cliName)
+            ? Boolean(detected.get(cliName))
+            : Boolean(findExecutableInPath(cliName, options.envPath));
+          if (!ok) {
+            const bin = isKnownCliId(cliName) ? getCliSpec(cliName).binary : cliName;
+            missingClis.push(`${role}:${bin}`);
+          }
+        }
+        if (missingClis.length > 0) {
+          add('WARN', 'team-clis', `Missing CLI binary on PATH for role(s): ${missingClis.join(', ')}`);
+        } else {
+          add('OK', 'team-clis', `All ${cliRoles.length} configured role CLI(s) are installed on PATH`);
         }
       }
     }
