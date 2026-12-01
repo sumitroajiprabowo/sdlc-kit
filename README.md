@@ -10,7 +10,7 @@
 [![node](https://img.shields.io/node/v/sdlc-kit)](package.json)
 ![dependencies](https://img.shields.io/badge/runtime%20deps-0-brightgreen)
 
-<img src="assets/demo.svg" alt="sdlc-kit demo: install, spec, start, review, qa and ship, then a multi-model orchestration run" width="760">
+<img src="https://raw.githubusercontent.com/sumitroajiprabowo/sdlc-kit/main/assets/demo.svg" alt="sdlc-kit demo: install, spec, start, review, qa and ship, then a multi-model orchestration run" width="760">
 
 `npx sdlc-kit` · works with Claude Code, Codex, Antigravity, Cursor, OpenCode and local LLMs
 

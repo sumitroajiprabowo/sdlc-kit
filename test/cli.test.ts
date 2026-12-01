@@ -4,7 +4,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import { checkRun } from '../lib/check-run.js';
 import {
   AGENT_FILES,
@@ -17,9 +17,18 @@ import {
   runInstall,
 } from '../lib/installer.js';
 
+const tempDirs: string[] = [];
 function makeTempDir(prefix: string): string {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
 }
+
+after(() => {
+  for (const dir of tempDirs) {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 test('parseArgs handles single targets, flags, and rejects unknown flags', () => {
   const opts = parseArgs(['--claude', '--optimize', '--no-orchestrator', '--dry-run']);
@@ -163,7 +172,19 @@ test('--dry-run writes nothing and --uninstall removes only sdlc-kit files', () 
 
 test('public repo leakage check: zero internal/company references in shipped files', () => {
   const forbidden = ['ckt', 'sidekem', 'bukaloker', 'misindo', 'llm-wiki-mcp', 'freeradius', '/Users/'];
-  const dirsToScan = ['skills', 'commands', 'templates', 'lib'];
+  const dirsToScan = ['skills', 'commands', 'agents', 'templates', 'lib', 'bin', 'assets', '.claude-plugin'];
+  const rootFiles = ['README.md', 'CHANGELOG.md', 'CONTRIBUTING.md', 'SECURITY.md', 'package.json'];
+
+  const checkFile = (file: string): void => {
+    const content = fs.readFileSync(file, 'utf8');
+    for (const word of forbidden) {
+      assert.equal(
+        content.toLowerCase().includes(word.toLowerCase()),
+        false,
+        `Forbidden reference "${word}" found in ${file}`,
+      );
+    }
+  };
 
   function walk(dir: string): void {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -171,20 +192,16 @@ test('public repo leakage check: zero internal/company references in shipped fil
       if (entry.isDirectory()) {
         walk(full);
       } else {
-        const content = fs.readFileSync(full, 'utf8');
-        for (const word of forbidden) {
-          assert.equal(
-            content.toLowerCase().includes(word.toLowerCase()),
-            false,
-            `Forbidden reference "${word}" found in ${full}`,
-          );
-        }
+        checkFile(full);
       }
     }
   }
 
   for (const d of dirsToScan) {
     walk(path.join(DEFAULT_PACKAGE_ROOT, d));
+  }
+  for (const f of rootFiles) {
+    checkFile(path.join(DEFAULT_PACKAGE_ROOT, f));
   }
 });
 
@@ -294,30 +311,6 @@ test('--project preserves pre-existing CLAUDE.md without overwriting', () => {
   fs.writeFileSync(path.join(cwd, 'CLAUDE.md'), '# Existing CLAUDE\n');
   runInstall({ targets: ['project'], cwd, homeDir: home });
   assert.equal(fs.readFileSync(path.join(cwd, 'CLAUDE.md'), 'utf8'), '# Existing CLAUDE\n');
-});
-
-test('runDoctor reports warnings on bloated/unoptimized setup and 0 warnings on clean setup', () => {
-  const home = makeTempDir('sdlc-kit-doc-bad-');
-  const cwd = makeTempDir('sdlc-kit-doc-proj-');
-  fs.mkdirSync(path.join(home, '.claude/skills'), { recursive: true });
-  fs.writeFileSync(path.join(home, '.claude/settings.json'), '{"model":"opus"}');
-  for (let i = 0; i < 22; i++) {
-    fs.mkdirSync(path.join(home, '.claude/skills', `s-${i}`));
-  }
-  fs.mkdirSync(path.join(cwd, '.git'));
-  fs.mkdirSync(path.join(cwd, '.claude/rules'), { recursive: true });
-  fs.writeFileSync(path.join(cwd, '.claude/rules/huge.md'), 'x'.repeat(20000));
-
-  const bad = runDoctor({ homeDir: home, cwd });
-  assert.ok(bad.warnCount >= 4);
-
-  const cleanHome = makeTempDir('sdlc-kit-doc-ok-');
-  const cleanCwd = makeTempDir('sdlc-kit-doc-ok-proj-');
-  fs.mkdirSync(path.join(cleanCwd, '.git'));
-  runInstall({ targets: ['claude'], optimize: true, homeDir: cleanHome });
-  runInstall({ targets: ['project'], cwd: cleanCwd, homeDir: cleanHome });
-  const ok = runDoctor({ homeDir: cleanHome, cwd: cleanCwd });
-  assert.equal(ok.warnCount, 0);
 });
 
 test('installed statusline runs with plain node (no bash or jq) and handles bad input', () => {
@@ -587,26 +580,6 @@ test('token budget: slim frontmatter descriptions and short commands', () => {
   }
 });
 
-test('doctor handles CRLF rule files and flags plugin + npx duplicate installs', () => {
-  const home = makeTempDir('sdlc-kit-dup-');
-  const cwd = makeTempDir('sdlc-kit-dup-cwd-');
-  fs.mkdirSync(path.join(cwd, '.claude/rules'), { recursive: true });
-  fs.writeFileSync(
-    path.join(cwd, '.claude/rules/scoped.md'),
-    `---\r\npaths:\r\n  - "src/**"\r\n---\r\n${'x'.repeat(20000)}`,
-  );
-  runInstall({ targets: ['claude'], homeDir: home });
-  const pluginsDir = path.join(home, '.claude/plugins');
-  fs.mkdirSync(pluginsDir, { recursive: true });
-  fs.writeFileSync(
-    path.join(pluginsDir, 'installed_plugins.json'),
-    JSON.stringify({ plugins: { 'sdlc-kit@sdlc-kit': [{}] } }),
-  );
-  const report = runDoctor({ homeDir: home, cwd });
-  assert.ok(report.checks.some((c) => c.area === 'duplicate-install' && c.level === 'WARN'));
-  assert.ok(report.checks.some((c) => c.area === 'project-rules' && c.level === 'OK'));
-});
-
 test('uninstall cleans up a legacy bash statusline from an older install', () => {
   const home = makeTempDir('sdlc-kit-legacy-sl-');
   const claudeDir = path.join(home, '.claude');
@@ -802,6 +775,11 @@ test('sdlc-start-orchestration command and team-dispatch reference are complete 
     'Model probe',
     'usage-limit',
     'mobile',
+    '--resume',
+    'session_id',
+    '"devops"',
+    'never pipe raw JSON',
+    'git diff --name-only',
     '--conversation',
     'exec resume',
     'sandbox_mode',
@@ -974,7 +952,10 @@ test('checkRun validates run.json, gates, needs, and board lines', () => {
     JSON.stringify({ roles: { 'tech-lead': {}, backend: {} } }),
   );
   const taskDir = path.join(proj, '.claude', 'tasks', 't');
-  fs.mkdirSync(taskDir, { recursive: true });
+  fs.mkdirSync(path.join(taskDir, 'contracts'), { recursive: true });
+  fs.writeFileSync(path.join(taskDir, 'plan.md'), '# plan\n');
+  fs.writeFileSync(path.join(taskDir, 'contracts', 'api.md'), '# api\n');
+  fs.writeFileSync(path.join(taskDir, 'design-review.md'), '# review\n');
 
   const writeRun = (data: Record<string, unknown>): void => {
     fs.writeFileSync(path.join(taskDir, 'run.json'), JSON.stringify(data, null, 2));
@@ -1000,7 +981,7 @@ test('checkRun validates run.json, gates, needs, and board lines', () => {
   writeBoard(
     '# Task board\n\n[design] tech-lead → all: CONTRACT v1\n[live-thread] backend → tech-lead: ANSWER #1 ok\n',
   );
-  const ok = checkRun(taskDir);
+  const ok = checkRun(taskDir, { homeDir: proj });
   assert.deepEqual(ok.errors, []);
   assert.deepEqual(ok.strikes, []);
 
@@ -1008,48 +989,48 @@ test('checkRun validates run.json, gates, needs, and board lines', () => {
   const noApprove = validRun();
   (noApprove.steps as Record<string, Record<string, unknown>>)['gate-design'] = { status: 'done', attempts: 1 };
   writeRun(noApprove);
-  const gateRes = checkRun(taskDir);
+  const gateRes = checkRun(taskDir, { homeDir: proj });
   assert.ok(gateRes.errors.some((e) => e.includes('approvedBy')));
 
   // step done whose need is pending
   const unmetNeed = validRun();
   (unmetNeed.steps as Record<string, Record<string, unknown>>)['design-review'] = { status: 'pending', attempts: 0 };
   writeRun(unmetNeed);
-  assert.ok(checkRun(taskDir).errors.length > 0);
+  assert.ok(checkRun(taskDir, { homeDir: proj }).errors.length > 0);
 
   // unknown step id in run.json
   const unknownStep = validRun();
   (unknownStep.steps as Record<string, Record<string, unknown>>)['bogus-step'] = { status: 'pending', attempts: 0 };
   writeRun(unknownStep);
-  assert.ok(checkRun(taskDir).errors.length > 0);
+  assert.ok(checkRun(taskDir, { homeDir: proj }).errors.length > 0);
 
   // board line with TYPE BLOCKER -> error; same line with (strike: <reason>) -> strike, no error
   writeRun(validRun());
   writeBoard('[design] tech-lead → all: BLOCKER missing spec\n');
-  const blockerRes = checkRun(taskDir);
+  const blockerRes = checkRun(taskDir, { homeDir: proj });
   assert.equal(blockerRes.errors.length, 1);
   assert.equal(blockerRes.strikes.length, 0);
 
   writeBoard('[design] tech-lead → all: BLOCKER missing spec (strike: unknown TYPE)\n');
-  const strikeRes = checkRun(taskDir);
+  const strikeRes = checkRun(taskDir, { homeDir: proj });
   assert.equal(strikeRes.errors.length, 0);
   assert.equal(strikeRes.strikes.length, 1);
 
   // valid normalized line marked with strike -> 0 errors and 1 strike
   writeBoard('[design-review] backend → tech-lead: QUESTION #5 regression tests (strike: recipient normalized)\n');
-  const normalizedStrikeRes = checkRun(taskDir);
+  const normalizedStrikeRes = checkRun(taskDir, { homeDir: proj });
   assert.equal(normalizedStrikeRes.errors.length, 0);
   assert.equal(normalizedStrikeRes.strikes.length, 1);
 
   // valid line containing plain words "1 strike" (no marker) -> 0 errors, 0 strikes
   writeBoard('[gate-design] tech-lead → user: DECISION approved with 1 strike (#mobile-5)\n');
-  const plainStrikeRes = checkRun(taskDir);
+  const plainStrikeRes = checkRun(taskDir, { homeDir: proj });
   assert.equal(plainStrikeRes.errors.length, 0);
   assert.equal(plainStrikeRes.strikes.length, 0);
 
   // unknown recipient qa -> error
   writeBoard('[design] tech-lead → qa: HANDOFF ready\n');
-  const qaRes = checkRun(taskDir);
+  const qaRes = checkRun(taskDir, { homeDir: proj });
   assert.equal(qaRes.errors.length, 1);
   assert.ok(qaRes.errors.some((e) => e.includes('qa')));
 });
@@ -1061,7 +1042,10 @@ test('CLI --check-run exits 0 on a valid run and 1 on errors; parseArgs requires
 
   const proj = makeTempDir('sdlc-kit-cli-check-');
   const taskDir = path.join(proj, '.claude', 'tasks', 't');
-  fs.mkdirSync(taskDir, { recursive: true });
+  fs.mkdirSync(path.join(taskDir, 'contracts'), { recursive: true });
+  fs.writeFileSync(path.join(taskDir, 'plan.md'), '# plan\n');
+  fs.writeFileSync(path.join(taskDir, 'contracts', 'api.md'), '# api\n');
+  fs.writeFileSync(path.join(taskDir, 'design-review.md'), '# review\n');
   fs.writeFileSync(
     path.join(taskDir, 'run.json'),
     JSON.stringify({
@@ -1076,9 +1060,10 @@ test('CLI --check-run exits 0 on a valid run and 1 on errors; parseArgs requires
   );
 
   const cliPath = path.join(DEFAULT_PACKAGE_ROOT, 'dist/bin/cli.js');
-  const out = execFileSync(process.execPath, [cliPath, '--check-run', taskDir], { encoding: 'utf8' });
+  const env = { ...process.env, HOME: proj, USERPROFILE: proj };
+  const out = execFileSync(process.execPath, [cliPath, '--check-run', taskDir], { encoding: 'utf8', env });
   assert.ok(out.includes('sdlc-kit --check-run'));
-  assert.ok(out.includes('Summary: 0 error(s), 0 strike(s)'));
+  assert.ok(out.includes('Summary: 0 error(s), 0 strike(s), 0 dissent(s)'));
 
   fs.writeFileSync(
     path.join(taskDir, 'run.json'),
@@ -1093,7 +1078,118 @@ test('CLI --check-run exits 0 on a valid run and 1 on errors; parseArgs requires
     }),
   );
   assert.throws(
-    () => execFileSync(process.execPath, [cliPath, '--check-run', taskDir], { stdio: 'pipe' }),
+    () => execFileSync(process.execPath, [cliPath, '--check-run', taskDir], { stdio: 'pipe', env }),
     (err: NodeJS.ErrnoException & { status?: number }) => err.status === 1,
   );
+});
+
+test('shared ~/.agents/skills/ is kept while another target still uses it', () => {
+  const home = makeTempDir('sdlc-kit-shared-');
+  runInstall({ targets: ['codex', 'opencode'], homeDir: home });
+  assert.ok(fs.existsSync(path.join(home, '.agents/skills/sdlc-workflow/SKILL.md')));
+
+  const res1 = runInstall({ targets: ['opencode'], uninstall: true, homeDir: home });
+  assert.ok(fs.existsSync(path.join(home, '.agents/skills/sdlc-workflow/SKILL.md')));
+  assert.ok(res1.warnings.some((w) => w.includes('still used by codex')));
+
+  runInstall({ targets: ['codex'], uninstall: true, homeDir: home });
+  assert.equal(fs.existsSync(path.join(home, '.agents/skills/sdlc-workflow')), false);
+});
+
+test('--optimize without --claude warns and detectTargets discovers ~/.gemini', () => {
+  const home = makeTempDir('sdlc-kit-gemini-');
+  fs.mkdirSync(path.join(home, '.gemini'));
+  assert.deepEqual(detectTargets(home), ['antigravity']);
+
+  const res = runInstall({ targets: ['codex'], optimize: true, homeDir: home });
+  assert.ok(res.warnings.some((w) => w.includes('--optimize only applies to --claude')));
+});
+
+test('plugin.json registers agents, demo.svg is under 15KB, and invalid settings.json warns safely', () => {
+  const plugin = JSON.parse(
+    fs.readFileSync(path.join(DEFAULT_PACKAGE_ROOT, '.claude-plugin/plugin.json'), 'utf8'),
+  );
+  assert.equal(plugin.agents, './agents');
+
+  const demoSize = fs.statSync(path.join(DEFAULT_PACKAGE_ROOT, 'assets/demo.svg')).size;
+  assert.ok(demoSize > 0 && demoSize < 15360, `assets/demo.svg is ${demoSize} bytes`);
+
+  const home = makeTempDir('sdlc-kit-bad-json-');
+  const claudeDir = path.join(home, '.claude');
+  fs.mkdirSync(claudeDir, { recursive: true });
+  fs.writeFileSync(path.join(claudeDir, 'settings.json'), '{bad json');
+
+  const optRes = runInstall({ targets: ['claude'], optimize: true, homeDir: home });
+  assert.ok(optRes.warnings.some((w) => w.includes('not valid JSON')));
+
+  // Simulate manifest.settings recorded previously, then uninstall with invalid settings.json
+  const manifestPath = path.join(home, '.sdlc-kit/manifest.json');
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  manifest.settings = { model: true, env: [], statusLine: false };
+  fs.writeFileSync(manifestPath, JSON.stringify(manifest));
+
+  const uninstRes = runInstall({ targets: ['claude'], uninstall: true, homeDir: home });
+  assert.ok(uninstRes.warnings.some((w) => w.includes('not valid JSON')));
+});
+
+test('secret scan: zero leaked credentials or private keys in repo files', () => {
+  const patterns: Array<[string, RegExp]> = [
+    ['private key header', /-----BEGIN (?:RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY-----/],
+    ['GitHub PAT', /\bghp_[A-Za-z0-9]{36}\b/],
+    ['API secret key', /\bsk-[A-Za-z0-9_-]{20,}\b/],
+    ['AWS access key', /\bAKIA[0-9A-Z]{16}\b/],
+    ['npm token', /\bnpm_[A-Za-z0-9]{36}\b/],
+  ];
+  const dirsToScan = ['skills', 'commands', 'agents', 'templates', 'lib', 'bin', 'assets', '.claude-plugin', '.github'];
+  const rootFiles = ['README.md', 'CHANGELOG.md', 'CONTRIBUTING.md', 'SECURITY.md', 'package.json'];
+
+  const scanFile = (file: string): void => {
+    const content = fs.readFileSync(file, 'utf8');
+    for (const [label, re] of patterns) {
+      assert.equal(re.test(content), false, `Potential ${label} found in ${file}`);
+    }
+  };
+  const walk = (dir: string): void => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else scanFile(full);
+    }
+  };
+
+  for (const d of dirsToScan) walk(path.join(DEFAULT_PACKAGE_ROOT, d));
+  for (const f of rootFiles) scanFile(path.join(DEFAULT_PACKAGE_ROOT, f));
+});
+
+test('CLI subprocess --dry-run --all, warning output, and --check-run strikes/errors', () => {
+  const cliPath = path.join(DEFAULT_PACKAGE_ROOT, 'dist/bin/cli.js');
+  const home = makeTempDir('sdlc-cli-sub-');
+  const env = { ...process.env, HOME: home, USERPROFILE: home };
+
+  const dryOut = execFileSync(process.execPath, [cliPath, '--dry-run', '--all'], { encoding: 'utf8', env });
+  assert.ok(dryOut.includes('sdlc-kit (Install) targets:'));
+  assert.ok(dryOut.includes('[dry-run] install'));
+
+  const warnOut = execFileSync(process.execPath, [cliPath, '--codex', '--optimize', '--dry-run'], {
+    encoding: 'utf8',
+    env,
+  });
+  assert.ok(warnOut.includes('! --optimize only applies to --claude'));
+
+  const taskDir = path.join(home, '.claude', 'tasks', 't');
+  fs.mkdirSync(taskDir, { recursive: true });
+  fs.writeFileSync(path.join(taskDir, 'plan.md'), '# plan\n');
+  fs.writeFileSync(
+    path.join(taskDir, 'run.json'),
+    JSON.stringify({ workflow: 'feature', steps: { clarify: { status: 'done', attempts: 1 } } }),
+  );
+  fs.writeFileSync(
+    path.join(taskDir, 'board.md'),
+    '[clarify] tech-lead → all: BLOCKER missing (strike: unknown TYPE)\n' +
+      '[clarify] backend → tech-lead: DISSENT #1 keep REST\n',
+  );
+  const strikeOut = execFileSync(process.execPath, [cliPath, '--check-run', taskDir], { encoding: 'utf8', env });
+  assert.ok(strikeOut.includes('[STRIKE]'));
+  assert.ok(strikeOut.includes('[DISSENT]'));
+  assert.ok(strikeOut.includes('Summary: 0 error(s), 1 strike(s), 1 dissent(s)'));
 });

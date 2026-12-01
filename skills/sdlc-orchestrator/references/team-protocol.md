@@ -82,7 +82,7 @@ When a `gate` step is reached, set its status to `waiting-gate`, present the pro
 
 ## Resume
 
-Running `resume <slug>` reads `.claude/tasks/<slug>/run.json` and continues from the first step whose status is not `done`, and reuses the role sessions in `sessions` (if a resume fails, see `team-debate.md` Live Threads Fallback).
+Running `resume <slug>` reads `.claude/tasks/<slug>/run.json` and continues from the first step whose status is not `done`, and reuses the role sessions in `sessions` and existing role worktrees (if a resume fails, see `team-debate.md` Live Threads Fallback).
 
 ## Owner Routing
 
@@ -96,7 +96,7 @@ Running `resume <slug>` reads `.claude/tasks/<slug>/run.json` and continues from
 
 - Cheap deterministic `checks` run before AI review so tokens are not spent on code failing lint or tests.
 - `review` and `security` are independent and run in parallel.
-- `integrate` merges role branches so review sees the combined change.
+- `integrate` verifies each role's `git diff --name-only` stays within its owned `paths` before merging role branches so review sees the combined change.
 - `release-plan` (`devops`) covers the feature flag, migration expand/contract, observability, and rollback plan.
 
 ## Separation of duties

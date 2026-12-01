@@ -74,7 +74,12 @@ function main() {
     for (const strike of report.strikes) {
       console.log(`  [STRIKE] ${strike}`);
     }
-    console.log(`Summary: ${report.errors.length} error(s), ${report.strikes.length} strike(s)`);
+    for (const dissent of report.dissents) {
+      console.log(`  [DISSENT] ${dissent}`);
+    }
+    console.log(
+      `Summary: ${report.errors.length} error(s), ${report.strikes.length} strike(s), ${report.dissents.length} dissent(s)`,
+    );
     if (report.errors.length > 0) {
       process.exitCode = 1;
     }

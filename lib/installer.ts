@@ -2,19 +2,25 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import {
+  AGENT_FILES,
+  ANTIGRAVITY_SKILLS_DIR,
+  COMMAND_FILES,
+  DEFAULT_PACKAGE_ROOT,
+  LOCAL_PROMPT_NAME,
+  PRE_RENAME_LOCAL_PROMPT_NAME,
+  PROJECT_GITIGNORE_ENTRIES,
+  SKILL_NAMES,
+  loadManifest,
+  readPackageVersion,
+  saveManifest,
+  sha256,
+  type Manifest,
+  type SettingsRecord,
+} from './manifest.js';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-function findPackageRoot(start: string): string {
-  let dir = start;
-  while (!fs.existsSync(path.join(dir, 'package.json'))) {
-    const parent = path.dirname(dir);
-    if (parent === dir) throw new Error('package.json not found above ' + start);
-    dir = parent;
-  }
-  return dir;
-}
-export const DEFAULT_PACKAGE_ROOT = findPackageRoot(__dirname);
+export { AGENT_FILES, COMMAND_FILES, DEFAULT_PACKAGE_ROOT, SKILL_NAMES } from './manifest.js';
+export { runDoctor, type DoctorCheck, type DoctorResult } from './doctor.js';
 
 export type Target = 'claude' | 'codex' | 'antigravity' | 'cursor' | 'opencode' | 'local' | 'project';
 type CommandTarget = 'claude' | 'cursor' | 'opencode';
@@ -50,30 +56,6 @@ export interface RunResult {
   warnings: string[];
 }
 
-export interface DoctorCheck {
-  level: 'OK' | 'WARN' | 'INFO';
-  area: string;
-  message: string;
-}
-
-export interface DoctorResult {
-  checks: DoctorCheck[];
-  okCount: number;
-  warnCount: number;
-}
-
-interface SettingsRecord {
-  model: boolean;
-  env: string[];
-  statusLine: boolean;
-}
-
-interface Manifest {
-  version: string | null;
-  files: Record<string, string>;
-  settings: SettingsRecord | null;
-}
-
 interface ClaudeSettings {
   model?: string;
   env?: Record<string, string>;
@@ -90,21 +72,6 @@ interface Context {
   warnings: string[];
   manifest: Manifest;
 }
-
-export const SKILL_NAMES = ['sdlc-workflow', 'sdlc-orchestrator'];
-export const COMMAND_FILES = [
-  'sdlc-spec.md',
-  'sdlc-start.md',
-  'sdlc-handoff.md',
-  'sdlc-pickup.md',
-  'sdlc-handoff-pr.md',
-  'sdlc-adr.md',
-  'sdlc-qa.md',
-  'sdlc-review.md',
-  'sdlc-ship.md',
-  'sdlc-start-orchestration.md',
-];
-export const AGENT_FILES = ['sdlc-reviewer.md', 'sdlc-tester.md'];
 
 // Pre-0.2.0 unprefixed names; removed on install/uninstall when still unmodified.
 const LEGACY_COMMAND_FILES = COMMAND_FILES.map((f) => f.replace(/^sdlc-/, ''));
@@ -131,9 +98,6 @@ const LEGACY_COMMAND_DIRS: Partial<Record<CommandTarget, string[]>> = {
 const CODEX_LEGACY_PROMPT_DIR = ['.codex', 'prompts'];
 const CODEX_SKILLS_DIR = ['.codex', 'skills'];
 const CODEX_EXPLICIT_POLICY = 'policy:\n  allow_implicit_invocation: false\n';
-
-// Antigravity has no command dir; commands install as explicit-only global skills.
-const ANTIGRAVITY_SKILLS_DIR = ['.gemini', 'config', 'skills'];
 
 function skillFromCommand(markdown: string, name: string, sigil: '$' | '/', extraFront: string): string {
   const text = markdown.replace(/\r\n/g, '\n');
@@ -181,13 +145,6 @@ const PRE_RENAME_STATUSLINE_FILE = 'agent-sdlc-statusline.mjs';
 function statuslineCommand(homeDir: string, file: string = STATUSLINE_FILE): string {
   return `node "${path.join(homeDir, '.claude', file)}"`;
 }
-
-const PROJECT_GITIGNORE_ENTRIES = [
-  '.claude/HANDOFF.md',
-  '.claude/tasks/',
-  'CLAUDE.local.md',
-  '.claude/settings.local.json',
-];
 
 /**
  * Parse CLI arguments into installer options.
@@ -297,59 +254,12 @@ export function detectTargets(homeDir: string = os.homedir()): Target[] {
   const detected: Target[] = [];
   if (fs.existsSync(path.join(homeDir, '.claude'))) detected.push('claude');
   if (fs.existsSync(path.join(homeDir, '.codex'))) detected.push('codex');
-  if (fs.existsSync(path.join(homeDir, '.agents'))) detected.push('antigravity');
+  if (fs.existsSync(path.join(homeDir, '.agents')) || fs.existsSync(path.join(homeDir, '.gemini'))) {
+    detected.push('antigravity');
+  }
   if (fs.existsSync(path.join(homeDir, '.cursor'))) detected.push('cursor');
   if (fs.existsSync(path.join(homeDir, '.config', 'opencode'))) detected.push('opencode');
   return detected.length > 0 ? detected : ['antigravity'];
-}
-
-const MANIFEST_NAME = path.join('.sdlc-kit', 'manifest.json');
-const PRE_RENAME_MANIFEST_NAME = path.join('.agent-sdlc', 'manifest.json');
-const LOCAL_PROMPT_NAME = path.join('.sdlc-kit', 'LOCAL_PROMPT.md');
-const PRE_RENAME_LOCAL_PROMPT_NAME = path.join('.agent-sdlc', 'LOCAL_PROMPT.md');
-
-function sha256(file: string): string {
-  return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
-}
-
-function readPackageVersion(packageRoot: string): string {
-  return JSON.parse(fs.readFileSync(path.join(packageRoot, 'package.json'), 'utf8')).version;
-}
-
-function loadManifest(homeDir: string): Manifest {
-  for (const name of [MANIFEST_NAME, PRE_RENAME_MANIFEST_NAME]) {
-    try {
-      const m = JSON.parse(fs.readFileSync(path.join(homeDir, name), 'utf8'));
-      return { version: m.version, files: m.files ?? {}, settings: m.settings ?? null };
-    } catch {
-      // missing or unreadable: try the pre-rename location
-    }
-  }
-  return { version: null, files: {}, settings: null };
-}
-
-function removeManifestFile(homeDir: string, name: string): void {
-  const file = path.join(homeDir, name);
-  fs.rmSync(file, { force: true });
-  try {
-    fs.rmdirSync(path.dirname(file));
-  } catch {
-    // directory not empty or already gone
-  }
-}
-
-function saveManifest(homeDir: string, manifest: Manifest, version: string, dryRun: boolean): void {
-  if (dryRun) return;
-  const file = path.join(homeDir, MANIFEST_NAME);
-  if (Object.keys(manifest.files).length === 0 && !manifest.settings) {
-    removeManifestFile(homeDir, MANIFEST_NAME);
-    removeManifestFile(homeDir, PRE_RENAME_MANIFEST_NAME);
-    return;
-  }
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const body = { version, files: manifest.files, settings: manifest.settings };
-  fs.writeFileSync(file, `${JSON.stringify(body, null, 2)}\n`, 'utf8');
-  removeManifestFile(homeDir, PRE_RENAME_MANIFEST_NAME);
 }
 
 /** Copy a managed file unless it exists with content we did not write (unless --force). */
@@ -446,18 +356,6 @@ function removePathAction(targetPath: string, dryRun: boolean, actions: string[]
     fs.rmSync(targetPath, { recursive: true, force: true });
   }
   actions.push(`${dryRun ? '[dry-run] ' : ''}remove ${targetPath}`);
-}
-
-function copyDirRecursive(srcDir: string, dstDir: string, dryRun: boolean, actions: string[]): void {
-  for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
-    const srcPath = path.join(srcDir, entry.name);
-    const dstPath = path.join(dstDir, entry.name);
-    if (entry.isDirectory()) {
-      copyDirRecursive(srcPath, dstPath, dryRun, actions);
-    } else {
-      copyFileAction(srcPath, dstPath, dryRun, actions);
-    }
-  }
 }
 
 function installSkillsToDir(ctx: Context, skillsRoot: string, skillNames: string[]): void {
@@ -639,6 +537,25 @@ function scaffoldProject(cwd: string, packageRoot: string, dryRun: boolean, acti
   }
 }
 
+const SHARED_SKILL_TARGETS = ['codex', 'antigravity', 'opencode'] as const;
+
+function isSharedSkillTargetInstalled(
+  homeDir: string,
+  target: (typeof SHARED_SKILL_TARGETS)[number],
+): boolean {
+  if (target === 'codex') {
+    return COMMAND_FILES.some((f) =>
+      fs.existsSync(path.join(homeDir, ...CODEX_SKILLS_DIR, f.replace(/\.md$/, ''), 'SKILL.md')),
+    );
+  }
+  if (target === 'antigravity') {
+    return COMMAND_FILES.some((f) =>
+      fs.existsSync(path.join(homeDir, ...ANTIGRAVITY_SKILLS_DIR, f.replace(/\.md$/, ''), 'SKILL.md')),
+    );
+  }
+  return COMMAND_FILES.some((f) => fs.existsSync(path.join(homeDir, ...COMMAND_DIRS.opencode, f)));
+}
+
 /**
  * Execute install or uninstall across requested targets.
  */
@@ -669,10 +586,24 @@ export function runInstall(options: RunOptions = {}): RunResult {
   const { actions, warnings } = ctx;
   const seenSkillDirs = new Set<string>();
 
+  if (optimize && !uninstall && !targets.includes('claude')) {
+    warnings.push('--optimize only applies to --claude (ignored).');
+  }
+
+  const sharedSkillsDir = path.join(homeDir, '.agents', 'skills');
   const addSkillsOnce = (dir: string): void => {
     if (seenSkillDirs.has(dir)) return;
     seenSkillDirs.add(dir);
     if (uninstall) {
+      if (dir === sharedSkillsDir) {
+        const remaining = SHARED_SKILL_TARGETS.filter(
+          (t) => !targets.includes(t) && isSharedSkillTargetInstalled(homeDir, t),
+        );
+        if (remaining.length > 0) {
+          warnings.push(`Kept ${dir}: still used by ${remaining.join(', ')}`);
+          return;
+        }
+      }
       uninstallSkillsFromDir(ctx, dir);
     } else {
       installSkillsToDir(ctx, dir, skillNames);
@@ -804,185 +735,4 @@ export function runInstall(options: RunOptions = {}): RunResult {
 
   saveManifest(homeDir, ctx.manifest, readPackageVersion(packageRoot), dryRun);
   return { targets, actions, warnings };
-}
-
-/**
- * Run a read-only health and token-efficiency audit across global and current-project configs.
- */
-export function runDoctor(options: { homeDir?: string; cwd?: string; packageRoot?: string } = {}): DoctorResult {
-  const homeDir = options.homeDir ?? os.homedir();
-  const cwd = options.cwd ?? process.cwd();
-  const checks: DoctorCheck[] = [];
-
-  const add = (level: DoctorCheck['level'], area: string, message: string): void => {
-    checks.push({ level, area, message });
-  };
-
-  const locations: Array<[string, string]> = [
-    ['claude', path.join(homeDir, '.claude/skills/sdlc-workflow/SKILL.md')],
-    ['codex', path.join(homeDir, '.codex/skills/sdlc-start/SKILL.md')],
-    ['codex', path.join(homeDir, '.codex/skills/sdlc-workflow/SKILL.md')],
-    ['antigravity', path.join(homeDir, '.agents/skills/sdlc-workflow/SKILL.md')],
-    ['cursor', path.join(homeDir, '.cursor/skills/sdlc-workflow/SKILL.md')],
-    ['antigravity', path.join(homeDir, '.gemini/config/skills/sdlc-start/SKILL.md')],
-    ['opencode', path.join(homeDir, '.config/opencode/commands/sdlc-start.md')],
-    ['opencode', path.join(homeDir, '.config/opencode/skills/sdlc-workflow/SKILL.md')],
-    ['local', path.join(homeDir, LOCAL_PROMPT_NAME)],
-    ['local', path.join(homeDir, PRE_RENAME_LOCAL_PROMPT_NAME)],
-  ];
-  const installed = [...new Set(locations.filter(([, p]) => fs.existsSync(p)).map(([name]) => name))];
-  if (installed.length > 0) {
-    add('OK', 'installs', `Installed for: ${installed.join(', ')}`);
-  } else {
-    add('WARN', 'installs', 'No sdlc-kit targets installed yet. Run npx sdlc-kit.');
-  }
-
-  const manifest = loadManifest(homeDir);
-  if (manifest.version) {
-    const current = readPackageVersion(options.packageRoot ?? DEFAULT_PACKAGE_ROOT);
-    if (manifest.version === current) {
-      add('OK', 'version', `Installed files match package version ${current}`);
-    } else {
-      add('WARN', 'version', `Installed v${manifest.version} but package is v${current}. Re-run the installer to upgrade.`);
-    }
-  }
-
-  const claudeDir = path.join(homeDir, '.claude');
-  const pluginsFile = path.join(claudeDir, 'plugins', 'installed_plugins.json');
-  if (fs.existsSync(pluginsFile)) {
-    let pluginInstalled = false;
-    try {
-      pluginInstalled = Object.keys(JSON.parse(fs.readFileSync(pluginsFile, 'utf8')).plugins ?? {}).some(
-        (k) => k.startsWith('sdlc-kit@') || k.startsWith('agent-sdlc@'),
-      );
-    } catch {
-      // unreadable plugin registry: skip the duplicate check
-    }
-    if (pluginInstalled && fs.existsSync(path.join(claudeDir, 'skills', 'sdlc-workflow'))) {
-      add('WARN', 'duplicate-install', 'sdlc-kit is installed as a Claude plugin AND via npx; skills load twice. Uninstall one (npx sdlc-kit --claude --uninstall).');
-    }
-  }
-  const codexDir = path.join(homeDir, '.codex');
-  if (fs.existsSync(codexDir)) {
-    const codexCount = COMMAND_FILES.filter((f) =>
-      fs.existsSync(path.join(codexDir, 'skills', f.replace(/\.md$/, ''), 'SKILL.md')),
-    ).length;
-    add(
-      codexCount === COMMAND_FILES.length ? 'OK' : 'WARN',
-      'codex-commands',
-      `${codexCount}/${COMMAND_FILES.length} command skills installed in ~/.codex/skills/ (run as $sdlc-start)`,
-    );
-  }
-  const agSkillsDir = path.join(homeDir, ...ANTIGRAVITY_SKILLS_DIR);
-  if (fs.existsSync(agSkillsDir)) {
-    const agCount = COMMAND_FILES.filter((f) =>
-      fs.existsSync(path.join(agSkillsDir, f.replace(/\.md$/, ''), 'SKILL.md')),
-    ).length;
-    add(
-      agCount === COMMAND_FILES.length ? 'OK' : 'WARN',
-      'antigravity-commands',
-      `${agCount}/${COMMAND_FILES.length} command skills installed in ~/.gemini/config/skills/ (run as /sdlc-start)`,
-    );
-  }
-  const ocDir = path.join(homeDir, '.config', 'opencode');
-  if (fs.existsSync(ocDir)) {
-    const ocCount = COMMAND_FILES.filter((f) => fs.existsSync(path.join(ocDir, 'commands', f))).length;
-    add(
-      ocCount === COMMAND_FILES.length ? 'OK' : 'WARN',
-      'opencode-commands',
-      `${ocCount}/${COMMAND_FILES.length} commands installed in ~/.config/opencode/commands/`,
-    );
-  }
-
-  if (fs.existsSync(claudeDir)) {
-    const cmdCount = COMMAND_FILES.filter((f) =>
-      fs.existsSync(path.join(claudeDir, 'commands', f)),
-    ).length;
-    add(
-      cmdCount === COMMAND_FILES.length ? 'OK' : 'WARN',
-      'claude-commands',
-      `${cmdCount}/${COMMAND_FILES.length} slash commands installed in ~/.claude/commands/`,
-    );
-    const agentCount = AGENT_FILES.filter((f) =>
-      fs.existsSync(path.join(claudeDir, 'agents', f)),
-    ).length;
-    add(
-      agentCount === AGENT_FILES.length ? 'OK' : 'WARN',
-      'claude-agents',
-      `${agentCount}/${AGENT_FILES.length} subagents installed in ~/.claude/agents/`,
-    );
-
-    const skillsDir = path.join(claudeDir, 'skills');
-    if (fs.existsSync(skillsDir)) {
-      const skillEntries = fs.readdirSync(skillsDir).filter((e) => e !== 'synced');
-      if (skillEntries.length > 20) {
-        add('WARN', 'claude-skills', `${skillEntries.length} global skills in ~/.claude/skills/ (>20 increases baseline token overhead)`);
-      } else {
-        add('OK', 'claude-skills', `${skillEntries.length} global skills in ~/.claude/skills/ (lean)`);
-      }
-    }
-
-    const settingsPath = path.join(claudeDir, 'settings.json');
-    if (fs.existsSync(settingsPath)) {
-      try {
-        const s = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
-        const missing = [];
-        if (s.model !== 'opusplan') missing.push('model=opusplan');
-        const env = s.env || {};
-        for (const k of [
-          'CLAUDE_CODE_DISABLE_1M_CONTEXT',
-          'ENABLE_TOOL_SEARCH',
-          'CLAUDE_AUTOCOMPACT_PCT_OVERRIDE',
-          'BASH_MAX_OUTPUT_LENGTH',
-          'MAX_MCP_OUTPUT_TOKENS',
-        ]) {
-          if (!env[k]) missing.push(k);
-        }
-        if (missing.length > 0) {
-          add('WARN', 'claude-settings', `Missing token guardrails (${missing.join(', ')}). Run --claude --optimize.`);
-        } else {
-          add('OK', 'claude-settings', 'All token guardrails active (opusplan, 200k cap, tool search, auto-compact)');
-        }
-      } catch {
-        add('WARN', 'claude-settings', '~/.claude/settings.json is not valid JSON');
-      }
-    } else {
-      add('INFO', 'claude-settings', 'No ~/.claude/settings.json found');
-    }
-  }
-
-  const rulesDir = path.join(cwd, '.claude', 'rules');
-  if (fs.existsSync(rulesDir)) {
-    let uncondCount = 0;
-    let uncondBytes = 0;
-    for (const file of fs.readdirSync(rulesDir)) {
-      if (!file.endsWith('.md')) continue;
-      const content = fs.readFileSync(path.join(rulesDir, file), 'utf8');
-      const m = content.match(/^---\r?\n([\s\S]*?)\r?\n---/);
-      if (!m || !m[1]?.includes('paths:')) {
-        uncondCount += 1;
-        uncondBytes += Buffer.byteLength(content, 'utf8');
-      }
-    }
-    if (uncondBytes > 16384) {
-      add('WARN', 'project-rules', `${uncondCount} unconditional rule(s) in .claude/rules/ (~${Math.round(uncondBytes / 4)} tokens/turn). Add YAML paths: scoping.`);
-    } else {
-      add('OK', 'project-rules', `.claude/rules/ baseline is lean (${uncondCount} unconditional, ~${Math.round(uncondBytes / 4)} tokens)`);
-    }
-  }
-
-  if (fs.existsSync(path.join(cwd, '.git'))) {
-    const giPath = path.join(cwd, '.gitignore');
-    const gi = fs.existsSync(giPath) ? fs.readFileSync(giPath, 'utf8') : '';
-    const missing = ['.claude/HANDOFF.md', '.claude/tasks/'].filter((e) => !gi.includes(e));
-    if (missing.length > 0) {
-      add('WARN', 'project-gitignore', `.gitignore is missing ${missing.join(', ')} (run --project to add safely)`);
-    } else {
-      add('OK', 'project-gitignore', '.gitignore excludes .claude/HANDOFF.md and .claude/tasks/');
-    }
-  }
-
-  const okCount = checks.filter((c) => c.level === 'OK').length;
-  const warnCount = checks.filter((c) => c.level === 'WARN').length;
-  return { checks, okCount, warnCount };
 }
