@@ -29,7 +29,7 @@ Long sessions, bloated global instructions, full test logs, and whole chat histo
 - **10 slash commands**: `/sdlc-spec`, `/sdlc-start`, `/sdlc-handoff`, `/sdlc-pickup`, `/sdlc-handoff-pr`, `/sdlc-adr`, `/sdlc-qa`, `/sdlc-review`, `/sdlc-ship`, `/sdlc-start-orchestration`.
 - **Covers repo setup to production**: milestone slicing, 5-state frontend checklist, QA pyramid, bugfix vs production hotfix, CI/CD, and Expand & Contract database migrations.
 - **Size routing, spec gates, and resumable state**: `/sdlc-start` classifies tasks as S/M/L, `/sdlc-spec` pauses at an explicit approval gate before issue breakdown, and `.claude/HANDOFF.md` (`Task | Stage | Size`) plus gitignored `.claude/tasks/<slug>/` artifacts resume cleanly across `/clear`.
-- **Orchestrator protocol**: fresh-context worker briefings and worker reports under 30 lines, plus `/sdlc-start-orchestration` runs each role (tech-lead, backend, frontend, mobile, qa, security, devops, reviewer) on its own CLI/model in git worktrees, with a design-review panel, user-only gates, and `--check-run` validation (see [Multi-model team](#multi-model-team)).
+- **Orchestrator protocol**: fresh-context worker briefings and `<30-line` reports, plus `/sdlc-start-orchestration` runs each role (`tech-lead`, `backend`, `frontend`, `mobile`, `qa`, `security`, `devops`, `reviewer`) on its own CLI/model in git worktrees with a design-review panel, user-only gates, conditional routing (`when`/`join`), anti-cheat artifact baselines, and deterministic CLI helpers (`--inspect`, `--init-run`, `--prepare-step`, `--check-paths`, `--check-run`, `--run-status`, `--rerun-from`) (see [Multi-model team](#multi-model-team)).
 
 ---
 
@@ -104,7 +104,16 @@ npx skills add sumitroajiprabowo/sdlc-kit
 | `--all` | Install across `claude`, `codex`, `antigravity`, `cursor`, `opencode`, and `local` |
 | `--optimize` | With `--claude`: backs up `~/.claude/settings.json` (the original `.bak` is never overwritten), then adds only the keys you haven't set: `opusplan` model, 200k context cap, tool search, auto-compact at 70%, bounded outputs, and a statusline showing context %, session cost, and token counts. Run `--claude --uninstall` to revert just those keys |
 | `--doctor` | Run a read-only health & token-efficiency audit |
-| `--check-run <dir>` | Validate an orchestration run (`run.json` + `board.md`) against the workflow and roster |
+| `--inspect` | Inspect current repository stack, scripts, profiles (`frontend`, `backend`, `mobile`, `db`, `infra`), CI & E2E |
+| `--check-run <dir>` | Validate an orchestration run (`run.json` + `board.md`) including DAG, anti-cheat baselines/placeholders, role drift, `when`/`join`, and `[DISSENT]` |
+| `--init-run <dir>` | Initialize orchestration workspace (`--workflow <name>`, default `feature`) with `roleFingerprints` & repo `context` |
+| `--prepare-step <dir> <step>` | Record `artifactBaselines` (`sha256`) and generate a scoped `<step>-brief.md` with contracts & Message Enum |
+| `--rerun-from <dir> <step>` | Reset a step and all transitive downstream dependents to `pending` (`--from <step>`, `--reason <text>`) |
+| `--check-paths <wt>` | Verify `git diff` in a worktree stays within the role's owned `paths` (`--role <role>`, `--base <ref>`) |
+| `--run-status <dir>` | Show orchestration DAG status, ready steps, `[DISSENT]` lines, and duration/token/cost totals |
+| `--workflow <name>` | Modifier for `--init-run`: select workflow (`feature`, `bugfix`, `hotfix`, or `.sdlc/workflows/<name>.json`) |
+| `--from <step>` / `--reason <text>` | Modifiers for `--rerun-from`: record send-back source and reason in `run.json` |
+| `--role <role>` / `--base <ref>` | Modifiers for `--check-paths`: target roster role and optional git base ref |
 | `--no-orchestrator` | Skip installing `sdlc-orchestrator` (single-agent workflow only) |
 | `--dry-run` | Preview actions without writing any files |
 | `--force` | Overwrite or remove files even if they were not installed (or were edited after install) |
@@ -163,11 +172,23 @@ Configs live in global `~/.sdlc-kit/team.json` and per-project `.sdlc/team.json`
 **Run lifecycle**
 
 - **Board & contracts**: roles communicate only through the lead via `.claude/tasks/<slug>/board.md` and shared `contracts/` (such as `api.md`, `events.md`, `schema.md`).
-- **Workflows**: built-in `feature` and `bugfix` graphs run agent, script, and human `gate` steps in dependency order; override or add project workflows in `.sdlc/workflows/<name>.json` and run with `workflow=<name>`.
+- **Workflows & conditional routing**: built-in `feature`, `bugfix`, and `hotfix` graphs run agent, script, and human `gate` steps in dependency order. Steps support optional `when: { step, route }`, `join: "all_success" | "any_success"`, and `conditional: true` (such as `knowledge` in `feature.json`, which requires `skipReason` when skipped); override or add project workflows in `.sdlc/workflows/<name>.json` and run with `workflow=<name>`.
 - **Design review & debate**: before `gate-design`, a parallel `design-review` panel critiques `contracts/api.md` using bounded debate threads, a strict message enum, and non-blocking `DISSENT` surfaced at gates (see [team-debate.md](skills/sdlc-orchestrator/references/team-debate.md)).
 - **Live threads**: roles keep per-run sessions in `run.json` so peer `QUESTION`/`OBJECTION` threads resume live instead of waiting for the next wave.
-- **Gates**: before presenting a gate, run `npx sdlc-kit --check-run .claude/tasks/<slug>`, fix every error, and list open `DISSENT`; only the user approves (`approvedBy: "user"`), reruns with context, or sends back to an earlier step.
-- **Resume**: run state is saved in `run.json`, so `/sdlc-start-orchestration resume <slug>` continues from the next incomplete step and reuses recorded sessions.
+- **Anti-cheat validation & gates**: `--prepare-step` records `artifactBaselines` (`sha256`), `--check-paths` verifies worktree `git diff` stays inside owned `paths` before `integrate`, and `--check-run` rejects empty/placeholder (`{{...}}`) artifacts, stale unchanged artifacts, `roleFingerprints` drift, skipped gates/scripts/enabled roles, and unnormalized `lead` aliases. Before presenting a gate, run `npx sdlc-kit --check-run .claude/tasks/<slug>`, fix every error, and list open `[DISSENT]`; only the user approves (`approvedBy: "user"`), reruns with context, or sends back (`--rerun-from`).
+- **Resume & timeouts**: run state is saved in `run.json`, so `/sdlc-start-orchestration resume <slug>` (or `--run-status`) continues from the next ready step, reuses recorded sessions and existing worktrees, and applies a 5-minute default timeout guard on worker/script steps.
+
+**Deterministic Orchestration CLI**
+
+```bash
+npx sdlc-kit --inspect                                                   # detect stack, scripts, profiles, CI/E2E
+npx sdlc-kit --init-run .claude/tasks/<slug> --workflow feature          # init run.json, board.md, roleFingerprints
+npx sdlc-kit --prepare-step .claude/tasks/<slug> clarify                 # record artifact baseline + build brief
+npx sdlc-kit --check-paths ../<repo>-backend --role backend --base main  # verify worktree diff stays in owned paths
+npx sdlc-kit --check-run .claude/tasks/<slug>                            # validate DAG, artifacts, board, dissents
+npx sdlc-kit --run-status .claude/tasks/<slug>                           # show steps, ready queue, totals
+npx sdlc-kit --rerun-from .claude/tasks/<slug> backend --from qa --reason "fix edge case"
+```
 
 See [team-protocol.md](skills/sdlc-orchestrator/references/team-protocol.md) for the board format, routing rules, and workflow schema.
 
@@ -189,7 +210,7 @@ See [team-protocol.md](skills/sdlc-orchestrator/references/team-protocol.md) for
   - [team-protocol.md](skills/sdlc-orchestrator/references/team-protocol.md) — Board format, routing, gates, `run.json`, resume
   - [team-dispatch.md](skills/sdlc-orchestrator/references/team-dispatch.md) — Role catalog, roster, model probe, headless CLI invocations, report extraction
   - [team-debate.md](skills/sdlc-orchestrator/references/team-debate.md) — Design review, threads, dissent, live threads, message enum
-  - [workflows/](skills/sdlc-orchestrator/references/workflows/) — Built-in `feature` and `bugfix` step graphs
+  - [workflows/](skills/sdlc-orchestrator/references/workflows/) — Built-in `feature`, `bugfix`, and `hotfix` step graphs
 - **[CHANGELOG.md](CHANGELOG.md)** & **[CONTRIBUTING.md](CONTRIBUTING.md)**
 
 ---
@@ -227,10 +248,10 @@ No benchmark numbers are published; measure on your own setup. In Claude Code ru
 
 ```bash
 npm run typecheck
-node dist/bin/cli.js --help && node dist/bin/cli.js --doctor  # CLI smoke
-npm pack --dry-run                                            # package contents
-npm test                                                      # Node >=20, runs in temp dirs only
-node dist/bin/cli.js --dry-run --all                          # after `npm ci && npm run build`; previews an install without writing
+node dist/bin/cli.js --help && node dist/bin/cli.js --inspect && node dist/bin/cli.js --doctor  # CLI smoke
+npm pack --dry-run                                                                               # package contents
+npm test                                                                                         # 5 hermetic suites in temp dirs
+node dist/bin/cli.js --dry-run --all                                                             # preview install without writing
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) before opening a PR.

@@ -94,9 +94,17 @@
       "artifacts": ["release-plan.md"]
     },
     {
+      "id": "knowledge",
+      "type": "agent",
+      "role": "tech-lead",
+      "needs": ["qa"],
+      "conditional": true,
+      "artifacts": ["knowledge-report.md"]
+    },
+    {
       "id": "gate-accept",
       "type": "gate",
-      "needs": ["release-plan"]
+      "needs": ["release-plan", "knowledge"]
     }
   ]
 }

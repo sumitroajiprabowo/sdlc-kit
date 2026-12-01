@@ -1,7 +1,8 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { DEFAULT_PACKAGE_ROOT } from './manifest.js';
+import { DEFAULT_PACKAGE_ROOT, sha256 } from './manifest.js';
 
 export interface CheckRunResult {
   errors: string[];
@@ -16,18 +17,21 @@ export interface RosterRole {
   paths?: string[];
 }
 
-interface WorkflowStep {
+export interface WorkflowStep {
   id: string;
   type: 'agent' | 'script' | 'gate' | string;
   role?: string;
   panel?: string[];
   run?: string;
   needs?: string[];
+  when?: { step: string; route: string | string[] };
+  join?: 'all_success' | 'any_success';
+  conditional?: boolean;
   artifacts?: string[];
   on_fail?: string;
 }
 
-interface WorkflowDef {
+export interface WorkflowDef {
   name: string;
   steps: WorkflowStep[];
 }
@@ -63,7 +67,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 const NON_WRITE_ROLES = new Set(['tech-lead', 'reviewer', 'security']);
 
-function findSdlcFile(startDir: string, relSegments: string[]): string | null {
+export function findSdlcFile(startDir: string, relSegments: string[]): string | null {
   let dir = path.resolve(startDir);
   while (true) {
     const candidate = path.join(dir, '.sdlc', ...relSegments);
@@ -74,7 +78,7 @@ function findSdlcFile(startDir: string, relSegments: string[]): string | null {
   }
 }
 
-function loadRoster(
+export function loadRoster(
   taskDir: string,
   homeDir: string,
   errors: string[],
@@ -142,7 +146,22 @@ export function findSeparationViolations(roster: Map<string, RosterRole>): strin
   return violations;
 }
 
-function isSafeRelativeArtifact(artifact: unknown): artifact is string {
+export function computeRoleFingerprints(roster: Map<string, RosterRole>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const role of [...roster.keys()].sort()) {
+    const cfg = roster.get(role) ?? {};
+    const canonical = JSON.stringify({
+      cli: cfg.cli ?? null,
+      model: cfg.model ?? null,
+      enabled: cfg.enabled !== false,
+      paths: Array.isArray(cfg.paths) ? [...cfg.paths].sort() : [],
+    });
+    out[role] = crypto.createHash('sha256').update(canonical).digest('hex');
+  }
+  return out;
+}
+
+export function isSafeRelativeArtifact(artifact: unknown): artifact is string {
   return (
     typeof artifact === 'string' &&
     artifact.trim().length > 0 &&
@@ -152,7 +171,11 @@ function isSafeRelativeArtifact(artifact: unknown): artifact is string {
   );
 }
 
-function validateWorkflow(workflowName: string, steps: WorkflowStep[], errors: string[]): Map<string, WorkflowStep> {
+export function validateWorkflow(
+  workflowName: string,
+  steps: WorkflowStep[],
+  errors: string[],
+): Map<string, WorkflowStep> {
   const byId = new Map<string, WorkflowStep>();
   for (const step of steps) {
     if (!step || typeof step.id !== 'string' || step.id.trim().length === 0) {
@@ -197,6 +220,27 @@ function validateWorkflow(workflowName: string, steps: WorkflowStep[], errors: s
         errors.push(`workflow "${workflowName}": step "${step.id}" has invalid artifact path "${String(art)}"`);
       }
     }
+    if (step.join !== undefined && step.join !== 'all_success' && step.join !== 'any_success') {
+      errors.push(`workflow "${workflowName}": step "${step.id}" has invalid join "${String(step.join)}"`);
+    }
+    if (step.when !== undefined) {
+      if (!isRecord(step.when) || typeof step.when.step !== 'string' || !byId.has(step.when.step)) {
+        errors.push(`workflow "${workflowName}": step "${step.id}" has invalid "when.step"`);
+      } else {
+        if (!(step.needs ?? []).includes(step.when.step)) {
+          errors.push(
+            `workflow "${workflowName}": step "${step.id}" "when.step" "${step.when.step}" must be listed in needs`,
+          );
+        }
+        const r = step.when.route;
+        const validRoute =
+          (typeof r === 'string' && r.trim().length > 0) ||
+          (Array.isArray(r) && r.length > 0 && r.every((x) => typeof x === 'string' && x.trim().length > 0));
+        if (!validRoute) {
+          errors.push(`workflow "${workflowName}": step "${step.id}" has invalid "when.route"`);
+        }
+      }
+    }
   }
 
   const visited = new Set<string>();
@@ -220,7 +264,21 @@ function validateWorkflow(workflowName: string, steps: WorkflowStep[], errors: s
   return byId;
 }
 
-function loadWorkflow(packageRoot: string, taskDir: string, workflow: string): WorkflowStep[] | null {
+export function matchesWhenCondition(wfStep: WorkflowStep, stepsObj: Record<string, unknown>): boolean {
+  if (!wfStep.when) return true;
+  const src = stepsObj[wfStep.when.step];
+  if (!isRecord(src) || src.status !== 'done') return false;
+  const srcRoutes =
+    typeof src.route === 'string'
+      ? [src.route]
+      : Array.isArray(src.route)
+        ? src.route.filter((x): x is string => typeof x === 'string')
+        : [];
+  const expected = Array.isArray(wfStep.when.route) ? wfStep.when.route : [wfStep.when.route];
+  return expected.some((r) => srcRoutes.includes(r));
+}
+
+export function loadWorkflow(packageRoot: string, taskDir: string, workflow: string): WorkflowStep[] | null {
   if (!workflow || workflow.includes('/') || workflow.includes('\\') || workflow.includes('..')) {
     return null;
   }
@@ -280,6 +338,16 @@ export function checkRun(
     for (const violation of findSeparationViolations(roster)) {
       errors.push(`team.json: ${violation}`);
     }
+    if (isRecord(rawRun.roleFingerprints)) {
+      const currentFp = computeRoleFingerprints(roster);
+      const allRoles = new Set([...Object.keys(rawRun.roleFingerprints), ...Object.keys(currentFp)]);
+      for (const role of [...allRoles].sort()) {
+        const recordedHash = rawRun.roleFingerprints[role];
+        if (typeof recordedHash !== 'string' || currentFp[role] !== recordedHash) {
+          errors.push(`team.json: role "${role}" config drifted since run init`);
+        }
+      }
+    }
   }
 
   let workflowSteps: Map<string, WorkflowStep> | null = null;
@@ -318,31 +386,71 @@ export function checkRun(
         errors.push(`run.json: step "${stepId}" attempts must be an integer >= 0`);
       }
 
+      if (
+        stepVal.durationMs !== undefined &&
+        (typeof stepVal.durationMs !== 'number' || !Number.isFinite(stepVal.durationMs) || stepVal.durationMs < 0)
+      ) {
+        errors.push(`run.json: step "${stepId}" durationMs must be a number >= 0`);
+      }
+      if (stepVal.tokens !== undefined && !isRecord(stepVal.tokens)) {
+        errors.push(`run.json: step "${stepId}" tokens must be an object`);
+      }
+
       if (wfStep && stepVal.status === 'done') {
         if (typeof stepVal.attempts === 'number' && Number.isInteger(stepVal.attempts) && stepVal.attempts < 1) {
           errors.push(`run.json: step "${stepId}" is done with attempts ${stepVal.attempts} (expected >= 1)`);
         }
+        let doneNeedCount = 0;
         for (const need of wfStep.needs ?? []) {
           const depVal = stepsObj[need];
           const depStatus = isRecord(depVal) ? depVal.status : undefined;
+          if (depStatus === 'done') doneNeedCount += 1;
           if (depStatus !== 'done' && depStatus !== 'skipped') {
             errors.push(
               `run.json: step "${stepId}" is done but needed step "${need}" is "${String(depStatus ?? 'missing')}"`,
             );
           }
         }
+        if (wfStep.join === 'any_success' && (wfStep.needs ?? []).length > 0 && doneNeedCount === 0) {
+          errors.push(`run.json: step "${stepId}" has join "any_success" but no needed step is done`);
+        }
+        if (wfStep.when && !matchesWhenCondition(wfStep, stepsObj)) {
+          errors.push(`run.json: step "${stepId}" is done but its "when" condition did not match`);
+        }
         if (wfStep.type === 'gate' && stepVal.approvedBy !== 'user') {
           errors.push(`run.json: gate "${stepId}" is done without approvedBy "user"`);
         }
+        const baselines =
+          isRecord(rawRun.artifactBaselines) && isRecord(rawRun.artifactBaselines[stepId])
+            ? rawRun.artifactBaselines[stepId]
+            : null;
         for (const artifact of wfStep.artifacts ?? []) {
-          if (isSafeRelativeArtifact(artifact) && !fs.existsSync(path.join(taskDir, artifact))) {
+          if (!isSafeRelativeArtifact(artifact)) continue;
+          const artPath = path.join(taskDir, artifact);
+          if (!fs.existsSync(artPath)) {
             errors.push(`run.json: step "${stepId}" is done but missing artifact "${artifact}"`);
+          } else {
+            const artText = fs.readFileSync(artPath, 'utf8');
+            if (artText.trim().length === 0) {
+              errors.push(`run.json: step "${stepId}" artifact "${artifact}" is empty`);
+            } else if (/\{\{[^{}\n]+\}\}/.test(artText)) {
+              errors.push(`run.json: step "${stepId}" artifact "${artifact}" contains unfilled placeholder`);
+            }
+            if (baselines && typeof baselines[artifact] === 'string' && sha256(artPath) === baselines[artifact]) {
+              errors.push(`run.json: step "${stepId}" artifact "${artifact}" is unchanged since prepare (stale artifact)`);
+            }
           }
         }
       }
 
       if (wfStep && stepVal.status === 'skipped') {
-        if (wfStep.type === 'gate' || wfStep.type === 'script') {
+        if (wfStep.when && !matchesWhenCondition(wfStep, stepsObj)) {
+          // conditional branch not taken: allowed to be skipped
+        } else if (wfStep.conditional === true) {
+          if (typeof stepVal.skipReason !== 'string' || stepVal.skipReason.trim().length === 0) {
+            errors.push(`run.json: conditional step "${stepId}" is skipped without a non-empty "skipReason"`);
+          }
+        } else if (wfStep.type === 'gate' || wfStep.type === 'script') {
           errors.push(`run.json: ${wfStep.type} step "${stepId}" cannot be skipped`);
         } else if (wfStep.type === 'agent' && roster) {
           if (wfStep.role === 'panel') {
@@ -404,7 +512,8 @@ export function checkRun(
             continue;
           }
           if (workflowSteps && rosterRoles) {
-            if (!workflowSteps.has(val) && !rosterRoles.has(val)) {
+            const allowedUserFrom = field === 'from' && val === 'user';
+            if (!allowedUserFrom && !workflowSteps.has(val) && !rosterRoles.has(val)) {
               errors.push(`run.json: sendbacks[${i}].${field} "${val}" is not a workflow step or roster role`);
             }
           }

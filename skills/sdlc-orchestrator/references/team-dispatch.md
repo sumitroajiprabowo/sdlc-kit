@@ -75,7 +75,7 @@ TASKS="$PWD/.claude/tasks/<slug>"
 1. Create a worktree per write role (reuse if already present on `resume <slug>`):
    `git worktree add ../<repo>-<role> -b <branch>-<role>`
 2. Run the role's headless CLI with `../<repo>-<role>` as the working directory and save its `<30-line` report to `.claude/tasks/<slug>/<role>-report.md`.
-3. Verify each role's `git diff --name-only` stays within its owned `paths`, merge verified role branches into the integration branch, run `reviewer` → `security` → `qa`, then clean up (also remove worktrees on abort/cancel):
+3. Verify each role's `git diff --name-only` stays within its owned `paths` (`npx sdlc-kit --check-paths <wt> --role <role>`), merge verified role branches into the integration branch, run `reviewer` → `security` → `qa`, then clean up (also remove worktrees on abort/cancel):
    `git worktree remove ../<repo>-<role>`
 
 ## Safety & Cost Rules
@@ -83,6 +83,6 @@ TASKS="$PWD/.claude/tasks/<slug>"
 - **No permission bypasses**: Never pass permission-bypass or auto-approve-all flags to any worker CLI.
 - **Blocked escalation**: If a worker is blocked by permissions, it must return `Status: BLOCKED` so the lead can ask the user.
 - **Fresh context only**: Never forward the lead's conversation history; send only `.claude/tasks/<slug>/<role>-brief.md`.
-- **Bounded output**: Always pipe worker stdout through `| tail -n 50` to keep the lead's context small.
+- **Bounded output**: Always pipe worker stdout through `| tail -n 50` (after JSON extraction) and enforce a 5-minute default timeout guard on worker/script steps.
 - **Cost tiering**: Reserve the strongest model for `tech-lead`, `reviewer`, and `security`; use fast, cost-effective models for write workers.
 - **Checks before AI review**: Run deterministic lint/typecheck/test checks before dispatching `reviewer` or `security`.

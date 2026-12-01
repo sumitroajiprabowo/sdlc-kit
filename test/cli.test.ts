@@ -867,7 +867,7 @@ test('sdlc-start-orchestration command and team-dispatch reference are complete 
   const allowedTypes = new Set(['agent', 'script', 'gate']);
   const workflowTexts: Array<[string, string]> = [];
   const workflows = new Map<string, WorkflowDef>();
-  for (const wfFile of ['feature.json', 'bugfix.json']) {
+  for (const wfFile of ['feature.json', 'bugfix.json', 'hotfix.json']) {
     const raw = fs.readFileSync(path.join(refsDir, 'workflows', wfFile), 'utf8');
     workflowTexts.push([wfFile, raw]);
     const wf = JSON.parse(raw) as WorkflowDef;

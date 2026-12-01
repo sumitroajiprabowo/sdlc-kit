@@ -5,7 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.10.0] - 2026-12-01
+
+### Added
+- **Project Context Inspector (`lib/context-inspector.ts`, `--inspect`)**: zero-dependency repo scanner detecting stacks, package manager, build/lint/typecheck/test scripts, profiles (`frontend`, `backend`, `mobile`, `db`, `infra`), CI, E2E, and key docs.
+- **Deterministic Run Engine (`lib/run-engine.ts`)**: added `--init-run`, `--prepare-step`, `--rerun-from`, `--check-paths`, and `--run-status` CLI commands, plus `extractWorkerOutput` (JSON session/report/delta-cost extractor for `claude`, `agy`, `opencode`, `codex`) and `runScriptStep` (5-minute default timeout + `.log` capture).
+- **Anti-Cheat, Conditional Routing & Workflows (`lib/check-run.ts`, `hotfix.json`, `feature.json`)**: added `artifactBaselines` stale-artifact detection, empty/placeholder (`{{...}}`) content validation, `roleFingerprints` drift detection, optional `when`/`join: "all_success" | "any_success"` conditional routing, conditional `knowledge` step (`skipReason` required when skipped) in `feature.json`, and built-in `hotfix.json` workflow.
 
 ## [0.9.4] - 2026-12-01
 

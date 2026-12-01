@@ -60,10 +60,11 @@ Each step in `steps` has:
 - `type`: `agent`, `script`, or `gate`
 - `role` (for `agent`; may be the reserved value `owner`, resolved from failing paths in the previous step's report via Owner Routing) or `run` (for `script`)
 - `needs`: array of step IDs that must be `done` (or `skipped`) before this step starts
-- `artifacts` (optional): array of workspace paths produced by the step
+- `artifacts` (optional): array of workspace paths produced by the step (non-empty, no `{{...}}` placeholders, changed since `prepare`)
+- `when` / `join` / `conditional` (optional): `{ step, route }` conditional branch, `join: "all_success" | "any_success"`, or `conditional: true` (skippable with `skipReason`)
 - `on_fail` (optional): step ID or the reserved value `owner` to send back to on failure
 
-A step starts when all of its `needs` are `done` or `skipped`. A step whose role is disabled or missing from the roster is marked `skipped`, and `skipped` satisfies `needs` like `done`. Steps with no dependency between them run in parallel. `checks.run` in built-in workflows is a placeholder for the project's lint/typecheck/test command.
+A step starts when its `needs` (respecting `when`/`join`) are settled; disabled roles are `skipped`. Built-in workflows: `feature`, `bugfix`, `hotfix`. Use `--init-run`, `--prepare-step`, `--rerun-from`, `--run-status` for deterministic state updates.
 
 ## Gates
 
