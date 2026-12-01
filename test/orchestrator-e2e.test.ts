@@ -17,7 +17,7 @@ function makeTempDir(prefix: string): string {
 
 after(() => {
   for (const dir of tempDirs) {
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
 

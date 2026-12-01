@@ -26,7 +26,7 @@ function makeTempDir(prefix: string): string {
 
 after(() => {
   for (const dir of tempDirs) {
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
 
@@ -204,8 +204,8 @@ test('runScriptStep captures logs, handles failures/timeouts, and getRunStatus c
   assert.equal(failRes.exitCode, 2);
 
   const timeoutRes = runScriptStep(taskDir, 'checks', {
-    command: 'node -e "setTimeout(() => {}, 5000)"',
-    cwd: proj,
+    command: 'node -e "setTimeout(() => {}, 400)"',
+    cwd: os.tmpdir(),
     timeoutMs: 100,
   });
   assert.equal(timeoutRes.ok, false);
