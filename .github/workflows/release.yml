@@ -5,7 +5,7 @@ on:
     tags: ['v*.*.*']
 
 permissions:
-  contents: read
+  contents: write
   id-token: write # npm provenance
 
 jobs:
@@ -32,4 +32,27 @@ jobs:
             echo "$NAME@$VERSION already published; skipping"
           else
             npm publish --provenance --access public
+          fi
+      - name: Create GitHub Release (skipped if already exists)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+            echo "Release ${GITHUB_REF_NAME} already exists; skipping"
+          else
+            node -e '
+              const fs = require("fs");
+              const version = require("./package.json").version;
+              const log = fs.readFileSync("CHANGELOG.md", "utf8");
+              const header = `## [${version}]`;
+              const start = log.indexOf(header);
+              let notes = "";
+              if (start !== -1) {
+                const bodyStart = log.indexOf("\n", start) + 1;
+                const next = log.indexOf("\n## [", bodyStart);
+                notes = (next === -1 ? log.slice(bodyStart) : log.slice(bodyStart, next)).trim();
+              }
+              fs.writeFileSync("/tmp/release-notes.md", (notes || `Release v${version}`) + "\n");
+            '
+            gh release create "${GITHUB_REF_NAME}" --title "${GITHUB_REF_NAME}" --notes-file /tmp/release-notes.md
           fi

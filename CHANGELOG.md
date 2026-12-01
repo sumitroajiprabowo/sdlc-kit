@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.4] - 2026-12-01
+
+### Added
+- **`--check-run`**: supports project `.sdlc/workflows/<name>.json` overrides/custom workflows, validates workflow structure & DAG (acyclic `needs`, `gate` presence, `on_fail`, safe `artifacts`), merges global `~/.sdlc-kit/team.json` with project `.sdlc/team.json`, enforces separation of duties, `sessions` roster membership, `CONTRACT` routing to `tech-lead`, non-skippable gates/scripts/enabled roles, `attempts >= 1` & required `artifacts` on `done`, rejects unnormalized `lead` alias, and surfaces non-blocking `[DISSENT]` lines.
+- **`--doctor`**: checks `cursor-commands`, all `PROJECT_GITIGNORE_ENTRIES`, and `team-config` separation of duties.
+- **Modular architecture**: split `lib/manifest.ts` and `lib/doctor.ts` from `lib/installer.ts` for an acyclic dependency graph.
+- **CI/CD & Tests**: added `npm audit --audit-level=moderate` to CI, automated GitHub Release creation from `CHANGELOG.md` in `release.yml`, and added `test/check-run.test.ts`, `test/doctor.test.ts`, secret-pattern scanning, and `tsconfig.json` unused-symbol checks.
+
+### Changed
+- **`.claude-plugin/plugin.json`**: registered `"agents": "./agents"`.
+- **`agents/sdlc-reviewer.md`**: clarified read-only output contract (caller writes `review.md`).
+- **`team-dispatch.md` & `team-protocol.md`**: documented `claude -p --resume <id>` and `session_id` capture, clarified JSON-mode extraction before `tail -n 50`, added `devops` to the sample `team.json` and `mobile` to write-role headers, added `git diff --name-only` path-ownership verification at `integrate`, and documented worktree reuse on `resume` / cleanup on abort.
+- **`README.md`**: switched `assets/demo.svg` to raw GitHub URL so it renders on npmjs.com.
+
+### Fixed
+- **Shared `~/.agents/skills/` uninstall**: `--uninstall` preserves shared skills while another target (`codex`, `antigravity`, `opencode`) still uses them.
+- **`--optimize` & `detectTargets`**: warns when `--optimize` is passed without `--claude`, and detects `~/.gemini` for `antigravity`.
+- **Dead code**: removed unused `copyDirRecursive` in `lib/installer.ts`.
+
 ## [0.9.3] - 2026-11-28
 
 ### Changed

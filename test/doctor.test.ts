@@ -1,0 +1,124 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { after, test } from 'node:test';
+import { runDoctor } from '../lib/doctor.js';
+import { runInstall } from '../lib/installer.js';
+
+const tempDirs: string[] = [];
+function makeTempDir(prefix: string): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+after(() => {
+  for (const dir of tempDirs) {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('runDoctor reports warnings on bloated/unoptimized setup and 0 warnings on clean setup', () => {
+  const home = makeTempDir('sdlc-kit-doc-bad-');
+  const cwd = makeTempDir('sdlc-kit-doc-proj-');
+  fs.mkdirSync(path.join(home, '.claude/skills'), { recursive: true });
+  fs.writeFileSync(path.join(home, '.claude/settings.json'), '{"model":"opus"}');
+  for (let i = 0; i < 22; i++) {
+    fs.mkdirSync(path.join(home, '.claude/skills', `s-${i}`));
+  }
+  fs.mkdirSync(path.join(cwd, '.git'));
+  fs.mkdirSync(path.join(cwd, '.claude/rules'), { recursive: true });
+  fs.writeFileSync(path.join(cwd, '.claude/rules/huge.md'), 'x'.repeat(20000));
+
+  const bad = runDoctor({ homeDir: home, cwd });
+  assert.ok(bad.warnCount >= 4);
+
+  const cleanHome = makeTempDir('sdlc-kit-doc-ok-');
+  const cleanCwd = makeTempDir('sdlc-kit-doc-ok-proj-');
+  fs.mkdirSync(path.join(cleanCwd, '.git'));
+  runInstall({ targets: ['claude'], optimize: true, homeDir: cleanHome });
+  runInstall({ targets: ['project'], cwd: cleanCwd, homeDir: cleanHome });
+  const ok = runDoctor({ homeDir: cleanHome, cwd: cleanCwd });
+  assert.equal(ok.warnCount, 0);
+});
+
+test('doctor handles CRLF rule files and flags plugin + npx duplicate installs', () => {
+  const home = makeTempDir('sdlc-kit-dup-');
+  const cwd = makeTempDir('sdlc-kit-dup-cwd-');
+  fs.mkdirSync(path.join(cwd, '.claude/rules'), { recursive: true });
+  fs.writeFileSync(
+    path.join(cwd, '.claude/rules/scoped.md'),
+    `---\r\npaths:\r\n  - "src/**"\r\n---\r\n${'x'.repeat(20000)}`,
+  );
+  runInstall({ targets: ['claude'], homeDir: home });
+  const pluginsDir = path.join(home, '.claude/plugins');
+  fs.mkdirSync(pluginsDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(pluginsDir, 'installed_plugins.json'),
+    JSON.stringify({ plugins: { 'sdlc-kit@sdlc-kit': [{}] } }),
+  );
+  const report = runDoctor({ homeDir: home, cwd });
+  assert.ok(report.checks.some((c) => c.area === 'duplicate-install' && c.level === 'WARN'));
+  assert.ok(report.checks.some((c) => c.area === 'project-rules' && c.level === 'OK'));
+});
+
+test('runDoctor checks cursor-commands, full gitignore entries, and team-config', () => {
+  const home = makeTempDir('sdlc-kit-doc-extra-');
+  const cwd = makeTempDir('sdlc-kit-doc-extra-cwd-');
+  fs.mkdirSync(path.join(cwd, '.git'));
+  fs.writeFileSync(path.join(cwd, '.gitignore'), '.claude/HANDOFF.md\n.claude/tasks/\n');
+
+  runInstall({ targets: ['cursor'], homeDir: home });
+  const partial = runDoctor({ homeDir: home, cwd });
+  assert.equal(partial.checks.find((c) => c.area === 'cursor-commands')?.level, 'OK');
+  const giWarn = partial.checks.find((c) => c.area === 'project-gitignore');
+  assert.equal(giWarn?.level, 'WARN');
+  assert.ok(giWarn?.message.includes('CLAUDE.local.md'));
+
+  runInstall({ targets: ['project'], cwd, homeDir: home });
+  fs.mkdirSync(path.join(cwd, '.sdlc'), { recursive: true });
+  fs.writeFileSync(
+    path.join(cwd, '.sdlc/team.json'),
+    JSON.stringify({
+      roles: {
+        backend: { cli: 'claude', model: 'claude-opus-5-5', enabled: true },
+        reviewer: { cli: 'claude', model: 'claude-opus-5-5', enabled: true },
+      },
+    }),
+  );
+  const badTeam = runDoctor({ homeDir: home, cwd });
+  assert.equal(badTeam.checks.find((c) => c.area === 'project-gitignore')?.level, 'OK');
+  assert.equal(badTeam.checks.find((c) => c.area === 'team-config')?.level, 'WARN');
+
+  fs.writeFileSync(path.join(cwd, '.sdlc/team.json'), '{not json');
+  const invalidTeam = runDoctor({ homeDir: home, cwd });
+  assert.equal(invalidTeam.checks.find((c) => c.area === 'team-config')?.level, 'WARN');
+
+  fs.writeFileSync(
+    path.join(cwd, '.sdlc/team.json'),
+    JSON.stringify({
+      roles: {
+        backend: { cli: 'agy', model: 'gemini-4-neon-medium', enabled: true },
+        reviewer: { cli: 'claude', model: 'claude-opus-5-5', enabled: true },
+      },
+    }),
+  );
+  const okTeam = runDoctor({ homeDir: home, cwd });
+  assert.equal(okTeam.checks.find((c) => c.area === 'team-config')?.level, 'OK');
+});
+
+test('runDoctor handles empty home and missing/corrupt claude settings.json', () => {
+  const emptyHome = makeTempDir('sdlc-kit-doc-empty-');
+  const cwd = makeTempDir('sdlc-kit-doc-empty-cwd-');
+  const emptyReport = runDoctor({ homeDir: emptyHome, cwd });
+  assert.equal(emptyReport.checks.find((c) => c.area === 'installs')?.level, 'WARN');
+
+  fs.mkdirSync(path.join(emptyHome, '.claude'), { recursive: true });
+  const noSettings = runDoctor({ homeDir: emptyHome, cwd });
+  assert.equal(noSettings.checks.find((c) => c.area === 'claude-settings')?.level, 'INFO');
+
+  fs.writeFileSync(path.join(emptyHome, '.claude', 'settings.json'), '{bad');
+  const badSettings = runDoctor({ homeDir: emptyHome, cwd });
+  assert.equal(badSettings.checks.find((c) => c.area === 'claude-settings')?.level, 'WARN');
+});

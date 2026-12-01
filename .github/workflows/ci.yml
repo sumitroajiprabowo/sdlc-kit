@@ -26,3 +26,4 @@ jobs:
       - run: node dist/bin/cli.js --dry-run --all
       - run: node dist/bin/cli.js --doctor
       - run: npm pack --dry-run
+      - run: npm audit --audit-level=moderate

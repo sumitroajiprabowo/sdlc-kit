@@ -1,6 +1,6 @@
 {
   "name": "sdlc-kit",
-  "version": "0.9.3",
+  "version": "0.9.4",
   "description": "Universal, token-efficient SDLC workflow skills, commands, and orchestrator protocol for AI coding agents.",
   "author": {
     "name": "sumitroajiprabowo"
@@ -8,5 +8,6 @@
   "repository": "https://github.com/sumitroajiprabowo/sdlc-kit",
   "license": "MIT",
   "skills": "./skills",
-  "commands": "./commands"
+  "commands": "./commands",
+  "agents": "./agents"
 }

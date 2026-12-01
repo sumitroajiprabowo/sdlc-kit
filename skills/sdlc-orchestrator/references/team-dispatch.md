@@ -30,6 +30,7 @@ Loaded from global `~/.sdlc-kit/team.json`, with project `.sdlc/team.json` overr
     "frontend": { "cli": "codex", "model": "gpt-6.2-sol", "enabled": true, "paths": ["src/web/"] },
     "mobile": { "cli": "agy", "model": "gemini-4-neon-medium", "enabled": false, "paths": ["mobile/"] },
     "qa": { "cli": "opencode", "model": "opencode/deepseek-v4.1-flash-free", "enabled": true, "paths": ["tests/"] },
+    "devops": { "cli": "agy", "model": "gemini-4-neon-medium", "enabled": true, "paths": [".github/", "infra/"] },
     "security": { "cli": "claude", "model": "claude-opus-5-5", "enabled": true, "paths": [] },
     "reviewer": { "cli": "claude", "model": "claude-opus-5-5", "enabled": true, "paths": [] }
   }
@@ -40,7 +41,7 @@ Loaded from global `~/.sdlc-kit/team.json`, with project `.sdlc/team.json` overr
 
 Pass the brief as the prompt argument `"$(cat .claude/tasks/<slug>/<role>-brief.md)"` (represented below as `"<brief>"`) rather than stdin, run with the role's worktree as `cwd`, and cap output with `| tail -n 50`. For `codex`, the trailing `-` form is only needed if stdin is used; prefer passing `"<brief>"` directly. For `agy`, `-p` must be last with the prompt attached as its value:
 
-| CLI | Write roles (`backend`, `frontend`, `qa`, `devops`) | Read-only roles (`reviewer`, `security`) |
+| CLI | Write roles (`backend`, `frontend`, `mobile`, `qa`, `devops`) | Read-only roles (`reviewer`, `security`) |
 |---|---|---|
 | `claude` | `claude -p --model M --permission-mode acceptEdits "<brief>"` | `claude -p --model M --permission-mode plan "<brief>"` |
 | `codex` | `codex exec -m M -s workspace-write "<brief>"` | `codex exec -m M -s read-only "<brief>"` |
@@ -48,6 +49,7 @@ Pass the brief as the prompt argument `"$(cat .claude/tasks/<slug>/<role>-brief.
 | `opencode` | `opencode run -m provider/model "<brief>"` | `opencode run -m provider/model --agent plan "<brief>"` |
 
 Resume (same model/mode/sandbox flags as first dispatch; never permission-bypass flags):
+- `claude`: `claude -p --resume <id> --model M --permission-mode <same mode> "<msg>"` (capture `session_id` via `--output-format json`)
 - `agy`: `agy --conversation <id> --model M --mode <same mode> -p "<msg>"` (capture `conversation_id` via `--output-format json`)
 - `codex`: `codex exec resume <id> -m M -c 'sandbox_mode="<same sandbox>"' "<msg>"` (id from `session id:` line; resume has no `-s`, so pass the sandbox via `-c`)
 - `opencode`: `opencode run -m provider/model --session <id> "<msg>"` (capture `sessionID` (`ses_...`) via `--format json`; custom ids are rejected; add `--agent plan` for read-only)
@@ -65,15 +67,15 @@ TASKS="$PWD/.claude/tasks/<slug>"
 - **Inline context**: inline the relevant `contracts/` files and the scoped board lines into `<role>-brief.md`. Some headless CLIs deny reads outside the worktree, so never rely on paths into the main checkout.
 - **Edit-only workers**: write roles edit files and may run read-only inspection commands (`cat`, `sed -n`, `rg`, `ls`, `git diff`); only build/test/install/network commands are reserved for the lead, which runs lint/typecheck/test in the worktree after the worker returns. For CLIs whose headless modes deny shell or file tools (e.g. agy `accept-edits` and `plan`), write-role briefs must say "file read/edit tools only, no shell", and read-only roles on such CLIs get "do not call any tool; answer from the inlined text"; read-only inspection commands apply to CLIs that read through their shell (e.g. codex). Headless CLIs may deny shell commands, and some sandboxes block network `listen`.
 - **Empty means FAIL**: treat an exit code 0 with no `Status:` line, or a "no output produced" / permission-denied message, as `FAIL` (it counts toward the circuit breaker).
-- **Report extraction**: every brief requires `Status:` to open the final report block; keep from the last `Status:` line to the end in `<role>-report.md`, but if the worker printed its artifact before `Status:` (e.g. a release plan), keep from the artifact's heading instead and save the artifact separately.
-- **Model probe**: before saving a role, probe its CLI+model with a one-line read-only call (e.g. reply `PONG`). On error, ask the user for another model. Account plans may not support every model. For `agy`, a tier-suffixed model (`-low`/`-medium`/`-high`) already fixes the effort, so omit `--effort` or pass the matching value; a mismatch fails as "invalid model selection" (the probe catches it). On a quota or usage-limit error mid-run, probe a fallback model, post a `DECISION` on the board, update the roster, and rerun the step (the failed attempt still counts toward the circuit breaker). Also check the CLI's resume flag exists in its `--help` (`--conversation` for agy, `exec resume` for codex, `--session` for opencode); if missing, record `resume: false` for that role in the roster so its threads fall back to next-wave relay (see `team-debate.md` Live Threads).
+- **Report extraction**: every brief requires `Status:` to open the final report block; keep from the last `Status:` line to the end in `<role>-report.md`, but if the worker printed its artifact before `Status:` (e.g. a release plan), keep from the artifact's heading instead and save the artifact separately. When capturing a session ID with `--output-format json` / `--format json`, parse the raw JSON to extract the session ID and report text first, then apply `tail -n 50` to the extracted text (never pipe raw JSON through `tail`).
+- **Model probe**: before saving a role, probe its CLI+model with a one-line read-only call (e.g. reply `PONG`). On error, ask the user for another model. Account plans may not support every model. For `agy`, a tier-suffixed model (`-low`/`-medium`/`-high`) already fixes the effort, so omit `--effort` or pass the matching value; a mismatch fails as "invalid model selection" (the probe catches it). On a quota or usage-limit error mid-run, probe a fallback model, post a `DECISION` on the board, update the roster, and rerun the step (the failed attempt still counts toward the circuit breaker). Also check the CLI's resume flag exists in its `--help` (`--resume` for claude, `--conversation` for agy, `exec resume` for codex, `--session` for opencode); if missing, record `resume: false` for that role in the roster so its threads fall back to next-wave relay (see `team-debate.md` Live Threads).
 
 ## Worktree Isolation Recipe
 
-1. Create a worktree per write role:
+1. Create a worktree per write role (reuse if already present on `resume <slug>`):
    `git worktree add ../<repo>-<role> -b <branch>-<role>`
 2. Run the role's headless CLI with `../<repo>-<role>` as the working directory and save its `<30-line` report to `.claude/tasks/<slug>/<role>-report.md`.
-3. Merge verified role branches into the integration branch, run `reviewer` → `security` → `qa`, then clean up:
+3. Verify each role's `git diff --name-only` stays within its owned `paths`, merge verified role branches into the integration branch, run `reviewer` → `security` → `qa`, then clean up (also remove worktrees on abort/cancel):
    `git worktree remove ../<repo>-<role>`
 
 ## Safety & Cost Rules
