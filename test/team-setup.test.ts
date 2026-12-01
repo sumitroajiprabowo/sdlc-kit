@@ -600,16 +600,25 @@ test('runTeamSetup retries interactively when a model probe fails', async () => 
 test('CLI --setup-team supports non-TTY piped stdin with --project --dry-run --no-probe', () => {
   const proj = makeTempDir('sdlc-kit-piped-');
   const binDir = makeTempDir('sdlc-kit-piped-bin-');
-  createMockBin(binDir, 'claude', '#!/bin/sh\necho "--effort <level> (low, medium, high)"\n');
+  if (process.platform === 'win32') {
+    fs.writeFileSync(path.join(binDir, 'claude.cmd'), '@echo off\r\necho --effort ^<level^> (low, medium, high)\r\n');
+  } else {
+    createMockBin(binDir, 'claude', '#!/bin/sh\necho "--effort <level> (low, medium, high)"\n');
+  }
 
   const cliPath = path.join(DEFAULT_PACKAGE_ROOT, 'dist', 'bin', 'cli.js');
   // Accept defaults (newlines) for all 8 roles
   const piped = '\n'.repeat(40);
+  const env: NodeJS.ProcessEnv = { ...process.env, HOME: proj, USERPROFILE: proj };
+  const existingPath = env.PATH ?? env.Path ?? '';
+  delete env.Path;
+  env.PATH = `${binDir}${path.delimiter}${existingPath}`;
+
   const out = execFileSync(process.execPath, [cliPath, '--setup-team', '--project', '--dry-run', '--no-probe'], {
     cwd: proj,
     encoding: 'utf8',
     input: piped,
-    env: { ...process.env, HOME: proj, PATH: `${binDir}:${process.env.PATH ?? ''}` },
+    env,
   });
   assert.ok(out.includes('Active roster:'));
   assert.ok(out.includes('[dry-run] Would write'));

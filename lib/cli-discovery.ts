@@ -194,13 +194,13 @@ function dedupe(items: string[]): string[] {
  */
 export function findExecutableInPath(
   binary: string,
-  envPath: string = process.env.PATH ?? '',
+  envPath: string = process.env.PATH ?? process.env.Path ?? '',
   platform: NodeJS.Platform = process.platform,
   pathExt: string = process.env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD',
 ): string | null {
   if (!envPath) return null;
   const dirs = envPath.split(path.delimiter).filter(Boolean);
-  const exts = platform === 'win32' ? ['', ...pathExt.split(';').filter(Boolean)] : [''];
+  const exts = platform === 'win32' ? [...pathExt.split(';').filter(Boolean), ''] : [''];
 
   for (const dir of dirs) {
     for (const ext of exts) {
@@ -618,16 +618,45 @@ export function copilotOptionForModel(id: string, cliEfforts: string[]): ModelOp
   };
 }
 
+function quoteForCmd(arg: string): string {
+  const sanitized = arg.replace(/\r?\n/g, ' ');
+  return `"${sanitized.replace(/"/g, '\\"')}"`;
+}
+
+/**
+ * Resolve a command and args for `spawn`/`spawnSync`, wrapping Windows `.cmd`/`.bat` shims
+ * via `cmd.exe /d /s /c` with `windowsVerbatimArguments: true` to avoid `EINVAL` and `DEP0190`.
+ */
+export function resolveSpawnCommand(
+  command: string,
+  args: string[],
+  env?: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform = process.platform,
+): { command: string; args: string[]; windowsVerbatimArguments?: boolean } {
+  if (platform !== 'win32') return { command, args };
+  const hasSep = command.includes('/') || command.includes('\\') || path.isAbsolute(command);
+  const envPath = env?.PATH ?? env?.Path ?? process.env.PATH ?? process.env.Path ?? '';
+  const resolved = hasSep ? command : (findExecutableInPath(command, envPath, 'win32') ?? command);
+  if (/\.(cmd|bat)$/i.test(resolved)) {
+    const comspec = env?.ComSpec ?? env?.COMSPEC ?? process.env.ComSpec ?? 'cmd.exe';
+    const cmdLine = [quoteForCmd(resolved), ...args.map(quoteForCmd)].join(' ');
+    return { command: comspec, args: ['/d', '/s', '/c', `"${cmdLine}"`], windowsVerbatimArguments: true };
+  }
+  return { command: resolved, args };
+}
+
 function runSubprocessText(
   command: string,
   args: string[],
   timeoutMs: number,
   env?: NodeJS.ProcessEnv,
 ): { status: number | null; text: string } {
-  const res = spawnSync(command, args, {
+  const resolved = resolveSpawnCommand(command, args, env);
+  const res = spawnSync(resolved.command, resolved.args, {
     encoding: 'utf8',
     timeout: timeoutMs,
     ...(env ? { env } : {}),
+    ...(resolved.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   const text = `${res.stdout ?? ''}\n${res.stderr ?? ''}`.trim();
@@ -641,8 +670,10 @@ function runSubprocessTextAsync(
   env?: NodeJS.ProcessEnv,
 ): Promise<{ status: number | null; text: string }> {
   return new Promise((resolve) => {
-    const child = spawn(command, args, {
+    const resolved = resolveSpawnCommand(command, args, env);
+    const child = spawn(resolved.command, resolved.args, {
       ...(env ? { env } : {}),
+      ...(resolved.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     const chunks: Buffer[] = [];

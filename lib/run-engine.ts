@@ -13,7 +13,7 @@ import {
   validateWorkflow,
   type WorkflowStep,
 } from './check-run.js';
-import { buildDispatchCommand } from './cli-discovery.js';
+import { buildDispatchCommand, resolveSpawnCommand } from './cli-discovery.js';
 import { type ContextSummary, inspectContext } from './context-inspector.js';
 import { DEFAULT_PACKAGE_ROOT, sha256 } from './manifest.js';
 
@@ -807,9 +807,11 @@ export function runStep(taskDir: string, stepId: string, opts: RunStepOptions = 
   const runner =
     opts.spawnRunner ??
     ((command: string, args: string[], runOpts: { cwd: string; env?: NodeJS.ProcessEnv; timeoutMs: number }) => {
-      const res = spawnSync(command, args, {
+      const resolved = resolveSpawnCommand(command, args, runOpts.env);
+      const res = spawnSync(resolved.command, resolved.args, {
         cwd: runOpts.cwd,
         ...(runOpts.env ? { env: runOpts.env } : {}),
+        ...(resolved.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
         encoding: 'utf8',
         timeout: runOpts.timeoutMs,
         stdio: ['ignore', 'pipe', 'pipe'],
@@ -1094,9 +1096,11 @@ function defaultAsyncSpawnRunner(
   },
 ): Promise<AsyncRunnerResult> {
   return new Promise((resolve) => {
-    const child = spawn(command, args, {
+    const resolved = resolveSpawnCommand(command, args, opts.env);
+    const child = spawn(resolved.command, resolved.args, {
       cwd: opts.cwd,
       ...(opts.env ? { env: opts.env } : {}),
+      ...(resolved.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     const outChunks: string[] = [];

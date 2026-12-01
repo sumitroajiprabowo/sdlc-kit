@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import { checkRun, findSdlcFile, loadRoster, type RosterRole } from './check-run.js';
-import { buildDispatchCommand } from './cli-discovery.js';
+import { buildDispatchCommand, resolveSpawnCommand } from './cli-discovery.js';
 import { inspectContext } from './context-inspector.js';
 import { runDoctor } from './doctor.js';
 import { parseArgs, runInstall } from './installer.js';
@@ -1102,9 +1102,11 @@ export async function executeShellCommand(rawLine: string, ctx: AppShellContext)
         `Asking ${lead.cli} (${lead.model ?? 'default'})`,
         () =>
           new Promise<{ status: number | null; text: string }>((resolve) => {
-            const child = spawn(spec.command, spec.args, {
+            const resolved = resolveSpawnCommand(spec.command, spec.args, spec.env);
+            const child = spawn(resolved.command, resolved.args, {
               cwd: ctx.cwd,
               ...(spec.env ? { env: spec.env } : {}),
+              ...(resolved.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
               stdio: ['ignore', 'pipe', 'pipe'],
             });
             const chunks: Buffer[] = [];

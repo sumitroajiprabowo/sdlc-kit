@@ -3,7 +3,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
-import { buildDispatchCommand, CLI_SPECS, detectClisWithModels, probeCliModelAsync } from '../lib/cli-discovery.js';
+import {
+  buildDispatchCommand,
+  CLI_SPECS,
+  detectClisWithModels,
+  findExecutableInPath,
+  probeCliModelAsync,
+  resolveSpawnCommand,
+} from '../lib/cli-discovery.js';
 
 const tempDirs: string[] = [];
 function makeTempDir(prefix: string): string {
@@ -57,38 +64,71 @@ test('buildDispatchCommand generates safe write, read-only, and resume commands 
   assert.deepEqual(custom, { command: 'my-agent', args: ['hello'] });
 });
 
+function writeFakeCli(dir: string, name: string, shBody: string, cmdBody: string): string {
+  if (process.platform === 'win32') {
+    const file = path.join(dir, `${name}.cmd`);
+    fs.writeFileSync(file, `@echo off\r\n${cmdBody}\r\n`);
+    return file;
+  }
+  const file = path.join(dir, name);
+  fs.writeFileSync(file, `#!/bin/sh\n${shBody}\n`, { mode: 0o755 });
+  return file;
+}
+
 test('detectClisWithModels TTL cache saves & reuses results and bypasses on refresh', () => {
   const home = makeTempDir('sdlc-cache-home-');
   const binDir = makeTempDir('sdlc-cache-bin-');
   const markerFile = path.join(home, 'invoked.txt');
 
   // Fake opencode binary that appends a line each time it is actually invoked
-  const ocBin = path.join(binDir, 'opencode');
-  fs.writeFileSync(ocBin, `#!/bin/sh\necho hit >> "${markerFile}"\necho "opencode/fast-free"\n`, { mode: 0o755 });
+  writeFakeCli(
+    binDir,
+    'opencode',
+    `echo hit >> "${markerFile}"\necho "opencode/fast-free"`,
+    `echo hit>>"${markerFile}"\r\necho opencode/fast-free`,
+  );
 
   const first = detectClisWithModels({ envPath: binDir, homeDir: home, useCache: true });
   assert.equal(first.find((c) => c.id === 'opencode')?.available, true);
   assert.ok(fs.existsSync(path.join(home, '.sdlc-kit', 'cli-cache.json')));
-  assert.equal(fs.readFileSync(markerFile, 'utf8').trim().split('\n').length, 1);
+  assert.equal(fs.readFileSync(markerFile, 'utf8').trim().split(/\r?\n/).length, 1);
 
   // Second call hits cache -> binary not executed again
   const second = detectClisWithModels({ envPath: binDir, homeDir: home, useCache: true });
   assert.equal(second.find((c) => c.id === 'opencode')?.models[0], 'opencode/fast-free');
-  assert.equal(fs.readFileSync(markerFile, 'utf8').trim().split('\n').length, 1);
+  assert.equal(fs.readFileSync(markerFile, 'utf8').trim().split(/\r?\n/).length, 1);
 
   // refresh: true bypasses cache
   detectClisWithModels({ envPath: binDir, homeDir: home, useCache: true, refresh: true });
-  assert.equal(fs.readFileSync(markerFile, 'utf8').trim().split('\n').length, 2);
+  assert.equal(fs.readFileSync(markerFile, 'utf8').trim().split(/\r?\n/).length, 2);
 });
 
 test('probeCliModelAsync resolves PONG cleanly on fake binary', async () => {
   const binDir = makeTempDir('sdlc-async-probe-');
-  const fakeClaude = path.join(binDir, 'claude');
-  fs.writeFileSync(fakeClaude, '#!/bin/sh\necho "PONG"\n', { mode: 0o755 });
+  const fakeClaude = writeFakeCli(binDir, 'claude', 'echo "PONG"', 'echo PONG');
 
   const res = await probeCliModelAsync('claude', 'sonnet', { binaryPath: fakeClaude, effort: 'low' });
   assert.equal(res.ok, true);
   assert.equal(res.cli, 'claude');
   assert.equal(res.model, 'sonnet');
   assert.equal(res.effort, 'low');
+});
+
+test('findExecutableInPath prefers Windows PATHEXT shims and resolveSpawnCommand wraps .cmd/.bat', () => {
+  const binDir = makeTempDir('sdlc-win-shim-');
+  fs.writeFileSync(path.join(binDir, 'claude'), '#!/bin/sh\necho posix\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(binDir, 'claude.cmd'), '@echo off\r\necho win\r\n');
+
+  const found = findExecutableInPath('claude', binDir, 'win32', '.COM;.EXE;.BAT;.CMD');
+  assert.ok(found?.toLowerCase().endsWith('claude.cmd'), `expected .cmd shim, got ${found}`);
+
+  const wrapped = resolveSpawnCommand('C:\\tools\\claude.cmd', ['-p', 'Reply with exactly PONG'], undefined, 'win32');
+  assert.match(wrapped.command, /cmd\.exe/i);
+  assert.deepEqual(wrapped.args.slice(0, 3), ['/d', '/s', '/c']);
+  assert.ok(wrapped.args[3]?.includes('"C:\\tools\\claude.cmd"'));
+  assert.ok(wrapped.args[3]?.includes('"Reply with exactly PONG"'));
+  assert.equal(wrapped.windowsVerbatimArguments, true);
+
+  const posix = resolveSpawnCommand('/usr/bin/claude', ['-p', 'hi'], undefined, 'darwin');
+  assert.deepEqual(posix, { command: '/usr/bin/claude', args: ['-p', 'hi'] });
 });

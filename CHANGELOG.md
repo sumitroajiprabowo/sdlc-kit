@@ -33,6 +33,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Animated README Demos (`assets/demo.svg`, `assets/app-cli-demo.svg`, `assets/orchestrator-demo.svg`)**:
   - Refreshed `demo.svg` and `orchestrator-demo.svg` for `sdlc` App CLI, 11 slash commands, 12 CLIs (including GitHub Copilot CLI), effort tiers, and multi-repo workspaces, and added `app-cli-demo.svg` showcasing the interactive cockpit, live `/` dropdown, and 4-step TUI wizard.
 
+### Fixed
+- **Windows CLI Shim Resolution & Execution (`lib/cli-discovery.ts`, `lib/run-engine.ts`, `lib/app-shell.ts`)**:
+  - Prioritized `PATHEXT` extensions (`.cmd`/`.bat`/`.exe`) before extensionless POSIX shims in `findExecutableInPath` on `win32`, and added `resolveSpawnCommand` (`cmd.exe /d /s /c` with `windowsVerbatimArguments: true`) so `.cmd`/`.bat` CLI shims execute cleanly across discovery, `PONG` probes, run steps, and cockpit `/ask` without Node `EINVAL`/`DEP0190` errors.
+
 ## [0.11.0] - 2026-12-01
 
 ### Added

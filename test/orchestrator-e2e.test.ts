@@ -547,16 +547,18 @@ test('orchestrator E2E: sdlc-kit team -p -> doctor -> init-run -> prepare-step -
     JSON.stringify({ name: 'web-app', scripts: { build: 'echo ok' } }),
   );
 
+  const existingPath = process.env.PATH ?? process.env.Path ?? '';
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     HOME: home,
     USERPROFILE: home,
-    PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ''}`,
+    PATH: `${binDir}${path.delimiter}${existingPath}`,
     GIT_AUTHOR_NAME: 'SDLC Test',
     GIT_AUTHOR_EMAIL: 'test@example.com',
     GIT_COMMITTER_NAME: 'SDLC Test',
     GIT_COMMITTER_EMAIL: 'test@example.com',
   };
+  delete env.Path;
   const git = (args: string[], cwd: string) => execFileSync('git', args, { cwd, env, stdio: 'pipe' });
   for (const repo of [apiRepo, webRepo]) {
     git(['init', '-b', 'main'], repo);
