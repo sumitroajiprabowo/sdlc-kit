@@ -1,0 +1,110 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="820" height="440" viewBox="0 0 820 440" role="img" aria-labelledby="title">
+<title id="title">sdlc-kit multi-CLI orchestrator pipeline animation</title>
+<style>
+  text{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;fill:#c9d1d9}
+  .lbl{font-size:11px;font-weight:700;letter-spacing:.3px}
+  .sub{font-size:10px;fill:#8b949e}
+  .box{fill:#161b22;stroke:#30363d;stroke-width:1.4;rx:8}
+  .skip{fill:#11161d;stroke:#30363d;stroke-width:1.2;stroke-dasharray:4 3;rx:8;opacity:.65}
+  .edge{fill:none;stroke:#30363d;stroke-width:1.6}
+  .flow{fill:none;stroke:#10b981;stroke-width:2;stroke-dasharray:6 6;animation:dash 1.6s linear infinite}
+  @keyframes dash{to{stroke-dashoffset:-24}}
+  .p1{animation:hi 14s infinite 0s}
+  .p2{animation:hi 14s infinite 1.8s}
+  .p3{animation:hi 14s infinite 3.6s}
+  .p4{animation:hiGate 14s infinite 5.4s}
+  .p5{animation:hi 14s infinite 7.2s}
+  .p6{animation:hi 14s infinite 9.0s}
+  .p7{animation:hi 14s infinite 10.6s}
+  .p8{animation:hiGate 14s infinite 12.2s}
+  @keyframes hi{0%,100%{stroke:#30363d}8%,22%{stroke:#10b981;stroke-width:2.2}30%{stroke:#30363d}}
+  @keyframes hiGate{0%,100%{stroke:#30363d}8%,22%{stroke:#f59e0b;stroke-width:2.2}30%{stroke:#30363d}}
+  .dot{animation:pulse 1.4s ease-in-out infinite}
+  @keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
+  @media (prefers-reduced-motion:reduce){.flow,.p1,.p2,.p3,.p4,.p5,.p6,.p7,.p8,.dot{animation:none}}
+</style>
+<rect width="820" height="440" rx="12" fill="#0d1117" stroke="#30363d"/>
+<rect width="820" height="36" rx="12" fill="#161b22"/><rect y="24" width="820" height="12" fill="#161b22"/>
+<circle cx="22" cy="18" r="5" fill="#ff5f56"/><circle cx="40" cy="18" r="5" fill="#ffbd2e"/><circle cx="58" cy="18" r="5" fill="#27c93f"/>
+<text x="410" y="22" text-anchor="middle" style="font-size:11.5px;fill:#8b949e">sdlc-kit — Multi-CLI SDLC Orchestrator (isolated worktrees · board.md · --check-run)</text>
+
+<!-- Row 1: Plan & Design Debate -->
+<text x="24" y="58" class="sub" style="font-weight:700;fill:#58a6ff">PHASE 1 · PLAN &amp; DESIGN REVIEW</text>
+<path class="flow" d="M 184 96 H 214 M 384 96 H 414 M 594 96 H 624"/>
+
+<rect class="box p1" x="24" y="68" width="160" height="56" rx="8"/>
+<text x="36" y="88" class="lbl" style="fill:#10b981">Phase 0 · Init</text>
+<text x="36" y="104" class="sub">--inspect · --init-run</text>
+<text x="36" y="116" class="sub">roleFingerprints ✔</text>
+
+<rect class="box p2" x="214" y="68" width="170" height="56" rx="8"/>
+<text x="226" y="88" class="lbl">clarify → design</text>
+<text x="226" y="104" class="sub">tech-lead · claude</text>
+<text x="226" y="116" class="sub">plan.md · contracts/api.md</text>
+
+<rect class="box p3" x="414" y="68" width="180" height="56" rx="8"/>
+<text x="426" y="88" class="lbl">design-review (panel)</text>
+<text x="426" y="104" class="sub">OBJECTION → DECISION</text>
+<text x="426" y="116" class="sub" style="fill:#d29922">1 DISSENT surfaced</text>
+
+<rect class="box p4" x="624" y="68" width="172" height="56" rx="8"/>
+<text x="636" y="88" class="lbl" style="fill:#f59e0b">⏸ gate-design</text>
+<text x="636" y="104" class="sub">--check-run: 0 errors</text>
+<text x="636" y="116" class="sub">approvedBy: "user"</text>
+
+<!-- Connector Row 1 -> Row 2 -->
+<path class="edge" d="M 710 124 V 142 H 104 V 168 M 294 142 V 168 M 464 142 V 168"/>
+
+<!-- Row 2: Parallel Worktrees & Checks -->
+<text x="24" y="158" class="sub" style="font-weight:700;fill:#10b981">PHASE 2 · PARALLEL GIT WORKTREES &amp; DETERMINISTIC CHECKS</text>
+<path class="flow" d="M 184 196 H 214 M 374 196 H 390 V 236 H 538 V 196 H 554 M 710 224 V 250 H 118 V 284"/>
+
+<rect class="box p5" x="24" y="168" width="160" height="56" rx="8"/>
+<text x="36" y="188" class="lbl">backend · agy</text>
+<text x="36" y="204" class="sub">wt: ../repo-backend</text>
+<text x="36" y="216" class="sub" style="fill:#3fb950">--check-paths src/api/ ✔</text>
+
+<rect class="box p5" x="214" y="168" width="160" height="56" rx="8"/>
+<text x="226" y="188" class="lbl">frontend · codex</text>
+<text x="226" y="204" class="sub">wt: ../repo-frontend</text>
+<text x="226" y="216" class="sub" style="fill:#3fb950">--check-paths src/web/ ✔</text>
+
+<rect class="skip" x="404" y="168" width="120" height="56" rx="8"/>
+<text x="416" y="188" class="lbl" style="fill:#8b949e">mobile</text>
+<text x="416" y="204" class="sub">enabled: false</text>
+<text x="416" y="216" class="sub">status: skipped</text>
+
+<rect class="box p6" x="554" y="168" width="242" height="56" rx="8"/>
+<text x="566" y="188" class="lbl">integrate → checks</text>
+<text x="566" y="204" class="sub">merge branches · remove worktrees</text>
+<text x="566" y="216" class="sub" style="fill:#3fb950">lint · typecheck · test PASS</text>
+
+<!-- Row 3: Two-Person Review, QA & Ship -->
+<text x="134" y="272" class="sub" style="font-weight:700;fill:#bc8cff">PHASE 3 · TWO-PERSON REVIEW (SEPARATION OF DUTIES) &amp; ACCEPT</text>
+<path class="flow" d="M 218 316 H 244 M 414 316 H 444 M 604 316 H 634"/>
+
+<rect class="box p7" x="24" y="284" width="194" height="64" rx="8"/>
+<text x="36" y="303" class="lbl">reviewer · claude (RO)</text>
+<text x="36" y="319" class="lbl">security · codex (RO)</text>
+<text x="36" y="335" class="sub" style="fill:#bc8cff">distinct model · paths: [] ✔</text>
+
+<rect class="box p7" x="244" y="284" width="170" height="64" rx="8"/>
+<text x="256" y="304" class="lbl">qa · opencode</text>
+<text x="256" y="320" class="sub">contracts/api.md check</text>
+<text x="256" y="335" class="sub" style="fill:#3fb950">on_fail: --rerun-from</text>
+
+<rect class="box p7" x="444" y="284" width="160" height="64" rx="8"/>
+<text x="456" y="304" class="lbl">release-plan</text>
+<text x="456" y="320" class="sub">devops · rollback plan</text>
+<text x="456" y="335" class="sub">knowledge (conditional)</text>
+
+<rect class="box p8" x="634" y="284" width="162" height="64" rx="8"/>
+<text x="646" y="304" class="lbl" style="fill:#10b981">⏸ gate-accept</text>
+<text x="646" y="320" class="sub">--check-run: 0 errors</text>
+<text x="646" y="335" class="sub" style="fill:#3fb950">✔ /sdlc-ship PR ready</text>
+
+<!-- Footer Telemetry Bar -->
+<rect x="24" y="372" width="772" height="44" rx="8" fill="#161b22" stroke="#30363d"/>
+<circle class="dot" cx="44" cy="394" r="5" fill="#10b981"/>
+<text x="58" y="398" class="sub" style="fill:#c9d1d9">Anti-Cheat &amp; State: <tspan fill="#10b981">artifactBaselines ✔</tspan> · <tspan fill="#10b981">roleFingerprints ✔</tspan> · <tspan fill="#58a6ff">sessions resume ✔</tspan> · <tspan fill="#d29922">circuit breaker (2x)</tspan> · <tspan fill="#8b949e">--run-status</tspan></text>
+</svg>

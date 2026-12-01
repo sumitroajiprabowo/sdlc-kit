@@ -1111,8 +1111,27 @@ test('plugin.json registers agents, demo.svg is under 15KB, and invalid settings
   );
   assert.equal(plugin.agents, './agents');
 
-  const demoSize = fs.statSync(path.join(DEFAULT_PACKAGE_ROOT, 'assets/demo.svg')).size;
-  assert.ok(demoSize > 0 && demoSize < 15360, `assets/demo.svg is ${demoSize} bytes`);
+  for (const svg of [
+    'demo.svg',
+    'orchestrator-demo.svg',
+    'logo-concept-a.svg',
+    'logo-concept-b.svg',
+    'logo-concept-c.svg',
+    'logo-symbol.svg',
+    'logo-light.svg',
+    'logo-dark.svg',
+  ]) {
+    const svgPath = path.join(DEFAULT_PACKAGE_ROOT, 'assets', svg);
+    const size = fs.statSync(svgPath).size;
+    assert.ok(size > 0 && size < 15360, `assets/${svg} is ${size} bytes`);
+    const content = fs.readFileSync(svgPath, 'utf8');
+    assert.equal(/<script\b/i.test(content), false, `assets/${svg} must not contain <script>`);
+    if (svg.startsWith('logo-')) {
+      assert.equal(/<text\b/i.test(content), false, `assets/${svg} must not contain live <text>`);
+    } else {
+      assert.ok(content.includes('prefers-reduced-motion'), `assets/${svg} must respect prefers-reduced-motion`);
+    }
+  }
 
   const home = makeTempDir('sdlc-kit-bad-json-');
   const claudeDir = path.join(home, '.claude');

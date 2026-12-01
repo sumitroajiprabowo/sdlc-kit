@@ -4,7 +4,7 @@
 - **Runtime**: Node.js >=20 ESM, written in TypeScript and compiled with `tsc` to `dist/` (`0` runtime dependencies)
 - **Typecheck**: `npm run typecheck`
 - **Test**: `npm test` (builds, then `node --test dist/test/*.test.js`)
-- **CLI Smoke**: `node dist/bin/cli.js --help && node dist/bin/cli.js --doctor`
+- **CLI Smoke**: `node dist/bin/cli.js --help && node dist/bin/cli.js --inspect && node dist/bin/cli.js --doctor`
 - **Package Check**: `npm pack --dry-run`
 
 ## Conventions

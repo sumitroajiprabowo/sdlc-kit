@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 256" width="860" height="256" role="img" aria-labelledby="title">
+  <title id="title">sdlc-kit</title>
+  <g id="symbol">
+    <path fill="#F8FAFC" d="M 32 24 H 148 L 192 68 L 148 112 H 104 L 148 68 L 132 52 H 32 Z"/>
+    <rect fill="#10B981" x="40" y="116" width="176" height="24" rx="12"/>
+    <path fill="#F8FAFC" d="M 224 232 H 108 L 64 188 L 108 144 H 152 L 108 188 L 124 204 H 224 Z"/>
+  </g>
+  <g id="wordmark" fill="none" stroke-width="20" stroke-linecap="round" stroke-linejoin="round">
+    <path stroke="#F8FAFC" d="M 358 104 H 314 A 16 16 0 0 0 314 136 H 346 A 16 16 0 0 1 346 168 H 296"/>
+    <path stroke="#F8FAFC" d="M 448 72 V 168 M 448 120 A 28 28 0 1 0 448 152"/>
+    <path stroke="#F8FAFC" d="M 488 72 V 168"/>
+    <path stroke="#F8FAFC" d="M 568 114 A 30 30 0 1 0 568 158"/>
+    <path stroke="#10B981" d="M 600 134 H 632"/>
+    <path stroke="#10B981" d="M 668 72 V 168 M 716 104 L 672 136 L 720 168"/>
+    <path stroke="#10B981" d="M 754 106 V 168"/>
+    <circle cx="754" cy="74" r="11" fill="#10B981" stroke="none"/>
+    <path stroke="#10B981" d="M 800 76 V 150 A 18 18 0 0 0 818 168 H 830 M 784 104 H 826"/>
+  </g>
+</svg>

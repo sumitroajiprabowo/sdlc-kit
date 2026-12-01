@@ -1,6 +1,10 @@
 <div align="center">
 
-# sdlc-kit
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/sumitroajiprabowo/sdlc-kit/main/assets/logo-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/sumitroajiprabowo/sdlc-kit/main/assets/logo-light.svg">
+  <img src="https://raw.githubusercontent.com/sumitroajiprabowo/sdlc-kit/main/assets/logo-light.svg" alt="sdlc-kit" width="340">
+</picture>
 
 **Ship features with AI agents without burning tokens: plan → code → QA → ship, in 10 slash commands.**
 
@@ -106,14 +110,14 @@ npx skills add sumitroajiprabowo/sdlc-kit
 | `--doctor` | Run a read-only health & token-efficiency audit |
 | `--inspect` | Inspect current repository stack, scripts, profiles (`frontend`, `backend`, `mobile`, `db`, `infra`), CI & E2E |
 | `--check-run <dir>` | Validate an orchestration run (`run.json` + `board.md`) including DAG, anti-cheat baselines/placeholders, role drift, `when`/`join`, and `[DISSENT]` |
-| `--init-run <dir>` | Initialize orchestration workspace (`--workflow <name>`, default `feature`) with `roleFingerprints` & repo `context` |
+| `--init-run <dir>` | Initialize orchestration workspace (`--workflow <name>`, default `feature`) with `roleFingerprints` & repo `context` (refuses overwrite unless `--force` is passed) |
 | `--prepare-step <dir> <step>` | Record `artifactBaselines` (`sha256`) and generate a scoped `<step>-brief.md` with contracts & Message Enum |
 | `--rerun-from <dir> <step>` | Reset a step and all transitive downstream dependents to `pending` (`--from <step>`, `--reason <text>`) |
-| `--check-paths <wt>` | Verify `git diff` in a worktree stays within the role's owned `paths` (`--role <role>`, `--base <ref>`) |
+| `--check-paths <wt>` | Verify `git diff` in a worktree stays within the role's owned `paths` (`--role <role>`, `--base <ref>`); enforces read-only (`0` changes) for `reviewer`/`security` with `paths: []` |
 | `--run-status <dir>` | Show orchestration DAG status, ready steps, `[DISSENT]` lines, and duration/token/cost totals |
 | `--workflow <name>` | Modifier for `--init-run`: select workflow (`feature`, `bugfix`, `hotfix`, or `.sdlc/workflows/<name>.json`) |
 | `--from <step>` / `--reason <text>` | Modifiers for `--rerun-from`: record send-back source and reason in `run.json` |
-| `--role <role>` / `--base <ref>` | Modifiers for `--check-paths`: target roster role and optional git base ref |
+| `--role <role>` / `--base <ref>` | Modifiers for `--check-paths`: target roster role and optional git base ref (orphan modifiers error safely) |
 | `--no-orchestrator` | Skip installing `sdlc-orchestrator` (single-agent workflow only) |
 | `--dry-run` | Preview actions without writing any files |
 | `--force` | Overwrite or remove files even if they were not installed (or were edited after install) |
@@ -148,6 +152,10 @@ npx skills add sumitroajiprabowo/sdlc-kit
 ## Multi-model team
 
 Run each SDLC role on its own CLI and model across isolated git worktrees:
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/sumitroajiprabowo/sdlc-kit/main/assets/orchestrator-demo.svg" alt="sdlc-kit multi-CLI orchestrator pipeline: inspect, design-review panel, gate-design, parallel worktrees, check-paths, checks, two-person review, qa, and gate-accept" width="820">
+</p>
 
 | Role | CLI | Model | Access |
 |---|---|---|---|
@@ -238,6 +246,8 @@ Every installed file is recorded with a hash in `~/.sdlc-kit/manifest.json`. The
 - **Windows, macOS, Linux**: all three are tested in CI on Node 20 and 22. The installer and the `--optimize` statusline need only Node.js (no `bash` or `jq`). Paths use your home directory (`%USERPROFILE%` on Windows). The Cursor and OpenCode directories are unverified on Windows.
 - **Headless `agy` denies file reads**: inline the needed files in the brief. For read-only roles add "do not call any tool; answer from the inlined text". Never use permission-bypass flags.
 - **`agy` "invalid model selection"**: tier-suffixed models (`-low`/`-medium`/`-high`) already fix the effort. Omit `--effort` or pass the matching value.
+- **`--init-run` "run.json already exists"**: active runs are protected against accidental overwrites. Pass `--force` to re-initialize, or use `--run-status` / `resume <slug>` to continue.
+- **`codex` session ID & `opencode` worktrees**: pass `--json` to `codex exec` (emits `thread_id` and `usage` on stdout; plain-text mode prints `session id:` on stderr), and run `opencode run` inside a subshell `(cd ../<repo>-<role> && opencode run ...)` so it binds to that worktree.
 - **Requires Node.js >=20.**
 
 ## Verifying the token savings yourself
@@ -250,7 +260,7 @@ No benchmark numbers are published; measure on your own setup. In Claude Code ru
 npm run typecheck
 node dist/bin/cli.js --help && node dist/bin/cli.js --inspect && node dist/bin/cli.js --doctor  # CLI smoke
 npm pack --dry-run                                                                               # package contents
-npm test                                                                                         # 6 hermetic suites in temp dirs
+npm test                                                                                         # 6 hermetic suites (70 tests) in temp dirs
 node dist/bin/cli.js --dry-run --all                                                             # preview install without writing
 ```
 
