@@ -9,8 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - **Project Context Inspector (`lib/context-inspector.ts`, `--inspect`)**: zero-dependency repo scanner detecting stacks, package manager, build/lint/typecheck/test scripts, profiles (`frontend`, `backend`, `mobile`, `db`, `infra`), CI, E2E, and key docs.
-- **Deterministic Run Engine (`lib/run-engine.ts`)**: added `--init-run`, `--prepare-step`, `--rerun-from`, `--check-paths`, and `--run-status` CLI commands, plus `extractWorkerOutput` (JSON session/report/delta-cost extractor for `claude`, `agy`, `opencode`, `codex`) and `runScriptStep` (5-minute default timeout + `.log` capture).
+- **Deterministic Run Engine (`lib/run-engine.ts`)**: added `--init-run`, `--prepare-step`, `--rerun-from`, `--check-paths`, and `--run-status` CLI commands, plus `extractWorkerOutput` (JSON/NDJSON session/report/delta-cost extractor for `claude`, `agy`, `opencode`, `codex`) and `runScriptStep` (5-minute default timeout + `.log` capture).
 - **Anti-Cheat, Conditional Routing & Workflows (`lib/check-run.ts`, `hotfix.json`, `feature.json`)**: added `artifactBaselines` stale-artifact detection, empty/placeholder (`{{...}}`) content validation, `roleFingerprints` drift detection, optional `when`/`join: "all_success" | "any_success"` conditional routing, conditional `knowledge` step (`skipReason` required when skipped) in `feature.json`, and built-in `hotfix.json` workflow.
+- **Orchestrator E2E Suite (`test/orchestrator-e2e.test.ts`)**: added hermetic full-lifecycle E2E tests covering real git worktrees, `--check-paths`, panel debate/dissent, anti-cheat, `--rerun-from` send-backs, `hotfix`, and custom `when`/`join` workflows.
 
 ## [0.9.4] - 2026-12-01
 

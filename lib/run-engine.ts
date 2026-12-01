@@ -344,7 +344,7 @@ function numField(obj: unknown, key: string): number | undefined {
 export function extractWorkerOutput(
   cli: string,
   rawStdout: string,
-  opts: { previousCostUsd?: number; keepFullText?: boolean } = {},
+  opts: { previousCostUsd?: number; keepFullText?: boolean; stderr?: string } = {},
 ): ExtractedWorkerOutput {
   let sessionId: string | null = null;
   let text = rawStdout;
@@ -395,8 +395,30 @@ export function extractWorkerOutput(
     }
     if (parts.length > 0) text = parts.join('\n');
   } else if (cli === 'codex') {
-    const m = rawStdout.match(/session\s+id:\s*(\S+)/i);
-    if (m?.[1]) sessionId = m[1];
+    const parts: string[] = [];
+    for (const line of rawStdout.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed.startsWith('{')) continue;
+      try {
+        const ev = JSON.parse(trimmed) as Record<string, unknown>;
+        if (!sessionId && typeof ev.thread_id === 'string') sessionId = ev.thread_id;
+        const item = ev.item as Record<string, unknown> | undefined;
+        if (item && item.type === 'agent_message' && typeof item.text === 'string') {
+          parts.push(item.text);
+        }
+        const inT = numField(ev.usage, 'input_tokens');
+        const outT = numField(ev.usage, 'output_tokens');
+        if (inT !== undefined) inputTok = inT;
+        if (outT !== undefined) outputTok = outT;
+      } catch {
+        // ignore non-JSON line
+      }
+    }
+    if (parts.length > 0) text = parts.join('\n');
+    if (!sessionId) {
+      const m = `${rawStdout}\n${opts.stderr ?? ''}`.match(/session\s+id:\s*(\S+)/i);
+      if (m?.[1]) sessionId = m[1];
+    }
   }
 
   const normalized = text.replace(/\r\n/g, '\n');

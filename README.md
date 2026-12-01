@@ -250,7 +250,7 @@ No benchmark numbers are published; measure on your own setup. In Claude Code ru
 npm run typecheck
 node dist/bin/cli.js --help && node dist/bin/cli.js --inspect && node dist/bin/cli.js --doctor  # CLI smoke
 npm pack --dry-run                                                                               # package contents
-npm test                                                                                         # 5 hermetic suites in temp dirs
+npm test                                                                                         # 6 hermetic suites in temp dirs
 node dist/bin/cli.js --dry-run --all                                                             # preview install without writing
 ```
 

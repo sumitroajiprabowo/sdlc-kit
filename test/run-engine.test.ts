@@ -166,9 +166,20 @@ test('extractWorkerOutput handles claude, agy, opencode, codex, and delta costs'
   assert.equal(ocOut.sessionId, 'ses_oc1');
   assert.equal(ocOut.tokens?.output, 10);
 
-  const codexOut = extractWorkerOutput('codex', 'session id: codex-99\nStatus: DONE\nready');
+  const codexOut = extractWorkerOutput('codex', 'Status: DONE\nready', { stderr: 'session id: codex-99\n' });
   assert.equal(codexOut.sessionId, 'codex-99');
   assert.equal(codexOut.hasStatusLine, true);
+
+  const codexJsonRaw = [
+    JSON.stringify({ type: 'thread.started', thread_id: 'codex-json-1' }),
+    JSON.stringify({ type: 'item.completed', item: { id: 'item_0', type: 'agent_message', text: 'Status: DONE\nok' } }),
+    JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 420, output_tokens: 15 } }),
+  ].join('\n');
+  const codexJsonOut = extractWorkerOutput('codex', codexJsonRaw);
+  assert.equal(codexJsonOut.sessionId, 'codex-json-1');
+  assert.equal(codexJsonOut.hasStatusLine, true);
+  assert.equal(codexJsonOut.tokens?.input, 420);
+  assert.equal(codexJsonOut.tokens?.output, 15);
 
   const longLines = Array.from({ length: 80 }, (_, i) => `line ${i}`).join('\n');
   const bounded = extractWorkerOutput('claude', `not-json\n${longLines}`);

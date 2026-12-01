@@ -29,7 +29,7 @@
     "build": "tsc",
     "typecheck": "tsc --noEmit",
     "prepare": "npm run build",
-    "test": "npm run build && node --test dist/test/cli.test.js dist/test/check-run.test.js dist/test/doctor.test.js dist/test/context-inspector.test.js dist/test/run-engine.test.js"
+    "test": "npm run build && node --test dist/test/cli.test.js dist/test/check-run.test.js dist/test/doctor.test.js dist/test/context-inspector.test.js dist/test/run-engine.test.js dist/test/orchestrator-e2e.test.js"
   },
   "keywords": [
     "claude-code",
