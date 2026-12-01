@@ -27,10 +27,10 @@ Loaded from global `~/.sdlc-kit/team.json`, with project `.sdlc/team.json` overr
   "roles": {
     "tech-lead": { "cli": "claude", "model": "claude-opus-5-5", "enabled": true, "paths": [] },
     "backend": { "cli": "agy", "model": "gemini-4-neon-medium", "enabled": true, "paths": ["src/api/", "src/domain/"] },
-    "frontend": { "cli": "codex", "model": "gpt-6.2-sol", "enabled": true, "paths": ["src/web/"] },
+    "frontend": { "cli": "codex", "model": "gpt-5.4", "enabled": true, "paths": ["src/web/"] },
     "mobile": { "cli": "agy", "model": "gemini-4-hydrogen-medium", "enabled": false, "paths": ["mobile/"] },
     "qa": { "cli": "opencode", "model": "opencode/deepseek-v4.1-flash-free", "enabled": true, "paths": ["tests/"] },
-    "devops": { "cli": "agy", "model": "gemini-4-hydrogen-medium", "enabled": true, "paths": [".github/", "infra/"] },
+    "devops": { "cli": "copilot", "model": "gpt-5.4", "effort": "medium", "enabled": true, "paths": [".github/", "infra/"] },
     "security": { "cli": "agy", "model": "gemini-4-neon-high", "enabled": true, "paths": [] },
     "reviewer": { "cli": "claude", "model": "claude-opus-5-5", "enabled": true, "paths": [] }
   }
@@ -71,14 +71,12 @@ TASKS="$PWD/.claude/tasks/<slug>"
 - **Edit-only workers**: write roles edit files and may run read-only inspection commands (`cat`, `sed -n`, `rg`, `ls`, `git diff`); only build/test/install/network commands are reserved for the lead, which runs lint/typecheck/test in the worktree after the worker returns. For CLIs whose headless modes deny shell or file tools (e.g. agy `accept-edits` and `plan`), write-role briefs must say "file read/edit tools only, no shell", and read-only roles on such CLIs get "do not call any tool; answer from the inlined text"; read-only inspection commands apply to CLIs that read through their shell (e.g. codex). Headless CLIs may deny shell commands, and some sandboxes block network `listen`.
 - **Empty means FAIL**: treat an exit code 0 with no `Status:` line, or a "no output produced" / permission-denied message, as `FAIL` (it counts toward the circuit breaker).
 - **Report extraction**: every brief requires `Status:` to open the final report block; keep from the last `Status:` line to the end in `<role>-report.md`, but if the worker printed its artifact before `Status:` (e.g. a release plan), keep from the artifact's heading instead and save the artifact separately. When capturing a session ID with `--output-format json` / `--format json`, parse the raw JSON to extract the session ID and report text first, then apply `tail -n 50` to the extracted text (never pipe raw JSON through `tail`).
-- **Model probe**: before saving a role, probe its CLI+model with a one-line read-only call (e.g. reply `PONG`). On error, ask the user for another model. Account plans may not support every model. For `agy`, a tier-suffixed model (`-low`/`-medium`/`-high`) already fixes the effort, so omit `--effort` or pass the matching value; a mismatch fails as "invalid model selection" (the probe catches it). On a quota or usage-limit error mid-run, probe a fallback model, post a `DECISION` on the board, update the roster, and rerun the step (the failed attempt still counts toward the circuit breaker). Also check the CLI's resume flag exists in its `--help` (`--resume` for claude, `--conversation` for agy, `exec resume` for codex, `--session` for opencode); if missing, record `resume: false` for that role in the roster so its threads fall back to next-wave relay (see `team-debate.md` Live Threads).
+- **Model probe**: before saving a role, probe its CLI+model with a one-line read-only call (e.g. reply `PONG`). On error, ask the user for another model. Account plans may not support every model. For `agy`, a tier-suffixed model (`-low`/`-medium`/`-high`) already fixes the effort, so omit `--effort` or pass the matching value; a mismatch fails as "invalid model selection" (the probe catches it). On a quota or usage-limit error mid-run, probe a fallback model, post a `DECISION` on the board, update the roster, and rerun the step (the failed attempt still counts toward the circuit breaker). Also check the CLI's resume flag exists in its `--help` (`--resume` for claude/copilot/gemini, `--conversation` for agy, `exec resume` for codex, `--session` for opencode); if missing, record `resume: false` for that role in the roster so its threads fall back to next-wave relay (see `team-debate.md` Live Threads).
 
 ## Worktree Isolation Recipe
-1. Create a worktree per write role (`git -C <repo>` when `role.repo` is set; reuse if present on `resume <slug>`):
-   `git worktree add ../<repo>-<role> -b <branch>-<role>`
+1. Create a worktree per write role (`npx sdlc-kit --worktree-setup <dir> --role <role>` or `git -C <repo> worktree add ../<repo>-<role> -b <branch>-<role>`; reuse if present on `resume <slug>`).
 2. Run the role's headless CLI with `../<repo>-<role>` as the working directory and save its `<30-line` report to `.claude/tasks/<slug>/<role>-report.md`.
-3. Verify each role's `git diff --name-only` stays within its owned `paths` (`npx sdlc-kit --check-paths <wt> --role <role>`), merge verified role branches into the integration branch, run `reviewer` → `security` → `qa`, then clean up (also remove worktrees on abort/cancel):
-   `git worktree remove ../<repo>-<role>`
+3. Verify each role's `git diff --name-only` stays within its owned `paths` (`npx sdlc-kit --check-paths <wt> --role <role>`), merge verified role branches into the integration branch, run `reviewer` → `security` → `qa`, then clean up via `npx sdlc-kit --worktree-clean <dir>` or `git worktree remove ../<repo>-<role>` (also remove worktrees on abort/cancel).
 
 ## Safety & Cost Rules
 - **No permission bypasses**: Never pass permission-bypass or auto-approve-all flags to any worker CLI.

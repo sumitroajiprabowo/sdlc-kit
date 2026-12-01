@@ -64,7 +64,7 @@ Each step in `steps` has:
 - `when` / `join` / `conditional` (optional): `{ step, route }` conditional branch, `join: "all_success" | "any_success"`, or `conditional: true` (skippable with `skipReason`)
 - `on_fail` (optional): step ID or the reserved value `owner` to send back to on failure
 
-A step starts when its `needs` (respecting `when`/`join`) are settled; disabled roles are `skipped`. Built-in workflows: `feature`, `bugfix`, `hotfix`. Use `--init-run`, `--prepare-step`, `--rerun-from`, `--run-status` for deterministic state updates.
+A step starts when its `needs` (respecting `when`/`join`) are settled; disabled roles are `skipped`. Built-in workflows: `feature`, `bugfix`, `hotfix`. Use `--init-run`, `--prepare-step`, `--run-step`, `--run-all`, `--approve-gate`, `--rerun-from`, and `--run-status` (or `sdlc-kit mcp`) for deterministic state updates.
 
 ## Gates
 

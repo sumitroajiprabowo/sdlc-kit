@@ -28,7 +28,7 @@ import {
   SetupCancelledError,
   type SlashCommandEntry,
 } from './team-setup.js';
-import { createStyle, isInteractiveTty, withSpinner } from './tui.js';
+import { countVisualRows, createStyle, isInteractiveTty, truncateAnsi, withSpinner } from './tui.js';
 
 export interface AppBannerInfo {
   version: string;
@@ -355,10 +355,12 @@ function renderDropdownLines(
   selectedIndex: number,
   maxVisible: number,
   color: boolean,
+  maxCols?: number,
 ): string[] {
   const st = createStyle(color);
   if (matches.length === 0) {
-    return [st.dim('  (no matching slash commands — Esc to clear)')];
+    const empty = [st.dim('  (no matching slash commands — Esc to clear)')];
+    return maxCols !== undefined ? empty.map((l) => truncateAnsi(l, Math.max(10, maxCols))) : empty;
   }
   const safeIdx = Math.max(0, Math.min(selectedIndex, matches.length - 1));
   const offset =
@@ -380,7 +382,7 @@ function renderDropdownLines(
   }
   const rem = matches.length - end;
   if (rem > 0) lines.push(st.dim(`  ↓ ${rem} more`));
-  return lines;
+  return maxCols !== undefined ? lines.map((l) => truncateAnsi(l, Math.max(10, maxCols))) : lines;
 }
 
 /**
@@ -437,8 +439,9 @@ export async function readInteractiveLine(opts: {
     output.write(`\r\x1b[2K${st.cyan(opts.prompt)}${state.buffer}`);
 
     if (state.dropdownOpen) {
-      const rendered = renderDropdownLines(matches, state.selectedIndex, maxVisible, color);
-      dropdownLines = rendered.length;
+      const cols = Math.max(20, output.columns ?? 80);
+      const rendered = renderDropdownLines(matches, state.selectedIndex, maxVisible, color, cols - 1);
+      dropdownLines = countVisualRows(rendered, cols);
       output.write(`\n${rendered.join('\n')}`);
       output.write(`\x1b[${dropdownLines}A`);
     }

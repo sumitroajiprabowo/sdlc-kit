@@ -53,6 +53,79 @@ export function isInteractiveTty(
   return Boolean(input.isTTY && output.isTTY);
 }
 
+function skipCsiSequence(s: string, start: number): number {
+  if (s.charCodeAt(start) !== 0x1b || s.charCodeAt(start + 1) !== 0x5b) return start;
+  let i = start + 2;
+  while (i < s.length) {
+    const code = s.charCodeAt(i);
+    if (code >= 0x40 && code <= 0x7e) return i + 1;
+    i += 1;
+  }
+  return s.length;
+}
+
+/**
+ * Strip ANSI CSI escape sequences so visible terminal column width can be measured accurately.
+ */
+export function stripAnsi(s: string): string {
+  let out = '';
+  let i = 0;
+  while (i < s.length) {
+    const next = skipCsiSequence(s, i);
+    if (next !== i) {
+      i = next;
+      continue;
+    }
+    out += s[i] ?? '';
+    i += 1;
+  }
+  return out;
+}
+
+/**
+ * Truncate a string to at most `maxCols` visible characters while preserving ANSI CSI codes cleanly.
+ */
+export function truncateAnsi(s: string, maxCols: number): string {
+  const limit = Math.max(1, maxCols);
+  if (stripAnsi(s).length <= limit) return s;
+
+  let out = '';
+  let visible = 0;
+  let hasAnsi = false;
+  let i = 0;
+  const target = limit > 1 ? limit - 1 : 0;
+
+  while (i < s.length) {
+    const next = skipCsiSequence(s, i);
+    if (next !== i) {
+      out += s.slice(i, next);
+      hasAnsi = true;
+      i = next;
+      continue;
+    }
+    if (visible >= target) break;
+    out += s[i] ?? '';
+    visible += 1;
+    i += 1;
+  }
+
+  const suffix = limit > 1 ? '…' : '';
+  return hasAnsi ? `${out}\x1b[0m${suffix}` : `${out}${suffix}`;
+}
+
+/**
+ * Count total physical terminal rows occupied by logical lines at a given column width.
+ */
+export function countVisualRows(lines: string[], columns: number): number {
+  const width = Math.max(1, columns);
+  let rows = 0;
+  for (const line of lines) {
+    const len = stripAnsi(line).length;
+    rows += Math.max(1, Math.ceil(len / width));
+  }
+  return rows;
+}
+
 export interface SelectOption {
   label: string;
   value: string;
@@ -161,15 +234,19 @@ export function reduceSelectState(
 /**
  * Render lines for the interactive select menu (pure function for deterministic testing).
  */
-export function renderSelectLines(title: string, state: SelectState, color = false): string[] {
+export function renderSelectLines(title: string, state: SelectState, color = false, maxCols?: number): string[] {
   const st = createStyle(color);
   const filterPart = state.filter ? ` ${st.yellow(`[filter: ${state.filter}]`)}` : '';
-  const hintPart = st.dim('(↑/↓ move, Enter select, type to filter, Esc cancel)');
+  const hintText =
+    maxCols !== undefined && maxCols < 92
+      ? '(↑/↓, Enter, filter, Esc)'
+      : '(↑/↓ move, Enter select, type to filter, Esc cancel)';
+  const hintPart = st.dim(hintText);
   const lines: string[] = [`${st.cyan('◆')} ${st.bold(title)} ${hintPart}${filterPart}`];
 
   if (state.filtered.length === 0) {
     lines.push(st.dim('  (no matches — Backspace/Esc to clear filter)'));
-    return lines;
+    return maxCols !== undefined ? lines.map((l) => truncateAnsi(l, Math.max(10, maxCols))) : lines;
   }
 
   const end = Math.min(state.filtered.length, state.scrollOffset + state.maxVisible);
@@ -191,7 +268,7 @@ export function renderSelectLines(title: string, state: SelectState, color = fal
   if (remaining > 0) {
     lines.push(st.dim(`  ↓ ${remaining} more`));
   }
-  return lines;
+  return maxCols !== undefined ? lines.map((l) => truncateAnsi(l, Math.max(10, maxCols))) : lines;
 }
 
 export interface TuiSelectOptions {
@@ -228,9 +305,10 @@ export async function tuiSelect(opts: TuiSelectOptions): Promise<string> {
   let renderedCount = 0;
   const draw = (): void => {
     clearRenderedLines(output, renderedCount);
-    const lines = renderSelectLines(opts.title, state, Boolean(output.isTTY));
+    const cols = Math.max(20, output.columns ?? 80);
+    const lines = renderSelectLines(opts.title, state, Boolean(output.isTTY), cols - 1);
     output.write(`${lines.join('\n')}\n`);
-    renderedCount = lines.length;
+    renderedCount = countVisualRows(lines, cols);
   };
 
   draw();
@@ -327,9 +405,12 @@ export async function tuiConfirm(opts: TuiConfirmOptions): Promise<boolean> {
   const draw = (): void => {
     const yesPart = value ? st.cyan(st.bold('● Yes')) : st.dim('○ Yes');
     const noPart = !value ? st.cyan(st.bold('● No')) : st.dim('○ No');
-    output.write(
-      `\r\x1b[2K${st.cyan('◆')} ${st.bold(opts.title)}  ${yesPart} ${st.dim('/')} ${noPart}  ${st.dim('(←/→, y/n, Enter)')}`,
+    const maxCols = Math.max(20, (output.columns ?? 80) - 1);
+    const line = truncateAnsi(
+      `${st.cyan('◆')} ${st.bold(opts.title)}  ${yesPart} ${st.dim('/')} ${noPart}  ${st.dim('(←/→, y/n, Enter)')}`,
+      maxCols,
     );
+    output.write(`\r\x1b[2K${line}`);
   };
 
   draw();
@@ -442,7 +523,8 @@ export async function withSpinner<T>(
     const frame = SPINNER_FRAMES[idx % SPINNER_FRAMES.length] ?? '⠋';
     const sec = Math.floor((Date.now() - start) / 1000);
     const elapsed = sec > 0 ? st.dim(` (${sec}s)`) : '';
-    output.write(`\r\x1b[2K${st.cyan(frame)} ${label}${elapsed}`);
+    const maxCols = Math.max(20, (output.columns ?? 80) - 1);
+    output.write(`\r\x1b[2K${truncateAnsi(`${st.cyan(frame)} ${label}${elapsed}`, maxCols)}`);
     idx += 1;
   };
 

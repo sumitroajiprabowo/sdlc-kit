@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
 import {
+  countVisualRows,
   createSelectState,
   createStyle,
   isInteractiveTty,
@@ -9,6 +10,8 @@ import {
   renderSelectLines,
   type SelectOption,
   SetupCancelledError,
+  stripAnsi,
+  truncateAnsi,
   tuiConfirm,
   tuiSelect,
 } from '../lib/tui.js';
@@ -214,4 +217,42 @@ test('tuiConfirm toggles with right arrow and restores rawMode & cursor', async 
   assert.deepEqual(tty.rawCalls, [true, false]);
   assert.ok(tty.getOutput().includes('\x1b[?25h'));
   assert.ok(tty.getOutput().includes('No'));
+});
+
+test('narrow 80-column TTY clamps long headers and prevents line-wrap ghost duplication', async () => {
+  const opts: SelectOption[] = [
+    { label: 'high', value: 'high', hint: 'recommended default for reasoning' },
+    { label: 'medium', value: 'medium' },
+    { label: 'low', value: 'low' },
+  ];
+  const state = createSelectState(opts, 0, 10);
+  const lines = renderSelectLines('Effort for claude-opus-5-5', state, true, 79);
+  for (const line of lines) {
+    assert.ok(stripAnsi(line).length <= 79, `line exceeded 79 visible cols: ${stripAnsi(line)}`);
+  }
+  assert.equal(countVisualRows(lines, 80), lines.length);
+
+  const plainTrunc = truncateAnsi('hello world very long string', 10);
+  assert.equal(plainTrunc, 'hello wor…');
+  assert.equal(/\x1b/.test(plainTrunc), false);
+
+  const coloredTrunc = truncateAnsi('\x1b[36mhello world very long string\x1b[39m', 10);
+  assert.equal(stripAnsi(coloredTrunc), 'hello wor…');
+  assert.ok(coloredTrunc.includes('\x1b[0m'));
+  assert.equal(countVisualRows(['x'.repeat(82)], 80), 2);
+
+  const tty = createMockTtyStreams();
+  (tty.output as NodeJS.WriteStream & { columns?: number }).columns = 80;
+  const p = tuiSelect({
+    title: 'Effort for claude-opus-5-5',
+    options: opts,
+    input: tty.input,
+    output: tty.output,
+  });
+  setImmediate(() => {
+    tty.rawStream.write('\x1b[B');
+    tty.rawStream.write('\x1b[A');
+    tty.rawStream.write('\r');
+  });
+  assert.equal(await p, 'high');
 });
