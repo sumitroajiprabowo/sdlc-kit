@@ -1,6 +1,6 @@
 # Multi-CLI Team Dispatch Reference
 
-Dispatch each SDLC role as a separate, fresh-context headless CLI process so every role runs on the CLI and model best suited to its work.
+Dispatch each SDLC division as a fresh-context headless CLI process so every role picks the CLI and LLM (`claude`, `codex`, Antigravity `agy`, `opencode`) best suited to its work.
 
 ## Role Catalog
 
@@ -28,10 +28,10 @@ Loaded from global `~/.sdlc-kit/team.json`, with project `.sdlc/team.json` overr
     "tech-lead": { "cli": "claude", "model": "claude-opus-5-5", "enabled": true, "paths": [] },
     "backend": { "cli": "agy", "model": "gemini-4-neon-medium", "enabled": true, "paths": ["src/api/", "src/domain/"] },
     "frontend": { "cli": "codex", "model": "gpt-6.2-sol", "enabled": true, "paths": ["src/web/"] },
-    "mobile": { "cli": "agy", "model": "gemini-4-neon-medium", "enabled": false, "paths": ["mobile/"] },
+    "mobile": { "cli": "agy", "model": "gemini-4-hydrogen-medium", "enabled": false, "paths": ["mobile/"] },
     "qa": { "cli": "opencode", "model": "opencode/deepseek-v4.1-flash-free", "enabled": true, "paths": ["tests/"] },
-    "devops": { "cli": "agy", "model": "gemini-4-neon-medium", "enabled": true, "paths": [".github/", "infra/"] },
-    "security": { "cli": "claude", "model": "claude-opus-5-5", "enabled": true, "paths": [] },
+    "devops": { "cli": "agy", "model": "gemini-4-hydrogen-medium", "enabled": true, "paths": [".github/", "infra/"] },
+    "security": { "cli": "agy", "model": "gemini-4-neon-high", "enabled": true, "paths": [] },
     "reviewer": { "cli": "claude", "model": "claude-opus-5-5", "enabled": true, "paths": [] }
   }
 }
@@ -51,7 +51,7 @@ Pass the brief as the prompt argument `"$(cat .claude/tasks/<slug>/<role>-brief.
 Resume (same model/mode/sandbox flags as first dispatch; never permission-bypass flags):
 - `claude`: `claude -p --resume <id> --model M --permission-mode <same mode> "<msg>"` (capture `session_id` via `--output-format json`)
 - `agy`: `agy --conversation <id> --model M --mode <same mode> -p "<msg>"` (capture `conversation_id` via `--output-format json`)
-- `codex`: `codex exec resume <id> -m M -c 'sandbox_mode="<same sandbox>"' "<msg>"` (id from `session id:` line; resume has no `-s`, so pass the sandbox via `-c`)
+- `codex`: `codex exec resume <id> -m M -c 'sandbox_mode="<same sandbox>"' "<msg>"` (id from `--json` `thread_id` or stderr `session id:`; resume has no `-s`, so pass the sandbox via `-c`)
 - `opencode`: `opencode run -m provider/model --session <id> "<msg>"` (capture `sessionID` (`ses_...`) via `--format json`; custom ids are rejected; add `--agent plan` for read-only)
 
 Example write dispatch (`.claude/tasks/` is gitignored and lives only in the main checkout, so use an absolute path):
@@ -75,7 +75,7 @@ TASKS="$PWD/.claude/tasks/<slug>"
 1. Create a worktree per write role (reuse if already present on `resume <slug>`):
    `git worktree add ../<repo>-<role> -b <branch>-<role>`
 2. Run the role's headless CLI with `../<repo>-<role>` as the working directory and save its `<30-line` report to `.claude/tasks/<slug>/<role>-report.md`.
-3. Verify each role's `git diff --name-only` stays within its owned `paths`, merge verified role branches into the integration branch, run `reviewer` → `security` → `qa`, then clean up (also remove worktrees on abort/cancel):
+3. Verify each role's `git diff --name-only` stays within its owned `paths` (`npx sdlc-kit --check-paths <wt> --role <role>`), merge verified role branches into the integration branch, run `reviewer` → `security` → `qa`, then clean up (also remove worktrees on abort/cancel):
    `git worktree remove ../<repo>-<role>`
 
 ## Safety & Cost Rules
@@ -83,6 +83,6 @@ TASKS="$PWD/.claude/tasks/<slug>"
 - **No permission bypasses**: Never pass permission-bypass or auto-approve-all flags to any worker CLI.
 - **Blocked escalation**: If a worker is blocked by permissions, it must return `Status: BLOCKED` so the lead can ask the user.
 - **Fresh context only**: Never forward the lead's conversation history; send only `.claude/tasks/<slug>/<role>-brief.md`.
-- **Bounded output**: Always pipe worker stdout through `| tail -n 50` to keep the lead's context small.
+- **Bounded output**: Always pipe worker stdout through `| tail -n 50` (after JSON extraction) and enforce a 5-minute default timeout guard on worker/script steps.
 - **Cost tiering**: Reserve the strongest model for `tech-lead`, `reviewer`, and `security`; use fast, cost-effective models for write workers.
 - **Checks before AI review**: Run deterministic lint/typecheck/test checks before dispatching `reviewer` or `security`.

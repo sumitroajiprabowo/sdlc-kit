@@ -23,6 +23,7 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: node dist/bin/cli.js --help
+      - run: node dist/bin/cli.js --inspect
       - run: node dist/bin/cli.js --dry-run --all
       - run: node dist/bin/cli.js --doctor
       - run: npm pack --dry-run

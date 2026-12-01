@@ -1,7 +1,7 @@
 # Security Policy
 
 ## Scope
-`sdlc-kit` copies markdown skills/commands and edits `~/.claude/settings.json` (only with `--optimize`). It has no runtime dependencies and makes no network calls.
+`sdlc-kit` copies markdown skills/commands, edits `~/.claude/settings.json` (only with `--optimize`), and provides local orchestration state/validation helpers (`--inspect`, `--init-run`, `--prepare-step`, `--check-paths`, `--check-run`, `--run-status`, `--rerun-from`). It has no runtime dependencies, makes no network calls, never uses permission-bypass flags, guards `--init-run` against overwriting active runs without `--force`, rejects `baseRef` flag injection, and validates relative artifact paths.
 
 ## Reporting a vulnerability
 Please open a private advisory via GitHub: **Security → Report a vulnerability** on the repository. Do not file public issues for security problems. Expect an initial response within 7 days.

@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
-import { checkRun } from '../lib/check-run.js';
+import { checkRun, computeRoleFingerprints } from '../lib/check-run.js';
 
 const tempDirs: string[] = [];
 function makeTempDir(prefix: string): string {
@@ -342,4 +342,184 @@ test('checkRun validates custom workflow structure and DAG', () => {
   assert.ok(res.errors.some((e) => e.includes('unknown needs "unknown"')));
   assert.ok(res.errors.some((e) => e.includes('non-empty run')));
   assert.ok(res.errors.some((e) => e.includes('cycle detected')));
+});
+
+test('checkRun validates conditional when/route, join any_success, and conditional knowledge step', () => {
+  const home = makeTempDir('sdlc-cr-cond-home-');
+  const proj = makeTempDir('sdlc-cr-cond-proj-');
+  const wfDir = path.join(proj, '.sdlc', 'workflows');
+  const taskDir = path.join(proj, '.claude', 'tasks', 't');
+  fs.mkdirSync(wfDir, { recursive: true });
+  fs.mkdirSync(taskDir, { recursive: true });
+
+  fs.writeFileSync(
+    path.join(wfDir, 'routed.json'),
+    JSON.stringify({
+      name: 'routed',
+      steps: [
+        { id: 'triage', type: 'agent', role: 'tech-lead', needs: [] },
+        { id: 'fast', type: 'agent', role: 'backend', needs: ['triage'], when: { step: 'triage', route: 'small' } },
+        { id: 'full', type: 'agent', role: 'backend', needs: ['triage'], when: { step: 'triage', route: 'large' } },
+        {
+          id: 'knowledge',
+          type: 'agent',
+          role: 'tech-lead',
+          needs: ['fast', 'full'],
+          join: 'any_success',
+          conditional: true,
+          artifacts: ['knowledge-report.md'],
+        },
+        { id: 'gate-end', type: 'gate', needs: ['knowledge'] },
+      ],
+    }),
+  );
+
+  // Selected route = small -> fast is done, full is skipped, knowledge skipped with skipReason -> PASS
+  fs.writeFileSync(
+    path.join(taskDir, 'run.json'),
+    JSON.stringify({
+      workflow: 'routed',
+      steps: {
+        triage: { status: 'done', attempts: 1, route: 'small' },
+        fast: { status: 'done', attempts: 1 },
+        full: { status: 'skipped', attempts: 0 },
+        knowledge: { status: 'skipped', attempts: 0, skipReason: 'No new cross-task knowledge' },
+        'gate-end': { status: 'done', attempts: 1, approvedBy: 'user' },
+      },
+    }),
+  );
+  assert.deepEqual(checkRun(taskDir, { homeDir: home }).errors, []);
+
+  // Conditional knowledge skipped WITHOUT skipReason -> ERROR
+  // Mismatched route full marked done -> ERROR
+  fs.writeFileSync(
+    path.join(taskDir, 'run.json'),
+    JSON.stringify({
+      workflow: 'routed',
+      steps: {
+        triage: { status: 'done', attempts: 1, route: 'small' },
+        fast: { status: 'skipped', attempts: 0 },
+        full: { status: 'done', attempts: 1 },
+        knowledge: { status: 'skipped', attempts: 0 },
+      },
+    }),
+  );
+  const badRes = checkRun(taskDir, { homeDir: home });
+  assert.ok(badRes.errors.some((e) => e.includes('full') && e.includes('when')));
+  assert.ok(badRes.errors.some((e) => e.includes('knowledge') && e.includes('skipReason')));
+
+  // join: any_success fails when all upstream branches are skipped
+  fs.writeFileSync(
+    path.join(taskDir, 'run.json'),
+    JSON.stringify({
+      workflow: 'routed',
+      steps: {
+        triage: { status: 'done', attempts: 1, route: 'other' },
+        fast: { status: 'skipped', attempts: 0 },
+        full: { status: 'skipped', attempts: 0 },
+        knowledge: { status: 'done', attempts: 1 },
+      },
+    }),
+  );
+  fs.writeFileSync(path.join(taskDir, 'knowledge-report.md'), '# Knowledge\nLearned X.\n');
+  assert.ok(checkRun(taskDir, { homeDir: home }).errors.some((e) => e.includes('knowledge') && e.includes('any_success')));
+});
+
+test('checkRun validates invalid when/join definitions in custom workflows', () => {
+  const home = makeTempDir('sdlc-cr-badcond-home-');
+  const proj = makeTempDir('sdlc-cr-badcond-proj-');
+  const wfDir = path.join(proj, '.sdlc', 'workflows');
+  const taskDir = path.join(proj, '.claude', 'tasks', 't');
+  fs.mkdirSync(wfDir, { recursive: true });
+  fs.mkdirSync(taskDir, { recursive: true });
+
+  fs.writeFileSync(
+    path.join(wfDir, 'badcond.json'),
+    JSON.stringify({
+      name: 'badcond',
+      steps: [
+        { id: 'a', type: 'agent', role: 'backend', needs: [] },
+        { id: 'b', type: 'agent', role: 'backend', needs: [], when: { step: 'a', route: '' }, join: 'bogus' },
+        { id: 'gate-end', type: 'gate', needs: ['b'] },
+      ],
+    }),
+  );
+  fs.writeFileSync(path.join(taskDir, 'run.json'), JSON.stringify({ workflow: 'badcond', steps: {} }));
+
+  const res = checkRun(taskDir, { homeDir: home });
+  assert.ok(res.errors.some((e) => e.includes('invalid join')));
+  assert.ok(res.errors.some((e) => e.includes('must be listed in needs')));
+  assert.ok(res.errors.some((e) => e.includes('invalid "when.route"')));
+});
+
+test('checkRun allows sendbacks.from="user", rejects to="user", and catches newly added role drift', () => {
+  const home = makeTempDir('sdlc-cr-sb-home-');
+  const proj = makeTempDir('sdlc-cr-sb-proj-');
+  const sdlcDir = path.join(proj, '.sdlc');
+  const taskDir = path.join(proj, '.claude', 'tasks', 't');
+  fs.mkdirSync(sdlcDir, { recursive: true });
+  fs.mkdirSync(taskDir, { recursive: true });
+
+  const teamPath = path.join(sdlcDir, 'team.json');
+  fs.writeFileSync(
+    teamPath,
+    JSON.stringify({
+      roles: {
+        'tech-lead': { cli: 'claude', model: 'claude-opus-5-5', enabled: true },
+        backend: { cli: 'agy', model: 'gemini-4-neon-medium', enabled: true, paths: ['src/api/'] },
+      },
+    }),
+  );
+
+  const initialFp = computeRoleFingerprints(
+    new Map([
+      ['tech-lead', { cli: 'claude', model: 'claude-opus-5-5', enabled: true }],
+      ['backend', { cli: 'agy', model: 'gemini-4-neon-medium', enabled: true, paths: ['src/api/'] }],
+    ]),
+  );
+
+  // sendbacks.from="user" passes checkRun
+  fs.writeFileSync(
+    path.join(taskDir, 'run.json'),
+    JSON.stringify({
+      workflow: 'feature',
+      roleFingerprints: initialFp,
+      steps: { clarify: { status: 'pending', attempts: 0 } },
+      sendbacks: [{ from: 'user', to: 'clarify', reason: 'retry' }],
+    }),
+  );
+  assert.deepEqual(checkRun(taskDir, { homeDir: home }).errors, []);
+
+  // sendbacks.to="user" is still rejected
+  fs.writeFileSync(
+    path.join(taskDir, 'run.json'),
+    JSON.stringify({
+      workflow: 'feature',
+      roleFingerprints: initialFp,
+      steps: { clarify: { status: 'pending', attempts: 0 } },
+      sendbacks: [{ from: 'clarify', to: 'user', reason: 'invalid target' }],
+    }),
+  );
+  assert.ok(checkRun(taskDir, { homeDir: home }).errors.some((e) => e.includes('sendbacks[0].to "user"')));
+
+  // Adding a brand-new role to team.json triggers role drift
+  fs.writeFileSync(
+    path.join(taskDir, 'run.json'),
+    JSON.stringify({
+      workflow: 'feature',
+      roleFingerprints: initialFp,
+      steps: { clarify: { status: 'pending', attempts: 0 } },
+    }),
+  );
+  fs.writeFileSync(
+    teamPath,
+    JSON.stringify({
+      roles: {
+        'tech-lead': { cli: 'claude', model: 'claude-opus-5-5', enabled: true },
+        backend: { cli: 'agy', model: 'gemini-4-neon-medium', enabled: true, paths: ['src/api/'] },
+        qa: { cli: 'codex', model: 'gpt-6.2-sol', enabled: true },
+      },
+    }),
+  );
+  assert.ok(checkRun(taskDir, { homeDir: home }).errors.some((e) => e.includes('role "qa" config drifted')));
 });

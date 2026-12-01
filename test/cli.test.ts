@@ -867,7 +867,7 @@ test('sdlc-start-orchestration command and team-dispatch reference are complete 
   const allowedTypes = new Set(['agent', 'script', 'gate']);
   const workflowTexts: Array<[string, string]> = [];
   const workflows = new Map<string, WorkflowDef>();
-  for (const wfFile of ['feature.json', 'bugfix.json']) {
+  for (const wfFile of ['feature.json', 'bugfix.json', 'hotfix.json']) {
     const raw = fs.readFileSync(path.join(refsDir, 'workflows', wfFile), 'utf8');
     workflowTexts.push([wfFile, raw]);
     const wf = JSON.parse(raw) as WorkflowDef;
@@ -1111,8 +1111,28 @@ test('plugin.json registers agents, demo.svg is under 15KB, and invalid settings
   );
   assert.equal(plugin.agents, './agents');
 
-  const demoSize = fs.statSync(path.join(DEFAULT_PACKAGE_ROOT, 'assets/demo.svg')).size;
-  assert.ok(demoSize > 0 && demoSize < 15360, `assets/demo.svg is ${demoSize} bytes`);
+  for (const svg of [
+    'demo.svg',
+    'orchestrator-demo.svg',
+    'logo-concept-a.svg',
+    'logo-concept-b.svg',
+    'logo-concept-c.svg',
+    'logo-symbol.svg',
+    'logo-light.svg',
+    'logo-dark.svg',
+  ]) {
+    const svgPath = path.join(DEFAULT_PACKAGE_ROOT, 'assets', svg);
+    const size = fs.statSync(svgPath).size;
+    assert.ok(size > 0 && size < 15360, `assets/${svg} is ${size} bytes`);
+    const content = fs.readFileSync(svgPath, 'utf8');
+    assert.equal(/<script\b/i.test(content), false, `assets/${svg} must not contain <script>`);
+    if (svg.startsWith('logo-')) {
+      assert.equal(/<text\b/i.test(content), false, `assets/${svg} must not contain live <text>`);
+    } else {
+      assert.ok(content.includes('prefers-reduced-motion'), `assets/${svg} must respect prefers-reduced-motion`);
+      assert.equal(/[✔⏸]/.test(content), false, `assets/${svg} must not use fragile dingbat glyphs`);
+    }
+  }
 
   const home = makeTempDir('sdlc-kit-bad-json-');
   const claudeDir = path.join(home, '.claude');

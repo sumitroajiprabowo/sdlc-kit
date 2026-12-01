@@ -1,0 +1,450 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { after, test } from 'node:test';
+import { checkRun } from '../lib/check-run.js';
+import { parseArgs } from '../lib/installer.js';
+import { DEFAULT_PACKAGE_ROOT } from '../lib/manifest.js';
+import {
+  extractWorkerOutput,
+  getRunStatus,
+  initRun,
+  prepareStep,
+  rerunFromStep,
+  runScriptStep,
+  verifyOwnedPaths,
+} from '../lib/run-engine.js';
+
+const tempDirs: string[] = [];
+function makeTempDir(prefix: string): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+after(() => {
+  for (const dir of tempDirs) {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test('initRun, prepareStep, artifact anti-cheat, role drift, and rerunFromStep work end-to-end', () => {
+  const home = makeTempDir('sdlc-re-home-');
+  const proj = makeTempDir('sdlc-re-proj-');
+  const taskDir = path.join(proj, '.claude', 'tasks', 'demo');
+  fs.mkdirSync(path.join(proj, '.sdlc'), { recursive: true });
+  const teamPath = path.join(proj, '.sdlc', 'team.json');
+  fs.writeFileSync(
+    teamPath,
+    JSON.stringify({
+      roles: {
+        'tech-lead': { cli: 'claude', model: 'claude-opus-5-5', enabled: true },
+        backend: { cli: 'agy', model: 'gemini-4-neon-medium', enabled: true, paths: ['src/api/'] },
+        frontend: { cli: 'codex', model: 'gpt-6.2-sol', enabled: true, paths: ['src/web/'] },
+        mobile: { cli: 'agy', model: 'gemini-4-neon-medium', enabled: false, paths: ['mobile/'] },
+      },
+    }),
+  );
+
+  const init = initRun(taskDir, 'feature', { homeDir: home, cwd: DEFAULT_PACKAGE_ROOT });
+  assert.equal(init.workflow, 'feature');
+  assert.equal(init.steps.mobile?.status, 'skipped');
+  assert.equal(init.steps.clarify?.status, 'pending');
+  assert.ok(fs.existsSync(init.boardPath));
+
+  // Add a contract & board line, then prepare clarify
+  fs.writeFileSync(path.join(taskDir, 'contracts', 'api.md'), '# API v1\n');
+  fs.appendFileSync(
+    init.boardPath,
+    '[clarify] backend → tech-lead: QUESTION #1 auth?\n[clarify] backend → frontend: HANDOFF ignore\n',
+  );
+
+  const prep = prepareStep(taskDir, 'clarify');
+  const brief = fs.readFileSync(prep.briefPath, 'utf8');
+  assert.ok(brief.includes('QUESTION #1 auth?'));
+  assert.equal(brief.includes('HANDOFF ignore'), false);
+  assert.ok(brief.includes('contracts/api.md'));
+  assert.ok(brief.includes('Allowed TYPE:'));
+
+  // Anti-cheat: mark clarify done without creating plan.md -> error
+  const runData = JSON.parse(fs.readFileSync(init.runPath, 'utf8'));
+  runData.steps.clarify = { status: 'done', attempts: 1 };
+  fs.writeFileSync(init.runPath, JSON.stringify(runData, null, 2));
+  assert.ok(checkRun(taskDir, { homeDir: home }).errors.some((e) => e.includes('missing artifact "plan.md"')));
+
+  // Empty or placeholder artifact -> error
+  fs.writeFileSync(path.join(taskDir, 'plan.md'), '   \n');
+  assert.ok(checkRun(taskDir, { homeDir: home }).errors.some((e) => e.includes('is empty')));
+  fs.writeFileSync(path.join(taskDir, 'plan.md'), '# Plan\n{{TODO_FILL_IN}}\n');
+  assert.ok(checkRun(taskDir, { homeDir: home }).errors.some((e) => e.includes('unfilled placeholder')));
+
+  // Unchanged baseline after second prepare -> stale artifact error
+  fs.writeFileSync(path.join(taskDir, 'plan.md'), '# Plan\nReal content.\n');
+  prepareStep(taskDir, 'clarify');
+  assert.ok(checkRun(taskDir, { homeDir: home }).errors.some((e) => e.includes('unchanged since prepare')));
+
+  // Modify plan.md after prepare -> passes checkRun
+  fs.writeFileSync(path.join(taskDir, 'plan.md'), '# Plan\nUpdated real content.\n');
+  assert.deepEqual(checkRun(taskDir, { homeDir: home }).errors, []);
+
+  // Role drift detection
+  fs.writeFileSync(
+    teamPath,
+    JSON.stringify({
+      roles: {
+        'tech-lead': { cli: 'claude', model: 'claude-sonnet-4', enabled: true },
+        backend: { cli: 'agy', model: 'gemini-4-neon-medium', enabled: true, paths: ['src/api/'] },
+        frontend: { cli: 'codex', model: 'gpt-6.2-sol', enabled: true, paths: ['src/web/'] },
+        mobile: { cli: 'agy', model: 'gemini-4-neon-medium', enabled: false, paths: ['mobile/'] },
+      },
+    }),
+  );
+  assert.ok(checkRun(taskDir, { homeDir: home }).errors.some((e) => e.includes('config drifted')));
+
+  // Rerun from clarify resets transitive dependents and records sendback
+  const rerun = rerunFromStep(taskDir, 'clarify', { from: 'gate-design', reason: 'scope change' });
+  assert.ok(rerun.resetSteps.includes('clarify'));
+  assert.ok(rerun.resetSteps.includes('design'));
+  assert.ok(rerun.resetSteps.includes('gate-accept'));
+  const afterRerun = JSON.parse(fs.readFileSync(init.runPath, 'utf8'));
+  assert.equal(afterRerun.steps.clarify.status, 'pending');
+  assert.equal(afterRerun.steps.clarify.stale, true);
+  assert.equal(afterRerun.sendbacks.length, 1);
+});
+
+test('verifyOwnedPaths enforces role path boundaries in a real git repo', () => {
+  const repo = makeTempDir('sdlc-re-git-');
+  execFileSync('git', ['init'], { cwd: repo, stdio: 'pipe' });
+  execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repo, stdio: 'pipe' });
+  execFileSync('git', ['config', 'user.name', 'Test'], { cwd: repo, stdio: 'pipe' });
+  fs.mkdirSync(path.join(repo, 'src/api'), { recursive: true });
+  fs.writeFileSync(path.join(repo, 'src/api/index.ts'), 'export const a = 1;\n');
+  execFileSync('git', ['add', '.'], { cwd: repo, stdio: 'pipe' });
+  execFileSync('git', ['commit', '-m', 'init'], { cwd: repo, stdio: 'pipe' });
+
+  // Edit inside owned prefix
+  fs.writeFileSync(path.join(repo, 'src/api/index.ts'), 'export const a = 2;\n');
+  const okRes = verifyOwnedPaths(repo, ['src/api']);
+  assert.equal(okRes.ok, true);
+  assert.deepEqual(okRes.violations, []);
+
+  // Sibling prefix src/api2 must NOT match src/api
+  fs.mkdirSync(path.join(repo, 'src/api2'), { recursive: true });
+  fs.writeFileSync(path.join(repo, 'src/api2/leak.ts'), 'export const b = 1;\n');
+  const badRes = verifyOwnedPaths(repo, ['src/api']);
+  assert.equal(badRes.ok, false);
+  assert.deepEqual(badRes.violations, ['src/api2/leak.ts']);
+});
+
+test('extractWorkerOutput handles claude, agy, opencode, codex, and delta costs', () => {
+  const claudeRaw = JSON.stringify({
+    session_id: 'ses-claude-1',
+    result: 'noise\nStatus: DONE\n- Files: a.ts',
+    usage: { input_tokens: 1200, output_tokens: 300 },
+    total_cost_usd: 0.45,
+  });
+  const claudeOut = extractWorkerOutput('claude', claudeRaw, { previousCostUsd: 0.2 });
+  assert.equal(claudeOut.sessionId, 'ses-claude-1');
+  assert.equal(claudeOut.hasStatusLine, true);
+  assert.ok(claudeOut.reportText.startsWith('Status: DONE'));
+  assert.equal(claudeOut.tokens?.input, 1200);
+  assert.equal(claudeOut.costDeltaUsd, 0.25);
+
+  const agyOut = extractWorkerOutput(
+    'agy',
+    JSON.stringify({ conversation_id: 'conv-1', response: 'Status: FAIL\nbad test' }),
+  );
+  assert.equal(agyOut.sessionId, 'conv-1');
+  assert.equal(agyOut.hasStatusLine, true);
+
+  const ocRaw = [
+    JSON.stringify({ sessionID: 'ses_oc1', part: { text: 'working...' } }),
+    JSON.stringify({ sessionID: 'ses_oc1', part: { text: 'Status: DONE\nok' }, usage: { input_tokens: 50, output_tokens: 10 } }),
+  ].join('\n');
+  const ocOut = extractWorkerOutput('opencode', ocRaw);
+  assert.equal(ocOut.sessionId, 'ses_oc1');
+  assert.equal(ocOut.tokens?.output, 10);
+
+  const codexOut = extractWorkerOutput('codex', 'Status: DONE\nready', { stderr: 'session id: codex-99\n' });
+  assert.equal(codexOut.sessionId, 'codex-99');
+  assert.equal(codexOut.hasStatusLine, true);
+
+  const codexJsonRaw = [
+    JSON.stringify({ type: 'thread.started', thread_id: 'codex-json-1' }),
+    JSON.stringify({ type: 'item.completed', item: { id: 'item_0', type: 'agent_message', text: 'Status: DONE\nok' } }),
+    JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 420, output_tokens: 15 } }),
+  ].join('\n');
+  const codexJsonOut = extractWorkerOutput('codex', codexJsonRaw);
+  assert.equal(codexJsonOut.sessionId, 'codex-json-1');
+  assert.equal(codexJsonOut.hasStatusLine, true);
+  assert.equal(codexJsonOut.tokens?.input, 420);
+  assert.equal(codexJsonOut.tokens?.output, 15);
+
+  const longLines = Array.from({ length: 80 }, (_, i) => `line ${i}`).join('\n');
+  const bounded = extractWorkerOutput('claude', `not-json\n${longLines}`);
+  assert.equal(bounded.hasStatusLine, false);
+  assert.equal(bounded.reportText.split('\n').length, 50);
+});
+
+test('runScriptStep captures logs, handles failures/timeouts, and getRunStatus computes readySteps', () => {
+  const home = makeTempDir('sdlc-re-scr-home-');
+  const proj = makeTempDir('sdlc-re-scr-proj-');
+  const taskDir = path.join(proj, '.claude', 'tasks', 't');
+  initRun(taskDir, 'hotfix', { homeDir: home, cwd: proj });
+
+  const passRes = runScriptStep(taskDir, 'checks', { command: 'node -e "console.log(123)"', cwd: proj });
+  assert.equal(passRes.ok, true);
+  assert.equal(passRes.status, 'done');
+  assert.ok(fs.readFileSync(passRes.logPath, 'utf8').includes('123'));
+
+  const failRes = runScriptStep(taskDir, 'checks', { command: 'node -e "process.exit(2)"', cwd: proj });
+  assert.equal(failRes.ok, false);
+  assert.equal(failRes.exitCode, 2);
+
+  const timeoutRes = runScriptStep(taskDir, 'checks', {
+    command: 'node -e "setTimeout(() => {}, 400)"',
+    cwd: os.tmpdir(),
+    timeoutMs: 100,
+  });
+  assert.equal(timeoutRes.ok, false);
+  assert.equal(timeoutRes.timedOut, true);
+
+  const status = getRunStatus(taskDir, { homeDir: home });
+  assert.equal(status.workflow, 'hotfix');
+  assert.ok(status.readySteps.includes('reproduce'));
+  assert.ok(status.totals.durationMs >= 0);
+});
+
+test('CLI subprocess smoke for --inspect, --init-run, --prepare-step, --rerun-from, --run-status', () => {
+  const cliPath = path.join(DEFAULT_PACKAGE_ROOT, 'dist/bin/cli.js');
+  const proj = makeTempDir('sdlc-re-cli-');
+  const taskDir = path.join(proj, '.claude', 'tasks', 't');
+  const env = { ...process.env, HOME: proj, USERPROFILE: proj };
+
+  const inspectOut = execFileSync(process.execPath, [cliPath, '--inspect'], { encoding: 'utf8', env });
+  assert.ok(JSON.parse(inspectOut).stacks.includes('node'));
+
+  const initOut = execFileSync(process.execPath, [cliPath, '--init-run', taskDir, '--workflow', 'hotfix'], {
+    encoding: 'utf8',
+    env,
+  });
+  assert.ok(initOut.includes('Initialized hotfix run'));
+
+  const prepOut = execFileSync(process.execPath, [cliPath, '--prepare-step', taskDir, 'reproduce'], {
+    encoding: 'utf8',
+    env,
+  });
+  assert.ok(prepOut.includes('Prepared reproduce'));
+
+  const statusOut = execFileSync(process.execPath, [cliPath, '--run-status', taskDir], { encoding: 'utf8', env });
+  assert.ok(statusOut.includes('Workflow: hotfix'));
+  assert.ok(statusOut.includes('Ready: reproduce'));
+  assert.ok(statusOut.includes('Totals:'));
+
+  const rerunOut = execFileSync(
+    process.execPath,
+    [cliPath, '--rerun-from', taskDir, 'reproduce', '--from', 'user', '--reason', 'retry'],
+    { encoding: 'utf8', env },
+  );
+  assert.ok(rerunOut.includes('Reset steps: reproduce'));
+
+  // --check-paths CLI subprocess (pass, violation, missing --role, unknown role)
+  const repo = makeTempDir('sdlc-re-cli-git-');
+  execFileSync('git', ['init'], { cwd: repo, stdio: 'pipe' });
+  execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repo, stdio: 'pipe' });
+  execFileSync('git', ['config', 'user.name', 'Test'], { cwd: repo, stdio: 'pipe' });
+  fs.mkdirSync(path.join(repo, '.sdlc'), { recursive: true });
+  fs.mkdirSync(path.join(repo, 'src/api'), { recursive: true });
+  fs.writeFileSync(
+    path.join(repo, '.sdlc', 'team.json'),
+    JSON.stringify({ roles: { backend: { cli: 'agy', model: 'gemini-4-neon-medium', paths: ['src/api/'] } } }),
+  );
+  execFileSync('git', ['add', '.'], { cwd: repo, stdio: 'pipe' });
+  execFileSync('git', ['commit', '-m', 'init'], { cwd: repo, stdio: 'pipe' });
+  fs.writeFileSync(path.join(repo, 'src/api/a.ts'), 'export const a = 1;\n');
+  const cpOk = execFileSync(process.execPath, [cliPath, '--check-paths', repo, '--role', 'backend'], {
+    encoding: 'utf8',
+    env,
+  });
+  assert.ok(cpOk.includes('OK ('));
+
+  fs.writeFileSync(path.join(repo, 'outside.ts'), 'export const x = 1;\n');
+  assert.throws(
+    () => execFileSync(process.execPath, [cliPath, '--check-paths', repo, '--role', 'backend'], { stdio: 'pipe', env }),
+    (err: NodeJS.ErrnoException & { status?: number }) => err.status === 1,
+  );
+  assert.throws(
+    () => execFileSync(process.execPath, [cliPath, '--check-paths', repo], { stdio: 'pipe', env }),
+    (err: NodeJS.ErrnoException & { status?: number }) => err.status === 1,
+  );
+  assert.throws(
+    () => execFileSync(process.execPath, [cliPath, '--check-paths', repo, '--role', 'ghost'], { stdio: 'pipe', env }),
+    (err: NodeJS.ErrnoException & { status?: number }) => err.status === 1,
+  );
+
+  // Error exit codes for invalid workflow / step
+  assert.throws(
+    () =>
+      execFileSync(process.execPath, [cliPath, '--init-run', taskDir, '--workflow', 'nonexistent'], {
+        stdio: 'pipe',
+        env,
+      }),
+    (err: NodeJS.ErrnoException & { status?: number }) => err.status === 1,
+  );
+  assert.throws(
+    () => execFileSync(process.execPath, [cliPath, '--prepare-step', taskDir, 'nonexistent'], { stdio: 'pipe', env }),
+    (err: NodeJS.ErrnoException & { status?: number }) => err.status === 1,
+  );
+  assert.throws(
+    () => execFileSync(process.execPath, [cliPath, '--rerun-from', taskDir, 'nonexistent'], { stdio: 'pipe', env }),
+    (err: NodeJS.ErrnoException & { status?: number }) => err.status === 1,
+  );
+
+  // --check-paths on a non-git directory exits 1 cleanly without stack trace
+  const nonGitDir = makeTempDir('sdlc-re-nongit-');
+  fs.mkdirSync(path.join(nonGitDir, '.sdlc'), { recursive: true });
+  fs.writeFileSync(
+    path.join(nonGitDir, '.sdlc', 'team.json'),
+    JSON.stringify({ roles: { backend: { cli: 'agy', model: 'gemini-4-neon-medium', paths: ['src/api/'] } } }),
+  );
+  let nonGitErr: (NodeJS.ErrnoException & { status?: number; stderr?: string }) | undefined;
+  try {
+    execFileSync(process.execPath, [cliPath, '--check-paths', nonGitDir, '--role', 'backend'], {
+      encoding: 'utf8',
+      stdio: 'pipe',
+      env,
+    });
+  } catch (err) {
+    nonGitErr = err as NodeJS.ErrnoException & { status?: number; stderr?: string };
+  }
+  assert.equal(nonGitErr?.status, 1);
+  assert.ok(String(nonGitErr?.stderr ?? '').includes('Error:'));
+  assert.equal(String(nonGitErr?.stderr ?? '').includes('at execFileSync'), false);
+});
+
+test('prepareStep scopes panel messages and rerunFromStep preserves disabled roles and refreshes baselines', () => {
+  const home = makeTempDir('sdlc-re-panel-home-');
+  const proj = makeTempDir('sdlc-re-panel-proj-');
+  const taskDir = path.join(proj, '.claude', 'tasks', 'demo');
+  fs.mkdirSync(path.join(proj, '.sdlc'), { recursive: true });
+  fs.writeFileSync(
+    path.join(proj, '.sdlc', 'team.json'),
+    JSON.stringify({
+      roles: {
+        'tech-lead': { cli: 'claude', model: 'claude-opus-5-5', enabled: true },
+        backend: { cli: 'agy', model: 'gemini-4-neon-medium', enabled: true, paths: ['src/api/'] },
+        frontend: { cli: 'codex', model: 'gpt-6.2-sol', enabled: true, paths: ['src/web/'] },
+        mobile: { cli: 'agy', model: 'gemini-4-neon-medium', enabled: false, paths: ['mobile/'] },
+        qa: { cli: 'codex', model: 'gpt-6.2-sol', enabled: true },
+        devops: { cli: 'agy', model: 'gemini-4-neon-medium', enabled: true, paths: ['.github/'] },
+      },
+    }),
+  );
+
+  const init = initRun(taskDir, 'feature', { homeDir: home, cwd: DEFAULT_PACKAGE_ROOT });
+  fs.appendFileSync(
+    init.boardPath,
+    [
+      '[design] tech-lead → backend: QUESTION #1 check API contract?',
+      '[design] tech-lead → devops: QUESTION #2 infra unrelated',
+    ].join('\n') + '\n',
+  );
+
+  const panelPrep = prepareStep(taskDir, 'design-review');
+  const panelBrief = fs.readFileSync(panelPrep.briefPath, 'utf8');
+  assert.ok(panelBrief.includes('QUESTION #1 check API contract?'));
+  assert.equal(panelBrief.includes('QUESTION #2 infra unrelated'), false);
+
+  // Complete clarify with valid artifact, then rerunFromStep(clarify) with default from="user"
+  prepareStep(taskDir, 'clarify');
+  fs.writeFileSync(path.join(taskDir, 'plan.md'), '# Plan\nInitial plan.\n');
+  const runData = JSON.parse(fs.readFileSync(init.runPath, 'utf8'));
+  runData.steps.clarify = { status: 'done', attempts: 1 };
+  fs.writeFileSync(init.runPath, JSON.stringify(runData, null, 2));
+  assert.deepEqual(checkRun(taskDir, { homeDir: home }).errors, []);
+
+  rerunFromStep(taskDir, 'clarify', { homeDir: home });
+  const afterRerun = JSON.parse(fs.readFileSync(init.runPath, 'utf8'));
+  assert.equal(afterRerun.steps.clarify.status, 'pending');
+  assert.equal(afterRerun.steps.mobile.status, 'skipped');
+  assert.deepEqual(checkRun(taskDir, { homeDir: home }).errors, []);
+
+  // Re-marking clarify done without changing plan.md (and without re-calling prepareStep) must fail stale check
+  afterRerun.steps.clarify = { status: 'done', attempts: 2 };
+  fs.writeFileSync(init.runPath, JSON.stringify(afterRerun, null, 2));
+  assert.ok(checkRun(taskDir, { homeDir: home }).errors.some((e) => e.includes('unchanged since prepare')));
+});
+
+test('initRun overwrite guard, orphan modifier rejection, and verifyOwnedPaths edge cases', () => {
+  const cliPath = path.join(DEFAULT_PACKAGE_ROOT, 'dist/bin/cli.js');
+  const home = makeTempDir('sdlc-re-hard-home-');
+  const proj = makeTempDir('sdlc-re-hard-proj-');
+  const taskDir = path.join(proj, '.claude', 'tasks', 'guard');
+  const env = { ...process.env, HOME: home, USERPROFILE: home };
+
+  initRun(taskDir, 'hotfix', { homeDir: home, cwd: proj });
+  assert.throws(() => initRun(taskDir, 'feature', { homeDir: home, cwd: proj }), /already exists/);
+  const forced = initRun(taskDir, 'bugfix', { homeDir: home, cwd: proj, force: true });
+  assert.equal(forced.workflow, 'bugfix');
+
+  // CLI --init-run refuses overwrite without --force and succeeds with --force
+  assert.throws(
+    () => execFileSync(process.execPath, [cliPath, '--init-run', taskDir, '--workflow', 'hotfix'], { stdio: 'pipe', env }),
+    (err: NodeJS.ErrnoException & { status?: number }) => err.status === 1,
+  );
+  const cliForced = execFileSync(
+    process.execPath,
+    [cliPath, '--init-run', taskDir, '--workflow', 'hotfix', '--force'],
+    { encoding: 'utf8', env },
+  );
+  assert.ok(cliForced.includes('Initialized hotfix run'));
+
+  // parseArgs rejects orphan modifier flags
+  for (const args of [
+    ['--workflow', 'hotfix'],
+    ['--from', 'qa'],
+    ['--reason', 'fix'],
+    ['--role', 'backend'],
+    ['--base', 'main'],
+  ]) {
+    assert.throws(() => parseArgs(args), /requires? --/);
+  }
+
+  // verifyOwnedPaths: spaces in filenames, baseRef flag injection, and read-only roles
+  const repo = makeTempDir('sdlc-re-hard-git-');
+  execFileSync('git', ['init', '-b', 'main'], { cwd: repo, stdio: 'pipe' });
+  execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repo, stdio: 'pipe' });
+  execFileSync('git', ['config', 'user.name', 'Test'], { cwd: repo, stdio: 'pipe' });
+  fs.mkdirSync(path.join(repo, '.sdlc'), { recursive: true });
+  fs.mkdirSync(path.join(repo, 'src/api'), { recursive: true });
+  fs.writeFileSync(
+    path.join(repo, '.sdlc', 'team.json'),
+    JSON.stringify({
+      roles: {
+        backend: { cli: 'agy', model: 'gemini-4-neon-low', paths: ['src/api/'] },
+        reviewer: { cli: 'claude', model: 'haiku', paths: [] },
+      },
+    }),
+  );
+  fs.writeFileSync(path.join(repo, 'src/api/base.ts'), 'export const x = 1;\n');
+  execFileSync('git', ['add', '.'], { cwd: repo, stdio: 'pipe' });
+  execFileSync('git', ['commit', '-m', 'init'], { cwd: repo, stdio: 'pipe' });
+
+  fs.writeFileSync(path.join(repo, 'src/api/my file.ts'), 'export const y = 2;\n');
+  const spaceOk = verifyOwnedPaths(repo, ['src/api/']);
+  assert.equal(spaceOk.ok, true);
+  assert.ok(spaceOk.changedFiles.includes('src/api/my file.ts'));
+
+  assert.throws(() => verifyOwnedPaths(repo, ['src/api/'], { baseRef: '--output=/tmp/x' }), /Invalid baseRef/);
+
+  const roRes = verifyOwnedPaths(repo, [], { readOnly: true });
+  assert.equal(roRes.ok, false);
+  assert.deepEqual(roRes.violations, ['src/api/my file.ts']);
+
+  assert.throws(
+    () => execFileSync(process.execPath, [cliPath, '--check-paths', repo, '--role', 'reviewer'], { stdio: 'pipe', env }),
+    (err: NodeJS.ErrnoException & { status?: number }) => err.status === 1,
+  );
+});

@@ -33,6 +33,17 @@ export interface InstallerOptions {
   uninstall: boolean;
   doctor: boolean;
   checkRun?: string;
+  inspect?: boolean;
+  initRun?: string;
+  workflow?: string;
+  prepareStep?: { dir: string; step: string };
+  rerunFrom?: { dir: string; step: string };
+  from?: string;
+  reason?: string;
+  checkPaths?: string;
+  role?: string;
+  base?: string;
+  runStatus?: string;
   force: boolean;
   help: boolean;
   version: boolean;
@@ -157,11 +168,31 @@ export function parseArgs(argv: string[]): InstallerOptions {
   let uninstall = false;
   let doctor = false;
   let checkRun: string | undefined;
+  let inspect: boolean | undefined;
+  let initRun: string | undefined;
+  let workflow: string | undefined;
+  let prepareStep: { dir: string; step: string } | undefined;
+  let rerunFrom: { dir: string; step: string } | undefined;
+  let from: string | undefined;
+  let reason: string | undefined;
+  let checkPaths: string | undefined;
+  let role: string | undefined;
+  let base: string | undefined;
+  let runStatus: string | undefined;
   let force = false;
   let help = false;
   let version = false;
 
-  for (let i = 0; i < argv.length; i++) {
+  let i = 0;
+  const takeValue = (flag: string): string => {
+    const val = argv[++i];
+    if (!val || val.startsWith('--')) {
+      throw new Error(`${flag} requires a value`);
+    }
+    return val;
+  };
+
+  for (i = 0; i < argv.length; i++) {
     const arg = argv[i];
     switch (arg) {
       case '--claude':
@@ -216,6 +247,39 @@ export function parseArgs(argv: string[]): InstallerOptions {
         checkRun = dir;
         break;
       }
+      case '--inspect':
+        inspect = true;
+        break;
+      case '--init-run':
+        initRun = takeValue('--init-run');
+        break;
+      case '--workflow':
+        workflow = takeValue('--workflow');
+        break;
+      case '--prepare-step':
+        prepareStep = { dir: takeValue('--prepare-step'), step: takeValue('--prepare-step <dir> <step>') };
+        break;
+      case '--rerun-from':
+        rerunFrom = { dir: takeValue('--rerun-from'), step: takeValue('--rerun-from <dir> <step>') };
+        break;
+      case '--from':
+        from = takeValue('--from');
+        break;
+      case '--reason':
+        reason = takeValue('--reason');
+        break;
+      case '--check-paths':
+        checkPaths = takeValue('--check-paths');
+        break;
+      case '--role':
+        role = takeValue('--role');
+        break;
+      case '--base':
+        base = takeValue('--base');
+        break;
+      case '--run-status':
+        runStatus = takeValue('--run-status');
+        break;
       case '--force':
         force = true;
         break;
@@ -232,6 +296,16 @@ export function parseArgs(argv: string[]): InstallerOptions {
     }
   }
 
+  if (workflow !== undefined && initRun === undefined) {
+    throw new Error('--workflow requires --init-run <dir>');
+  }
+  if ((from !== undefined || reason !== undefined) && rerunFrom === undefined) {
+    throw new Error('--from and --reason require --rerun-from <dir> <step>');
+  }
+  if ((role !== undefined || base !== undefined) && checkPaths === undefined) {
+    throw new Error('--role and --base require --check-paths <wt>');
+  }
+
   return {
     targets: [...targets],
     optimize,
@@ -240,6 +314,17 @@ export function parseArgs(argv: string[]): InstallerOptions {
     uninstall,
     doctor,
     ...(checkRun !== undefined ? { checkRun } : {}),
+    ...(inspect !== undefined ? { inspect } : {}),
+    ...(initRun !== undefined ? { initRun } : {}),
+    ...(workflow !== undefined ? { workflow } : {}),
+    ...(prepareStep !== undefined ? { prepareStep } : {}),
+    ...(rerunFrom !== undefined ? { rerunFrom } : {}),
+    ...(from !== undefined ? { from } : {}),
+    ...(reason !== undefined ? { reason } : {}),
+    ...(checkPaths !== undefined ? { checkPaths } : {}),
+    ...(role !== undefined ? { role } : {}),
+    ...(base !== undefined ? { base } : {}),
+    ...(runStatus !== undefined ? { runStatus } : {}),
     force,
     help,
     version,
