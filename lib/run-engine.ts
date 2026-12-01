@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -478,6 +478,8 @@ export function extractWorkerOutput(
         if (part && typeof part.text === 'string') parts.push(part.text);
         else if (typeof ev.text === 'string') parts.push(ev.text);
         else if (typeof ev.content === 'string') parts.push(ev.content);
+        else if (typeof ev.result === 'string') parts.push(ev.result);
+        else if (typeof ev.response === 'string') parts.push(ev.response);
         const inT = numField(ev.usage, 'input_tokens') ?? numField(ev.tokens, 'input');
         const outT = numField(ev.usage, 'output_tokens') ?? numField(ev.tokens, 'output');
         if (inT !== undefined) inputTok = inT;
@@ -571,7 +573,7 @@ export function runScriptStep(
     throw new Error(`Step "${stepId}" is not a script step in workflow "${state.workflow}"`);
   }
 
-  const cmd = opts.command ?? step.run;
+  const cmd = opts.command ?? resolveChecksCommand(step, state, opts.cwd ?? process.cwd());
   if (!cmd) throw new Error(`Script step "${stepId}" has no command`);
 
   const start = Date.now();
@@ -967,4 +969,624 @@ export function cleanRoleWorktrees(
     removed.push(worktreeDir);
   }
   return { removed };
+}
+
+/**
+ * Synthesize a stack-aware `checks` command when `checks` uses the default npm script string on a non-Node repo.
+ */
+export function resolveChecksCommand(step: WorkflowStep, state: RunState, cwd: string): string | undefined {
+  if (!step.run) return undefined;
+  const isDefaultNpmChecks =
+    step.id === 'checks' && step.run.trim() === 'npm run lint && npm run typecheck && npm test';
+  if (!isDefaultNpmChecks) return step.run;
+  if (fs.existsSync(path.join(cwd, 'package.json'))) return step.run;
+
+  const ctx = state.context ?? inspectContext(cwd);
+  const parts: string[] = [];
+  for (const key of ['lint', 'typecheck', 'build', 'test'] as const) {
+    const val = ctx.commands[key];
+    if (val && !parts.includes(val)) parts.push(val);
+  }
+  return parts.length > 0 ? parts.join(' && ') : step.run;
+}
+
+/**
+ * Resolve owning write role(s) from failure logs/reports by longest matching path prefix in `team.json`.
+ */
+export function resolveOwnerRoles(taskDir: string, roster: Map<string, RosterRole> | null): string[] {
+  if (!roster || roster.size === 0) return ['tech-lead'];
+  const snippets: string[] = [];
+  for (const rel of ['reproduce-report.md', 'checks.log', 'review-report.md', 'qa-report.md']) {
+    const full = path.join(taskDir, rel);
+    if (fs.existsSync(full)) {
+      try {
+        snippets.push(fs.readFileSync(full, 'utf8'));
+      } catch {
+        // ignore unreadable report
+      }
+    }
+  }
+  const combined = snippets.join('\n');
+  const fileMatches = combined.match(/[a-zA-Z0-9._-]+(?:\/[a-zA-Z0-9._-]+)+/g) ?? [];
+  const scores = new Map<string, number>();
+
+  for (const fileRaw of fileMatches) {
+    const file = normalizePath(fileRaw);
+    let bestRole: string | undefined;
+    let bestLen = 0;
+    for (const [roleName, cfg] of roster.entries()) {
+      if (cfg.enabled === false) continue;
+      for (const prefix of cfg.paths ?? []) {
+        if (matchesOwnedPrefix(file, prefix) && prefix.length > bestLen) {
+          bestLen = prefix.length;
+          bestRole = roleName;
+        }
+      }
+    }
+    if (bestRole) {
+      scores.set(bestRole, (scores.get(bestRole) ?? 0) + 1);
+    }
+  }
+
+  if (scores.size > 0) {
+    return [...scores.entries()].sort((a, b) => b[1] - a[1]).map(([r]) => r);
+  }
+  if (roster.has('backend') && roster.get('backend')?.enabled !== false) return ['backend'];
+  if (roster.has('tech-lead')) return ['tech-lead'];
+  const firstEnabled = [...roster.entries()].find(([, c]) => c.enabled !== false)?.[0];
+  return firstEnabled ? [firstEnabled] : ['tech-lead'];
+}
+
+/**
+ * Parse `- to: <role|all> | <TYPE> | <text>` lines from a worker report and append to `board.md`.
+ */
+export function routeMessagesToBoard(taskDir: string, stepId: string, fromRole: string, reportText: string): number {
+  const boardPath = path.join(taskDir, 'board.md');
+  const linesToAdd: string[] = [];
+  for (const raw of reportText.split(/\r?\n/)) {
+    const m = /^\s*-\s*to:\s*(\S+)\s*\|\s*([A-Z]+)\s*\|\s*(.+?)\s*$/.exec(raw);
+    if (!m?.[1] || !m[2] || !m[3]) continue;
+    linesToAdd.push(`[${stepId}] ${fromRole} → ${m[1]}: ${m[2]} ${m[3]}`);
+  }
+  if (linesToAdd.length === 0) return 0;
+  if (!fs.existsSync(boardPath)) {
+    fs.writeFileSync(boardPath, '# Task Board\n', 'utf8');
+  }
+  fs.appendFileSync(boardPath, `${linesToAdd.join('\n')}\n`, 'utf8');
+  return linesToAdd.length;
+}
+
+export interface AsyncRunnerResult {
+  status: number | null;
+  stdout: string;
+  stderr: string;
+  timedOut?: boolean;
+  aborted?: boolean;
+}
+
+export type AsyncSpawnRunner = (
+  command: string,
+  args: string[],
+  opts: {
+    cwd: string;
+    env?: NodeJS.ProcessEnv;
+    timeoutMs: number;
+    signal?: AbortSignal;
+    onData?: (chunk: string) => void;
+  },
+) => Promise<AsyncRunnerResult>;
+
+export interface RunStepAsyncOptions extends Omit<RunStepOptions, 'spawnRunner'> {
+  signal?: AbortSignal;
+  onData?: (chunk: string) => void;
+  asyncRunner?: AsyncSpawnRunner;
+}
+
+function defaultAsyncSpawnRunner(
+  command: string,
+  args: string[],
+  opts: {
+    cwd: string;
+    env?: NodeJS.ProcessEnv;
+    timeoutMs: number;
+    signal?: AbortSignal;
+    onData?: (chunk: string) => void;
+  },
+): Promise<AsyncRunnerResult> {
+  return new Promise((resolve) => {
+    const child = spawn(command, args, {
+      cwd: opts.cwd,
+      ...(opts.env ? { env: opts.env } : {}),
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const outChunks: string[] = [];
+    const errChunks: string[] = [];
+    let timedOut = false;
+    let aborted = false;
+    let settled = false;
+
+    const finish = (status: number | null): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      opts.signal?.removeEventListener('abort', onAbort);
+      resolve({
+        status,
+        stdout: outChunks.join(''),
+        stderr: errChunks.join(''),
+        ...(timedOut ? { timedOut: true } : {}),
+        ...(aborted ? { aborted: true } : {}),
+      });
+    };
+
+    const onAbort = (): void => {
+      aborted = true;
+      child.kill('SIGTERM');
+      finish(130);
+    };
+    if (opts.signal?.aborted) {
+      onAbort();
+      return;
+    }
+    opts.signal?.addEventListener('abort', onAbort, { once: true });
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill('SIGTERM');
+      finish(124);
+    }, opts.timeoutMs);
+
+    child.stdout?.setEncoding('utf8');
+    child.stdout?.on('data', (chunk: string) => {
+      outChunks.push(chunk);
+      opts.onData?.(chunk);
+    });
+    child.stderr?.setEncoding('utf8');
+    child.stderr?.on('data', (chunk: string) => {
+      errChunks.push(chunk);
+      opts.onData?.(chunk);
+    });
+    child.on('error', (err) => {
+      errChunks.push(err.message);
+      finish(1);
+    });
+    child.on('close', (code) => finish(code));
+  });
+}
+
+/**
+ * Execute a workflow step asynchronously (supporting streaming, AbortSignal, `owner`, and parallel `panel` steps).
+ */
+export async function runStepAsync(
+  taskDir: string,
+  stepId: string,
+  opts: RunStepAsyncOptions = {},
+): Promise<RunStepResult> {
+  const packageRoot = opts.packageRoot ?? DEFAULT_PACKAGE_ROOT;
+  const homeDir = opts.homeDir ?? os.homedir();
+  const state = readRunState(taskDir);
+  const byId = loadValidatedWorkflow(packageRoot, taskDir, state.workflow);
+  const step = byId.get(stepId);
+  if (!step) throw new Error(`Unknown step "${stepId}" in workflow "${state.workflow}"`);
+  if (step.type === 'gate') {
+    throw new Error(`Gate step "${stepId}" requires human approval via --approve-gate <dir> ${stepId}`);
+  }
+
+  const maxCost = state.budget?.maxCostUsd;
+  if (typeof maxCost === 'number' && Number.isFinite(maxCost)) {
+    const spent = Object.values(state.steps).reduce((sum, s) => sum + (s.tokens?.costUsd ?? 0), 0);
+    if (spent >= maxCost) {
+      return {
+        ok: false,
+        stepId,
+        status: 'blocked-budget',
+        durationMs: 0,
+        exitCode: 1,
+        output: `Budget limit reached ($${spent.toFixed(4)} >= maxCostUsd $${maxCost.toFixed(4)})`,
+      };
+    }
+  }
+
+  const runner = opts.asyncRunner ?? defaultAsyncSpawnRunner;
+
+  if (step.type === 'script') {
+    const cmd = resolveChecksCommand(step, state, opts.cwd ?? process.cwd());
+    if (!cmd) throw new Error(`Script step "${stepId}" has no command`);
+    const start = Date.now();
+    const res = await runner(cmd, [], {
+      cwd: opts.cwd ?? process.cwd(),
+      timeoutMs: opts.timeoutMs ?? 300_000,
+      ...(opts.signal ? { signal: opts.signal } : {}),
+      ...(opts.onData ? { onData: opts.onData } : {}),
+    });
+    const durationMs = Date.now() - start;
+    const exitCode = res.status ?? (res.timedOut ? 124 : 1);
+    const ok = !res.timedOut && !res.aborted && exitCode === 0;
+    const status = ok ? 'done' : 'failed';
+    const logPath = path.join(taskDir, `${stepId}.log`);
+    fs.writeFileSync(
+      logPath,
+      `${res.stdout}${res.stderr}${res.timedOut ? '\n[TIMEOUT]\n' : ''}${res.aborted ? '\n[ABORTED]\n' : ''}`,
+      'utf8',
+    );
+    const latest = readRunState(taskDir);
+    const prev = latest.steps[stepId] ?? { status: 'pending', attempts: 0 };
+    latest.steps[stepId] = { ...prev, status, attempts: (prev.attempts ?? 0) + 1, durationMs, exitCode };
+    writeRunState(taskDir, latest);
+    return { ok, stepId, status, durationMs, exitCode, reportPath: logPath, output: res.stdout || res.stderr };
+  }
+
+  const prev = state.steps[stepId] ?? { status: 'pending', attempts: 0 };
+  if (!opts.force && prev.status === 'failed' && prev.attempts >= 2) {
+    throw new Error(
+      `Circuit breaker: step "${stepId}" already failed ${prev.attempts} times (pass --force or --rerun-from to retry)`,
+    );
+  }
+
+  const briefPath = path.join(taskDir, `${stepId}-brief.md`);
+  if (opts.prepare !== false && !fs.existsSync(briefPath)) {
+    prepareStep(taskDir, stepId, {
+      packageRoot,
+      homeDir,
+      ...(opts.rosterPath ? { rosterPath: opts.rosterPath } : {}),
+    });
+  }
+
+  const rosterErrors: string[] = [];
+  const roster = loadRoster(taskDir, homeDir, rosterErrors, opts.rosterPath, opts.cwd ?? process.cwd());
+  if (rosterErrors.length > 0) throw new Error(rosterErrors.join('; '));
+
+  const prompt = fs.existsSync(briefPath) ? fs.readFileSync(briefPath, 'utf8') : `Execute workflow step "${stepId}".`;
+  const timeoutMs = opts.timeoutMs ?? 300_000;
+  const baseDir = opts.cwd ?? process.cwd();
+
+  // Parallel panel execution (e.g. design-review)
+  if (step.role === 'panel') {
+    const activeMembers = (step.panel ?? []).filter((m) => roster?.get(m)?.enabled !== false && roster?.get(m)?.cli);
+    if (activeMembers.length === 0) {
+      throw new Error(`No enabled panel members with configured CLI for "${stepId}"`);
+    }
+    const start = Date.now();
+    const panelResults = await Promise.all(
+      activeMembers.map(async (member) => {
+        const cfg = roster?.get(member);
+        if (!cfg?.cli) throw new Error(`Missing CLI for panelist "${member}"`);
+        const latest = readRunState(taskDir);
+        const existingSession = latest.sessions?.[member]?.id;
+        const spec = buildDispatchCommand({
+          cli: cfg.cli,
+          ...(cfg.model ? { model: cfg.model } : {}),
+          ...(cfg.effort ? { effort: cfg.effort } : {}),
+          mode: 'read-only',
+          prompt: `${prompt}\n\nPanelist role: ${member}`,
+          ...(existingSession && (cfg as RosterRole & { resume?: boolean }).resume !== false
+            ? { sessionId: existingSession }
+            : {}),
+        });
+        const workDir = resolveRoleRepoDir(baseDir, cfg.repo);
+        const out = await runner(spec.command, spec.args, {
+          cwd: workDir,
+          ...(spec.env ? { env: spec.env } : {}),
+          timeoutMs,
+          ...(opts.signal ? { signal: opts.signal } : {}),
+          ...(opts.onData ? { onData: opts.onData } : {}),
+        });
+        const extracted = extractWorkerOutput(cfg.cli, out.stdout, { stderr: out.stderr });
+        return { member, cli: cfg.cli, out, extracted };
+      }),
+    );
+    const durationMs = Date.now() - start;
+    const combinedSections: string[] = [`# ${stepId} Panel Review\n`];
+    let allOk = true;
+    let inSum = 0;
+    let outSum = 0;
+    let costSum = 0;
+    const latest = readRunState(taskDir);
+
+    for (const pr of panelResults) {
+      const code = pr.out.status ?? 1;
+      const body = pr.extracted.reportText || pr.out.stderr.trim() || 'Status: FAIL';
+      if (code !== 0 || pr.out.timedOut || pr.out.aborted || /\bStatus:\s*FAIL\b/i.test(body)) {
+        allOk = false;
+      }
+      combinedSections.push(`## ${pr.member} (${pr.cli})\n${body}\n`);
+      routeMessagesToBoard(taskDir, stepId, pr.member, body);
+      if (pr.extracted.sessionId) {
+        latest.sessions ??= {};
+        latest.sessions[pr.member] = { cli: pr.cli, id: pr.extracted.sessionId };
+      }
+      inSum += pr.extracted.tokens?.input ?? 0;
+      outSum += pr.extracted.tokens?.output ?? 0;
+      costSum += pr.extracted.costDeltaUsd ?? 0;
+    }
+
+    const artifactRel =
+      step.artifacts?.[0] && isSafeRelativeArtifact(step.artifacts[0]) ? step.artifacts[0] : `${stepId}-report.md`;
+    const reportPath = path.join(taskDir, artifactRel);
+    const reportBody = combinedSections.join('\n');
+    fs.writeFileSync(reportPath, `${reportBody}\n`, 'utf8');
+
+    const nextStatus = allOk ? 'done' : 'failed';
+    latest.steps[stepId] = {
+      ...prev,
+      status: nextStatus,
+      attempts: (prev.attempts ?? 0) + 1,
+      durationMs,
+      exitCode: allOk ? 0 : 1,
+      ...(inSum > 0 || outSum > 0 || costSum > 0
+        ? { tokens: { input: inSum, output: outSum, costUsd: Number(costSum.toFixed(6)) } }
+        : {}),
+    };
+    writeRunState(taskDir, latest);
+    return {
+      ok: allOk,
+      stepId,
+      status: nextStatus,
+      role: 'panel',
+      reportPath,
+      durationMs,
+      exitCode: allOk ? 0 : 1,
+      output: reportBody,
+    };
+  }
+
+  const resolvedRole =
+    opts.role ?? (step.role === 'owner' ? resolveOwnerRoles(taskDir, roster)[0] : step.role) ?? 'tech-lead';
+  const roleCfg = roster?.get(resolvedRole);
+  const cli = roleCfg?.cli;
+  if (!cli) {
+    throw new Error(`No CLI configured for role "${resolvedRole}" in team.json`);
+  }
+
+  const latestState = readRunState(taskDir);
+  const existingSession = latestState.sessions?.[resolvedRole]?.id;
+  const spec = buildDispatchCommand({
+    cli,
+    ...(roleCfg.model ? { model: roleCfg.model } : {}),
+    ...(roleCfg.effort ? { effort: roleCfg.effort } : {}),
+    mode: READ_ONLY_STEP_ROLES.has(resolvedRole) ? 'read-only' : 'write',
+    prompt,
+    ...(existingSession && (roleCfg as RosterRole & { resume?: boolean }).resume !== false
+      ? { sessionId: existingSession }
+      : {}),
+  });
+
+  const workDir = resolveRoleRepoDir(baseDir, roleCfg.repo);
+  const start = Date.now();
+  const runOut = await runner(spec.command, spec.args, {
+    cwd: workDir,
+    ...(spec.env ? { env: spec.env } : {}),
+    timeoutMs,
+    ...(opts.signal ? { signal: opts.signal } : {}),
+    ...(opts.onData ? { onData: opts.onData } : {}),
+  });
+  const durationMs = Date.now() - start;
+  const extracted = extractWorkerOutput(cli, runOut.stdout, { stderr: runOut.stderr });
+  const exitCode = runOut.status ?? (runOut.timedOut ? 124 : 1);
+
+  const reportBody = extracted.reportText || runOut.stderr.trim() || 'Status: FAIL\n- No output produced.\n';
+  const reportPath = path.join(taskDir, `${stepId}-report.md`);
+  fs.writeFileSync(reportPath, `${reportBody}\n`, 'utf8');
+  routeMessagesToBoard(taskDir, stepId, resolvedRole, reportBody);
+
+  const blocked = /\bStatus:\s*BLOCKED\b/i.test(reportBody);
+  const failed =
+    exitCode !== 0 ||
+    runOut.timedOut ||
+    runOut.aborted ||
+    !extracted.hasStatusLine ||
+    /\bStatus:\s*FAIL\b/i.test(reportBody);
+  const nextStatus = blocked ? 'blocked' : failed ? 'failed' : 'done';
+
+  latestState.steps[stepId] = {
+    ...prev,
+    status: nextStatus,
+    attempts: (prev.attempts ?? 0) + 1,
+    durationMs,
+    exitCode,
+    ...(extracted.tokens || extracted.costDeltaUsd !== undefined
+      ? {
+          tokens: {
+            ...(extracted.tokens?.input !== undefined ? { input: extracted.tokens.input } : {}),
+            ...(extracted.tokens?.output !== undefined ? { output: extracted.tokens.output } : {}),
+            ...(extracted.costDeltaUsd !== undefined ? { costUsd: extracted.costDeltaUsd } : {}),
+          },
+        }
+      : {}),
+  };
+  if (extracted.sessionId) {
+    latestState.sessions ??= {};
+    latestState.sessions[resolvedRole] = { cli, id: extracted.sessionId };
+  }
+  writeRunState(taskDir, latestState);
+
+  return {
+    ok: nextStatus === 'done',
+    stepId,
+    status: nextStatus,
+    role: resolvedRole,
+    cli,
+    reportPath,
+    sessionId: extracted.sessionId,
+    durationMs,
+    exitCode,
+    output: reportBody,
+  };
+}
+
+export interface WaveResult {
+  status: 'progressed' | 'waiting-gate' | 'completed' | 'failed' | 'blocked-budget' | 'idle';
+  readySteps: string[];
+  gateSteps: string[];
+  results: RunStepResult[];
+  dissents: string[];
+}
+
+/**
+ * Execute all non-gate ready steps for the current DAG wave in parallel.
+ */
+export async function runNextWave(taskDir: string, opts: RunStepAsyncOptions = {}): Promise<WaveResult> {
+  const packageRoot = opts.packageRoot ?? DEFAULT_PACKAGE_ROOT;
+  const st = getRunStatus(taskDir, {
+    packageRoot,
+    ...(opts.homeDir ? { homeDir: opts.homeDir } : {}),
+    ...(opts.rosterPath ? { rosterPath: opts.rosterPath } : {}),
+  });
+
+  if (st.budgetExceeded) {
+    return { status: 'blocked-budget', readySteps: st.readySteps, gateSteps: [], results: [], dissents: st.dissents };
+  }
+  if (st.readySteps.length === 0) {
+    const allSettled = Object.values(st.steps).every((s) => s.status === 'done' || s.status === 'skipped');
+    return {
+      status: allSettled ? 'completed' : 'idle',
+      readySteps: [],
+      gateSteps: [],
+      results: [],
+      dissents: st.dissents,
+    };
+  }
+
+  const state = readRunState(taskDir);
+  const byId = loadValidatedWorkflow(packageRoot, taskDir, state.workflow);
+  const gateSteps = st.readySteps.filter((id) => byId.get(id)?.type === 'gate');
+  const runnableSteps = st.readySteps.filter((id) => byId.get(id)?.type !== 'gate');
+
+  if (runnableSteps.length === 0) {
+    return { status: 'waiting-gate', readySteps: st.readySteps, gateSteps, results: [], dissents: st.dissents };
+  }
+
+  const results = await Promise.all(runnableSteps.map((id) => runStepAsync(taskDir, id, opts)));
+  const allOk = results.every((r) => r.ok);
+  return {
+    status: allOk ? 'progressed' : 'failed',
+    readySteps: st.readySteps,
+    gateSteps,
+    results,
+    dissents: st.dissents,
+  };
+}
+
+/**
+ * Autonomously execute ready DAG waves in parallel until reaching a human gate, completion, failure, or budget limit.
+ */
+export async function runUntilGate(
+  taskDir: string,
+  opts: RunStepAsyncOptions & { maxWaves?: number } = {},
+): Promise<{
+  status: 'waiting-gate' | 'completed' | 'failed' | 'blocked-budget' | 'idle';
+  waves: number;
+  gateSteps: string[];
+  results: RunStepResult[];
+  dissents: string[];
+  totals: { durationMs: number; inputTokens: number; outputTokens: number; costUsd: number };
+}> {
+  const maxWaves = opts.maxWaves ?? 20;
+  const allResults: RunStepResult[] = [];
+  let waves = 0;
+  let lastWave: WaveResult = { status: 'idle', readySteps: [], gateSteps: [], results: [], dissents: [] };
+
+  while (waves < maxWaves) {
+    lastWave = await runNextWave(taskDir, opts);
+    allResults.push(...lastWave.results);
+    if (lastWave.status !== 'progressed') break;
+    waves += 1;
+  }
+
+  const finalStatus = getRunStatus(taskDir, {
+    ...(opts.packageRoot ? { packageRoot: opts.packageRoot } : {}),
+    ...(opts.homeDir ? { homeDir: opts.homeDir } : {}),
+    ...(opts.rosterPath ? { rosterPath: opts.rosterPath } : {}),
+  });
+
+  return {
+    status: lastWave.status === 'progressed' ? 'idle' : lastWave.status,
+    waves,
+    gateSteps: lastWave.gateSteps,
+    results: allResults,
+    dissents: finalStatus.dissents,
+    totals: finalStatus.totals,
+  };
+}
+
+export interface RunStatsSummary {
+  totalRuns: number;
+  completedRuns: number;
+  totalDurationMs: number;
+  totalInputTokens: number;
+  totalOutputTokens: number;
+  totalCostUsd: number;
+  totalSendbacks: number;
+  runs: Array<{
+    slug: string;
+    workflow: string;
+    doneSteps: number;
+    totalSteps: number;
+    costUsd: number;
+    sendbacks: number;
+  }>;
+}
+
+/**
+ * Aggregate token, cost, duration, and sendback statistics across all `.claude/tasks/<slug>/run.json` runs.
+ */
+export function collectRunStats(cwd: string = process.cwd()): RunStatsSummary {
+  const tasksDir = path.join(cwd, '.claude', 'tasks');
+  const runs: RunStatsSummary['runs'] = [];
+  let completedRuns = 0;
+  let totalDurationMs = 0;
+  let totalInputTokens = 0;
+  let totalOutputTokens = 0;
+  let totalCostUsd = 0;
+  let totalSendbacks = 0;
+
+  if (fs.existsSync(tasksDir)) {
+    for (const entry of fs
+      .readdirSync(tasksDir, { withFileTypes: true })
+      .sort((a, b) => a.name.localeCompare(b.name))) {
+      if (!entry.isDirectory()) continue;
+      const runFile = path.join(tasksDir, entry.name, 'run.json');
+      if (!fs.existsSync(runFile)) continue;
+      try {
+        const parsed = JSON.parse(fs.readFileSync(runFile, 'utf8')) as RunState;
+        const steps = Object.values(parsed.steps ?? {});
+        const doneSteps = steps.filter((s) => s.status === 'done' || s.status === 'skipped').length;
+        const totalSteps = steps.length;
+        if (totalSteps > 0 && doneSteps === totalSteps) completedRuns += 1;
+
+        let runCost = 0;
+        for (const s of steps) {
+          totalDurationMs += s.durationMs ?? 0;
+          totalInputTokens += s.tokens?.input ?? 0;
+          totalOutputTokens += s.tokens?.output ?? 0;
+          runCost += s.tokens?.costUsd ?? 0;
+        }
+        totalCostUsd += runCost;
+        const sb = Array.isArray(parsed.sendbacks) ? parsed.sendbacks.length : 0;
+        totalSendbacks += sb;
+
+        runs.push({
+          slug: parsed.slug || entry.name,
+          workflow: parsed.workflow || 'feature',
+          doneSteps,
+          totalSteps,
+          costUsd: Number(runCost.toFixed(6)),
+          sendbacks: sb,
+        });
+      } catch {
+        // skip unreadable run.json
+      }
+    }
+  }
+
+  return {
+    totalRuns: runs.length,
+    completedRuns,
+    totalDurationMs,
+    totalInputTokens,
+    totalOutputTokens,
+    totalCostUsd: Number(totalCostUsd.toFixed(6)),
+    totalSendbacks,
+    runs,
+  };
 }

@@ -34,7 +34,7 @@ test('getAppSlashCommands and filterAppCommands provide English slash command au
   const cmds = getAppSlashCommands(DEFAULT_PACKAGE_ROOT);
   const cliCmds = cmds.filter((c) => c.kind === 'cli');
   const wfCmds = cmds.filter((c) => c.kind === 'workflow');
-  assert.equal(cliCmds.length, 17);
+  assert.equal(cliCmds.length, 22);
   assert.equal(wfCmds.length, 11);
   assert.ok(cmds.every((c) => c.description.trim().length > 10));
 
@@ -256,6 +256,10 @@ test('renderAppBanner clamps cleanly for narrow terminals and shell supports /te
     '/team show',
     '/start feat-x',
     '/prepare feat-x clarify',
+    '/dag feat-x',
+    '/board feat-x',
+    '/logs feat-x',
+    '/stats',
     '/approve feat-x gate-design',
     '/rerun feat-x design-review fix schema',
     '/exit',
@@ -273,6 +277,9 @@ test('renderAppBanner clamps cleanly for narrow terminals and shell supports /te
   assert.ok(joined.includes('Active roster:'));
   assert.ok(joined.includes('copilot'));
   assert.ok(joined.includes('Prepared clarify ->'));
+  assert.ok(joined.includes('DAG: feat-x'));
+  assert.ok(joined.includes('# Task Board'));
+  assert.ok(joined.includes('SDLC Stats: 1 run(s)'));
   assert.ok(joined.includes('NOT approved'));
   assert.ok(joined.includes('Reset steps:'));
   assert.ok(fs.existsSync(path.join(home, '.sdlc-kit', 'history')));

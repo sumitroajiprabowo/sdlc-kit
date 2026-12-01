@@ -110,19 +110,24 @@ Run `sdlc` or `sdlc-kit` in any interactive terminal (or `sdlc-kit app` / `sdlc-
 
 - **Rounded status banner**: displays the active `version`, `workspace` (`single-repo` or `multi-repo` with child repo count), active `team.json` path & role count, and active orchestration runs.
 - **Live `/` slash dropdown autocomplete**: type `/` at the `sdlc-kit › ` prompt to browse and filter commands with `↑` / `↓`, `Tab` (complete), `Enter` (run), `Esc` (close), plus command history.
-- **17 built-in cockpit commands + 11 AI workflow references**:
+- **22 built-in cockpit commands + 11 AI workflow references**:
 
 | Command | Description |
 |---|---|
+| `/init` | One-command onboarding: install skills, scaffold project, configure team & run doctor |
 | `/team` | Configure multi-CLI `team.json` roster (`/team show`, `/team edit <role>`, `-p\|-g`, `--no-probe`, `--force`) |
 | `/refresh` | Refresh detected AI CLIs, model caches & `team.json` (confirms before overwriting) |
 | `/clis` | Show installed terminal coding agents (12 CLIs), model counts & effort tiers |
 | `/doctor` | Run read-only health, separation-of-duties, `PATH` binary, multi-repo & token audit |
-| `/inspect` | Inspect workspace stacks, scripts, profiles & multi-repo child repos |
+| `/inspect` | Inspect workspace stacks (Node, Go, Python, Rust, Java, PHP, Flutter, monorepo, infra), scripts & repos |
 | `/status` | Show active orchestration runs, DAG status, ready steps & totals (`/status [slug]`) |
 | `/start` | Initialize a new orchestration run (`/start <slug> [feature\|bugfix\|hotfix]`) |
 | `/prepare` | Record baselines and generate step brief (`/prepare <slug> <step>`) |
-| `/run` | Execute a script or agent step deterministically (`/run <slug> [step]`) |
+| `/run` | Execute a step or autonomous parallel DAG wave until gate (`/run <slug> [step\|--all]`) |
+| `/dag` | Render visual DAG pipeline, step statuses, dissents & cost (`/dag <slug>`) |
+| `/board` | View colorized inter-role `board.md` messages (`/board <slug>`) |
+| `/logs` | View worker report or script log (`/logs <slug> [step]`) |
+| `/stats` | Show cumulative runs, tokens, cost & sendbacks across `.claude/tasks/` |
 | `/approve` | Validate run and record user approval on a gate (`/approve <slug> <step>`) |
 | `/rerun` | Reset a step and downstream dependents (`/rerun <slug> <step> [reason]`) |
 | `/check` | Validate an orchestration run (`/check <slug>`) |
@@ -163,8 +168,11 @@ Run `sdlc` or `sdlc-kit` in any interactive terminal (or `sdlc-kit app` / `sdlc-
 | `--check-run <dir>` | Validate an orchestration run (`run.json` + `board.md`) including DAG, anti-cheat baselines/placeholders, role drift, `when`/`join`, and `[DISSENT]` |
 | `--init-run <dir>` | Initialize orchestration workspace (`--workflow <name>`, default `feature`) with `roleFingerprints` & repo `context` (refuses overwrite unless `--force` is passed) |
 | `--prepare-step <dir> <step>` | Record `artifactBaselines` (`sha256`) and generate a scoped `<step>-brief.md` with contracts & Message Enum |
-| `--run-step <dir> <step>` | Execute a script or agent step deterministically, extract session/tokens, enforce 2x circuit breaker & `budget.maxCostUsd` |
+| `--run-step <dir> <step>` | Execute a script, `owner`, parallel `panel`, or agent step, extract session/tokens, enforce 2x circuit breaker & `budget.maxCostUsd` |
+| `--run-all <dir>` | Autonomously execute ready DAG waves in parallel until reaching a human gate or completion |
 | `--approve-gate <dir> <step>` | Validate via `--check-run` and record human approval (`approvedBy: "user"`) + board `DECISION` |
+| `stats` / `--stats` | Aggregate cumulative runs, tokens, cost & sendbacks across `.claude/tasks/` (`--json`) |
+| `mcp` / `--mcp` | Start zero-dependency stdio MCP server exposing 9 structured `sdlc_*` tools |
 | `--worktree-setup <dir>` | Create or reuse a role git worktree (`--role <role>`, optional `--base <ref>`) |
 | `--worktree-clean <dir>` | Remove managed role git worktrees |
 | `--rerun-from <dir> <step>` | Reset a step and all transitive downstream dependents to `pending` (`--from <step>`, `--reason <text>`) |
@@ -332,7 +340,7 @@ npm run format                                                                  
 npm run typecheck
 node dist/bin/cli.js --help && node dist/bin/cli.js / | cat && node dist/bin/cli.js --inspect >/dev/null && node dist/bin/cli.js --doctor  # CLI smoke
 npm pack --dry-run                                                                               # package contents
-npm test                                                                                         # 10 hermetic suites in temp dirs
+npm test                                                                                         # 11 hermetic suites in temp dirs
 node dist/bin/cli.js --dry-run --all                                                             # preview install without writing
 ```
 

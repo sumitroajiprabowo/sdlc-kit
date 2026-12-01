@@ -22,12 +22,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **GitHub Copilot CLI & `effort` Support (`lib/run-engine.ts`, `lib/check-run.ts`, `team-dispatch.md`)**:
   - Added `copilot` headless dispatch & `--resume` templates to `team-dispatch.md` and output extraction to `lib/run-engine.ts`.
   - Added optional `effort` field on `RosterRole` in `lib/check-run.ts`, tracked in `roleFingerprints`.
-- **Biome Linting, Formatting & New Hermetic Test Suites**:
-  - Added `biome.json` (`@biomejs/biome` dev-only), `npm run lint` / `npm run format` scripts, and CI/Release lint enforcement.
-  - Extracted zero-dependency `lib/cli-discovery.ts` (with 10-minute `~/.sdlc-kit/cli-cache.json`, async probe `probeCliModelAsync`, and `buildDispatchCommand` for all 12 CLIs).
-  - Added deterministic `--run-step`, `--approve-gate`, `--worktree-setup`, `--worktree-clean`, `budget.maxCostUsd` guardrail, `--json` output (`--doctor`, `--check-run`, `--run-status`), `--copilot`/`--gemini` installer targets, and `team-clis` binary check in `runDoctor`.
-  - Upgraded `sdlc` cockpit (`readInteractiveLine` cursor navigation & paste, banner clamping for narrow terminals, persistent `~/.sdlc-kit/history`, `/team show`, `/team edit <role>`, `/prepare`, `/run`, `/approve`, `/rerun`, `/ask`) and `withSpinner` + Auto-Preset in `tui.ts`/`team-setup.ts`.
-  - Added `test/cli-discovery.test.ts`, `test/tui.test.ts`, `test/team-setup.test.ts`, and `test/app-shell.test.ts` (bringing the suite to 10 hermetic suites).
+- **Autonomous Parallel DAG Engine, Streaming Cockpit, MCP Server & Broader Stack Detection**:
+  - Added async `runStepAsync` (handling `role: "owner"` auto-resolution, parallel `role: "panel"` execution, stack-aware `checks` synthesis, and `routeMessagesToBoard`), `runNextWave`, `runUntilGate` (`--run-all`), and `collectRunStats` (`stats` / `/stats`).
+  - Upgraded `sdlc` cockpit with non-blocking async `/run` (`--all` or single step) & `/ask` with `Ctrl+C` abort + live spinner, plus `/dag`, `/board`, `/logs`, `/stats`, and `/init` (`22` built-in cockpit commands).
+  - Expanded `lib/context-inspector.ts` for monorepos (`turbo.json`, `nx.json`, `pnpm-workspace.yaml`), Java (`pom.xml`/Gradle), PHP (`composer.json`), Flutter (`pubspec.yaml`), Terraform/Helm, and `Makefile` targets.
+  - Added zero-dependency stdio MCP server (`lib/mcp-server.ts`, `sdlc-kit mcp`) exposing 9 structured `sdlc_*` tools, plus `test/mcp-server.test.ts` (11 hermetic suites).
 
 ### Changed
 - **Animated README Demos (`assets/demo.svg`, `assets/app-cli-demo.svg`, `assets/orchestrator-demo.svg`)**:

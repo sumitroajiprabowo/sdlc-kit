@@ -7,15 +7,18 @@ import { runAppShell } from '../lib/app-shell.js';
 import { checkRun, loadRoster } from '../lib/check-run.js';
 import { inspectContext } from '../lib/context-inspector.js';
 import { DEFAULT_PACKAGE_ROOT, parseArgs, runDoctor, runInstall } from '../lib/installer.js';
+import { startMcpServer } from '../lib/mcp-server.js';
 import {
   approveGate,
   cleanRoleWorktrees,
+  collectRunStats,
   getRunStatus,
   initRun,
   prepareStep,
   rerunFromStep,
   resolveRoleRepoDir,
-  runStep,
+  runStepAsync,
+  runUntilGate,
   setupRoleWorktree,
   verifyOwnedPaths,
 } from '../lib/run-engine.js';
@@ -61,9 +64,12 @@ Orchestration CLI:
   refresh | /refresh [-p|-g]        Refresh detected CLIs, models & team.json (confirms overwrite)
   /       | commands                Show interactive slash command reference palette (English)
   doctor  | --doctor                Run read-only health & token-efficiency audit
+  stats   | --stats                 Show cumulative tokens, cost & sendbacks (--json)
+  mcp     | --mcp                   Start zero-dependency stdio MCP server (9 tools)
   --init-run <dir>                  Initialize orchestration workspace (--workflow <name>)
   --prepare-step <dir> <step>       Record artifact baselines & build scoped step brief
-  --run-step <dir> <step>           Execute a script or agent step deterministically (--role, --force)
+  --run-step <dir> <step>           Execute a script, owner, panel, or agent step (--role, --force)
+  --run-all <dir>                   Run ready DAG waves in parallel until gate/completion
   --approve-gate <dir> <step>       Validate run & record user approval (approvedBy: user)
   --worktree-setup <dir>            Create/reuse role git worktree (--role <role>, --base <ref>)
   --worktree-clean <dir>            Remove managed role git worktrees
@@ -133,6 +139,28 @@ async function main(): Promise<void> {
       process.exitCode = 1;
       return;
     }
+  }
+
+  if (parsed.mcp) {
+    await startMcpServer({ cwd: process.cwd(), homeDir: os.homedir(), packageRoot: DEFAULT_PACKAGE_ROOT });
+    return;
+  }
+
+  if (parsed.stats) {
+    const stats = collectRunStats(process.cwd());
+    if (parsed.json) {
+      console.log(JSON.stringify(stats, null, 2));
+      return;
+    }
+    console.log(
+      `SDLC Stats: ${stats.totalRuns} run(s) (${stats.completedRuns} completed) · ${stats.totalInputTokens + stats.totalOutputTokens} tokens · $${stats.totalCostUsd.toFixed(4)} · ${stats.totalSendbacks} sendback(s)`,
+    );
+    for (const r of stats.runs) {
+      console.log(
+        `  - ${r.slug.padEnd(20)} [${r.workflow}] ${r.doneSteps}/${r.totalSteps} steps · $${r.costUsd.toFixed(4)}`,
+      );
+    }
+    return;
   }
 
   if (parsed.doctor) {
@@ -215,7 +243,7 @@ async function main(): Promise<void> {
 
   if (parsed.runStep) {
     try {
-      const res = runStep(path.resolve(parsed.runStep.dir), parsed.runStep.step, {
+      const res = await runStepAsync(path.resolve(parsed.runStep.dir), parsed.runStep.step, {
         ...(parsed.role ? { role: parsed.role } : {}),
         force: parsed.force,
       });
@@ -226,6 +254,30 @@ async function main(): Promise<void> {
         if (res.reportPath) console.log(`Report: ${res.reportPath}`);
       }
       if (!res.ok) process.exitCode = 1;
+    } catch (err) {
+      console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
+      process.exitCode = 1;
+    }
+    return;
+  }
+
+  if (parsed.runAll) {
+    try {
+      const res = await runUntilGate(path.resolve(parsed.runAll), {
+        force: parsed.force,
+      });
+      if (parsed.json) {
+        console.log(JSON.stringify(res, null, 2));
+      } else {
+        console.log(
+          `[${res.status.toUpperCase()}] ${res.waves} wave(s), ${res.results.length} step(s), $${res.totals.costUsd.toFixed(4)}`,
+        );
+        if (res.gateSteps.length > 0) {
+          console.log(`Waiting gate(s): ${res.gateSteps.join(', ')}`);
+        }
+        for (const d of res.dissents) console.log(`  [DISSENT] ${d}`);
+      }
+      if (res.status === 'failed' || res.status === 'blocked-budget') process.exitCode = 1;
     } catch (err) {
       console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
       process.exitCode = 1;

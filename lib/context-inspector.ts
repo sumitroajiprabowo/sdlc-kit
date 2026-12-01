@@ -111,7 +111,49 @@ function inspectSingleDir(cwd: string): Omit<ContextSummary, 'mode' | 'repos'> {
     if (!commands.build) commands.build = 'cargo build';
     if (!commands.test) commands.test = 'cargo test';
   }
+  if (fs.existsSync(path.join(cwd, 'pom.xml'))) {
+    stacks.push('java');
+    profiles.add('backend');
+    if (!commands.build) commands.build = 'mvn package -DskipTests';
+    if (!commands.test) commands.test = 'mvn test';
+  } else if (hasAny(cwd, ['build.gradle', 'build.gradle.kts'])) {
+    stacks.push('java');
+    profiles.add('backend');
+    const gw = fs.existsSync(path.join(cwd, 'gradlew')) ? './gradlew' : 'gradle';
+    if (!commands.build) commands.build = `${gw} build -x test`;
+    if (!commands.test) commands.test = `${gw} test`;
+  }
+  if (fs.existsSync(path.join(cwd, 'composer.json'))) {
+    stacks.push('php');
+    profiles.add('backend');
+    if (!commands.test && fs.existsSync(path.join(cwd, 'phpunit.xml'))) {
+      commands.test = 'vendor/bin/phpunit';
+    }
+  }
+  if (fs.existsSync(path.join(cwd, 'pubspec.yaml'))) {
+    stacks.push('flutter');
+    profiles.add('mobile');
+    if (!commands.test) commands.test = 'flutter test';
+  }
 
+  const makefilePath = path.join(cwd, 'Makefile');
+  if (fs.existsSync(makefilePath)) {
+    try {
+      const mk = fs.readFileSync(makefilePath, 'utf8');
+      const targets = new Set<string>();
+      for (const raw of mk.split(/\r?\n/)) {
+        const m = /^([a-zA-Z0-9_-]+)\s*:/.exec(raw);
+        if (m?.[1]) targets.add(m[1]);
+      }
+      if (!commands.build && targets.has('build')) commands.build = 'make build';
+      if (!commands.lint && targets.has('lint')) commands.lint = 'make lint';
+      if (!commands.test && targets.has('test')) commands.test = 'make test';
+    } catch {
+      // ignore unreadable Makefile
+    }
+  }
+
+  if (hasAny(cwd, ['turbo.json', 'nx.json', 'pnpm-workspace.yaml'])) profiles.add('monorepo');
   if (hasAny(cwd, ['src/web', 'frontend', 'app/components'])) profiles.add('frontend');
   if (hasAny(cwd, ['src/api', 'cmd', 'internal'])) profiles.add('backend');
   if (hasAny(cwd, ['mobile', 'ios', 'android', 'pubspec.yaml'])) profiles.add('mobile');
@@ -121,7 +163,19 @@ function inspectSingleDir(cwd: string): Omit<ContextSummary, 'mode' | 'repos'> {
   const hasGitHubWorkflows =
     fs.existsSync(workflowsDir) && fs.readdirSync(workflowsDir).some((f) => !f.startsWith('.'));
   const hasCi = hasGitHubWorkflows || fs.existsSync(path.join(cwd, '.gitlab-ci.yml'));
-  if (hasCi || hasAny(cwd, ['Dockerfile', 'docker-compose.yml', 'compose.yaml', 'infra', 'k8s'])) {
+  if (
+    hasCi ||
+    hasAny(cwd, [
+      'Dockerfile',
+      'docker-compose.yml',
+      'compose.yaml',
+      'infra',
+      'k8s',
+      'Chart.yaml',
+      'main.tf',
+      'terraform',
+    ])
+  ) {
     profiles.add('infra');
   }
 

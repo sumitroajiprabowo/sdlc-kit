@@ -10,14 +10,20 @@ import { DEFAULT_PACKAGE_ROOT } from '../lib/manifest.js';
 import {
   approveGate,
   cleanRoleWorktrees,
+  collectRunStats,
   extractWorkerOutput,
   getRunStatus,
   initRun,
   prepareStep,
   rerunFromStep,
+  resolveChecksCommand,
+  resolveOwnerRoles,
   resolveRoleRepoDir,
+  routeMessagesToBoard,
   runScriptStep,
   runStep,
+  runStepAsync,
+  runUntilGate,
   setupRoleWorktree,
   verifyOwnedPaths,
 } from '../lib/run-engine.js';
@@ -619,4 +625,88 @@ test('extractWorkerOutput parses copilot/gemini JSON, and runStep + approveGate 
   const badGate = approveGate(taskDir, 'gate-design', { homeDir: home });
   assert.equal(badGate.ok, false);
   assert.ok(badGate.errors.length > 0);
+});
+
+test('runUntilGate executes parallel panel & routes messages until gate-design, plus stack-aware checks & stats', async () => {
+  const home = makeTempDir('sdlc-wave-home-');
+  const goProj = makeTempDir('sdlc-wave-go-');
+  fs.writeFileSync(path.join(goProj, 'go.mod'), 'module example.com/wave\n');
+  fs.mkdirSync(path.join(goProj, '.sdlc'), { recursive: true });
+  fs.writeFileSync(
+    path.join(goProj, '.sdlc', 'team.json'),
+    JSON.stringify({
+      version: 1,
+      roles: {
+        'tech-lead': { cli: 'claude', model: 'opus', enabled: true, paths: [] },
+        backend: { cli: 'copilot', model: 'gpt-5.4', enabled: true, paths: ['internal/'] },
+        frontend: { cli: 'codex', model: 'gpt-5.4', enabled: false, paths: [] },
+        mobile: { cli: 'agy', model: 'gemini-4-neon-medium', enabled: false, paths: [] },
+        qa: { cli: 'opencode', model: 'opencode/fast', enabled: true, paths: ['test/'] },
+        devops: { cli: 'copilot', model: 'gpt-5.4', enabled: false, paths: [] },
+        security: { cli: 'agy', model: 'gemini-4-neon-high', enabled: false, paths: [] },
+        reviewer: { cli: 'claude', model: 'opus', enabled: false, paths: [] },
+      },
+    }),
+  );
+
+  // Stack-aware checks synthesis on Go repo
+  const resolvedCmd = resolveChecksCommand(
+    { id: 'checks', type: 'script', run: 'npm run lint && npm run typecheck && npm test' },
+    { slug: 'w', workflow: 'feature', steps: {} },
+    goProj,
+  );
+  assert.equal(resolvedCmd, 'go build ./... && go test ./...');
+
+  const taskDir = path.join(goProj, '.claude', 'tasks', 'wave-1');
+  initRun(taskDir, 'feature', { homeDir: home, cwd: goProj });
+
+  // Owner resolution from checks.log
+  fs.writeFileSync(path.join(taskDir, 'checks.log'), 'FAIL internal/auth/handler.go:42\n');
+  const owners = resolveOwnerRoles(
+    taskDir,
+    new Map([
+      ['backend', { paths: ['internal/'], enabled: true }],
+      ['qa', { paths: ['test/'], enabled: true }],
+    ]),
+  );
+  assert.deepEqual(owners, ['backend']);
+
+  // runUntilGate runs clarify -> design -> parallel design-review panel -> stops at gate-design
+  const waveRes = await runUntilGate(taskDir, {
+    homeDir: home,
+    cwd: goProj,
+    asyncRunner: async (_cmd, args) => {
+      const prompt = args[args.length - 1] ?? '';
+      if (prompt.includes('Brief: clarify')) {
+        fs.writeFileSync(path.join(taskDir, 'plan.md'), '# Plan\n- Auth\n');
+      } else if (prompt.includes('Brief: design')) {
+        fs.mkdirSync(path.join(taskDir, 'contracts'), { recursive: true });
+        fs.writeFileSync(path.join(taskDir, 'contracts', 'api.md'), '# API\nGET /health\n');
+      }
+      return {
+        status: 0,
+        stdout: JSON.stringify({
+          session_id: 's-1',
+          result: 'Status: DONE\n- to: tech-lead | DECISION | looks good',
+          usage: { input_tokens: 100, output_tokens: 20 },
+          total_cost_usd: 0.01,
+        }),
+        stderr: '',
+      };
+    },
+  });
+
+  assert.equal(waveRes.status, 'waiting-gate');
+  assert.ok(waveRes.gateSteps.includes('gate-design'));
+  assert.ok(fs.existsSync(path.join(taskDir, 'design-review.md')));
+  assert.ok(fs.readFileSync(path.join(taskDir, 'board.md'), 'utf8').includes('DECISION looks good'));
+
+  const routed = routeMessagesToBoard(taskDir, 'qa', 'qa', '- to: all | HANDOFF | ready\n');
+  assert.equal(routed, 1);
+
+  const stats = collectRunStats(goProj);
+  assert.equal(stats.totalRuns, 1);
+  assert.ok(stats.totalCostUsd > 0);
+  // Ensure runStepAsync also exports & executes cleanly
+  assert.equal(typeof runStepAsync, 'function');
 });

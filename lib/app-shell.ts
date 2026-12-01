@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -9,7 +9,16 @@ import { inspectContext } from './context-inspector.js';
 import { runDoctor } from './doctor.js';
 import { parseArgs, runInstall } from './installer.js';
 import { DEFAULT_PACKAGE_ROOT, readPackageVersion } from './manifest.js';
-import { approveGate, getRunStatus, initRun, prepareStep, rerunFromStep, runStep } from './run-engine.js';
+import {
+  approveGate,
+  collectRunStats,
+  getRunStatus,
+  initRun,
+  prepareStep,
+  rerunFromStep,
+  runStepAsync,
+  runUntilGate,
+} from './run-engine.js';
 import {
   detectClisWithModels,
   formatRosterTable,
@@ -19,7 +28,7 @@ import {
   SetupCancelledError,
   type SlashCommandEntry,
 } from './team-setup.js';
-import { createStyle, isInteractiveTty } from './tui.js';
+import { createStyle, isInteractiveTty, withSpinner } from './tui.js';
 
 export interface AppBannerInfo {
   version: string;
@@ -110,9 +119,39 @@ const APP_SLASH_COMMANDS: readonly SlashCommandEntry[] = [
   },
   {
     command: '/run',
-    description: 'Execute a workflow step deterministically (/run <slug> [step])',
+    description: 'Execute a step or autonomous parallel wave until gate (/run <slug> [step|--all])',
     kind: 'cli',
-    usage: '/run <slug> [step]',
+    usage: '/run <slug> [step|--all]',
+  },
+  {
+    command: '/dag',
+    description: 'Render visual DAG pipeline, step statuses, dissents & cost (/dag <slug>)',
+    kind: 'cli',
+    usage: '/dag <slug>',
+  },
+  {
+    command: '/board',
+    description: 'View colorized inter-role board.md messages (/board <slug>)',
+    kind: 'cli',
+    usage: '/board <slug>',
+  },
+  {
+    command: '/logs',
+    description: 'View worker report or script log (/logs <slug> [step])',
+    kind: 'cli',
+    usage: '/logs <slug> [step]',
+  },
+  {
+    command: '/stats',
+    description: 'Show cumulative runs, tokens, cost & sendbacks across .claude/tasks/',
+    kind: 'cli',
+    usage: '/stats',
+  },
+  {
+    command: '/init',
+    description: 'One-command onboarding: install skills, scaffold project, team & doctor',
+    kind: 'cli',
+    usage: '/init',
   },
   {
     command: '/approve',
@@ -168,6 +207,9 @@ const COMMANDS_WITH_ARGS = new Set([
   '/start',
   '/prepare',
   '/run',
+  '/dag',
+  '/board',
+  '/logs',
   '/approve',
   '/rerun',
   '/check',
@@ -787,30 +829,202 @@ export async function executeShellCommand(rawLine: string, ctx: AppShellContext)
   if (cmd === '/run') {
     const slug = args[0];
     if (!slug) {
-      ctx.write('Usage: /run <slug> [step]');
+      ctx.write('Usage: /run <slug> [step|--all]');
       return 'continue';
     }
+    const taskDir = resolveTaskDir(ctx.cwd, slug);
+    const ac = new AbortController();
+    const onSigint = (): void => ac.abort();
+    process.on('SIGINT', onSigint);
     try {
-      const taskDir = resolveTaskDir(ctx.cwd, slug);
+      if (args[1] === '--all') {
+        const res = await withSpinner(
+          `Running autonomous DAG waves for ${slug}`,
+          () =>
+            runUntilGate(taskDir, {
+              packageRoot: ctx.packageRoot,
+              homeDir: ctx.homeDir,
+              cwd: ctx.cwd,
+              signal: ac.signal,
+            }),
+          { ...(ctx.input ? { input: ctx.input } : {}), ...(ctx.output ? { output: ctx.output } : {}) },
+        );
+        ctx.write(
+          `[${res.status.toUpperCase()}] ${res.waves} wave(s), ${res.results.length} step(s), $${res.totals.costUsd.toFixed(4)}`,
+        );
+        if (res.gateSteps.length > 0) {
+          ctx.write(
+            `Waiting human gate(s): ${res.gateSteps.join(', ')} (approve with: /approve ${slug} ${res.gateSteps[0]})`,
+          );
+        }
+        for (const d of res.dissents) ctx.write(`  [DISSENT] ${d}`);
+        return 'continue';
+      }
+
       let step = args[1];
       if (!step) {
         const st = getRunStatus(taskDir, { packageRoot: ctx.packageRoot, homeDir: ctx.homeDir });
         step = st.readySteps[0];
         if (!step) {
-          ctx.write(`No ready steps for "${slug}". Run /status ${slug} to inspect.`);
+          ctx.write(`No ready steps for "${slug}". Run /status ${slug} or /dag ${slug} to inspect.`);
           return 'continue';
         }
       }
-      const res = runStep(taskDir, step, {
-        packageRoot: ctx.packageRoot,
-        homeDir: ctx.homeDir,
-        cwd: ctx.cwd,
-      });
+      const res = await withSpinner(
+        `Running ${slug}/${step}`,
+        () =>
+          runStepAsync(taskDir, step, {
+            packageRoot: ctx.packageRoot,
+            homeDir: ctx.homeDir,
+            cwd: ctx.cwd,
+            signal: ac.signal,
+          }),
+        { ...(ctx.input ? { input: ctx.input } : {}), ...(ctx.output ? { output: ctx.output } : {}) },
+      );
       ctx.write(`[${res.status.toUpperCase()}] ${res.stepId} (${res.durationMs}ms)`);
       if (res.reportPath) ctx.write(`Report: ${res.reportPath}`);
     } catch (err) {
       ctx.write(`Error: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      process.removeListener('SIGINT', onSigint);
     }
+    return 'continue';
+  }
+
+  if (cmd === '/dag') {
+    const slug = args[0];
+    if (!slug) {
+      ctx.write('Usage: /dag <slug>');
+      return 'continue';
+    }
+    try {
+      const status = getRunStatus(resolveTaskDir(ctx.cwd, slug), {
+        packageRoot: ctx.packageRoot,
+        homeDir: ctx.homeDir,
+      });
+      const st = createStyle(Boolean(ctx.output?.isTTY));
+      const entries = Object.entries(status.steps);
+      const settled = entries.filter(([, s]) => s.status === 'done' || s.status === 'skipped').length;
+      const readySet = new Set(status.readySteps);
+      ctx.write(
+        `DAG: ${slug} (${status.workflow}) — ${settled}/${entries.length} settled · $${status.totals.costUsd.toFixed(4)}`,
+      );
+      for (const [id, info] of entries) {
+        const badge =
+          info.status === 'done'
+            ? st.green('[DONE] ')
+            : info.status === 'failed'
+              ? st.red('[FAIL] ')
+              : info.status === 'skipped'
+                ? st.dim('[SKIP] ')
+                : readySet.has(id)
+                  ? st.cyan('[READY]')
+                  : st.yellow('[PEND] ');
+        const extra = info.approvedBy ? ` (approvedBy:${info.approvedBy})` : '';
+        ctx.write(`  ${badge} ${id.padEnd(16)} attempts=${info.attempts}${extra}`);
+      }
+      if (status.dissents.length > 0) {
+        for (const d of status.dissents) ctx.write(`  ${st.yellow('[DISSENT]')} ${d}`);
+      }
+    } catch (err) {
+      ctx.write(`Error: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    return 'continue';
+  }
+
+  if (cmd === '/board') {
+    const slug = args[0];
+    if (!slug) {
+      ctx.write('Usage: /board <slug>');
+      return 'continue';
+    }
+    const boardPath = path.join(resolveTaskDir(ctx.cwd, slug), 'board.md');
+    if (!fs.existsSync(boardPath)) {
+      ctx.write(`No board.md found for "${slug}".`);
+      return 'continue';
+    }
+    const st = createStyle(Boolean(ctx.output?.isTTY));
+    for (const line of fs.readFileSync(boardPath, 'utf8').split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      if (line.includes('DISSENT') || line.includes('OBJECTION')) ctx.write(st.yellow(line));
+      else if (line.includes('DECISION') || line.includes('CONTRACT')) ctx.write(st.green(line));
+      else ctx.write(line);
+    }
+    return 'continue';
+  }
+
+  if (cmd === '/logs') {
+    const slug = args[0];
+    if (!slug) {
+      ctx.write('Usage: /logs <slug> [step]');
+      return 'continue';
+    }
+    const taskDir = resolveTaskDir(ctx.cwd, slug);
+    if (!fs.existsSync(taskDir)) {
+      ctx.write(`Task directory not found: ${taskDir}`);
+      return 'continue';
+    }
+    const step = args[1];
+    if (!step) {
+      const files = fs
+        .readdirSync(taskDir)
+        .filter((f) => f.endsWith('-report.md') || f.endsWith('.log'))
+        .sort();
+      ctx.write(files.length > 0 ? `Available logs/reports:\n  ${files.join('\n  ')}` : 'No logs or reports yet.');
+      return 'continue';
+    }
+    const candidates = [
+      path.join(taskDir, `${step}-report.md`),
+      path.join(taskDir, `${step}.log`),
+      path.join(taskDir, `${step}.md`),
+    ];
+    const target = candidates.find((p) => fs.existsSync(p));
+    if (!target) {
+      ctx.write(`No log or report found for step "${step}".`);
+      return 'continue';
+    }
+    const lines = fs.readFileSync(target, 'utf8').split(/\r?\n/).slice(-60);
+    ctx.write(`=== ${path.basename(target)} ===`);
+    for (const l of lines) ctx.write(l);
+    return 'continue';
+  }
+
+  if (cmd === '/stats') {
+    const stats = collectRunStats(ctx.cwd);
+    ctx.write(
+      `SDLC Stats: ${stats.totalRuns} run(s) (${stats.completedRuns} completed) · ${stats.totalInputTokens + stats.totalOutputTokens} tokens · $${stats.totalCostUsd.toFixed(4)} · ${stats.totalSendbacks} sendback(s)`,
+    );
+    for (const r of stats.runs) {
+      ctx.write(
+        `  - ${r.slug.padEnd(20)} [${r.workflow}] ${r.doneSteps}/${r.totalSteps} steps · $${r.costUsd.toFixed(4)}`,
+      );
+    }
+    return 'continue';
+  }
+
+  if (cmd === '/init') {
+    ctx.write('Step 1/3: Installing sdlc-kit skills & commands for detected agents...');
+    const installRes = runInstall({
+      homeDir: ctx.homeDir,
+      cwd: ctx.cwd,
+      packageRoot: ctx.packageRoot,
+      targets: ['project'],
+    });
+    for (const a of installRes.actions) ctx.write(`  - ${a}`);
+    const globalRes = runInstall({ homeDir: ctx.homeDir, cwd: ctx.cwd, packageRoot: ctx.packageRoot });
+    for (const a of globalRes.actions) ctx.write(`  - ${a}`);
+
+    ctx.write('\nStep 2/3: Launching team setup...');
+    try {
+      await runTeamSetup({ cwd: ctx.cwd, homeDir: ctx.homeDir, write: ctx.write });
+    } catch (err) {
+      if (err instanceof SetupCancelledError) ctx.write('Team setup skipped.');
+      else ctx.write(`Team setup error: ${err instanceof Error ? err.message : String(err)}`);
+    }
+
+    ctx.write('\nStep 3/3: Running sdlc-kit --doctor...');
+    const doc = runDoctor({ cwd: ctx.cwd, homeDir: ctx.homeDir, packageRoot: ctx.packageRoot });
+    ctx.write(`Summary: ${doc.okCount} ok, ${doc.warnCount} warning(s)`);
     return 'continue';
   }
 
@@ -880,15 +1094,48 @@ export async function executeShellCommand(rawLine: string, ctx: AppShellContext)
       prompt: promptText,
       jsonOutput: false,
     });
-    const out = spawnSync(spec.command, spec.args, {
-      cwd: ctx.cwd,
-      ...(spec.env ? { env: spec.env } : {}),
-      encoding: 'utf8',
-      timeout: 60_000,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    const body = (out.stdout || out.stderr || '').trim();
-    ctx.write(body || `(no output, exit=${out.status ?? 1})`);
+    const ac = new AbortController();
+    const onSigint = (): void => ac.abort();
+    process.on('SIGINT', onSigint);
+    try {
+      const out = await withSpinner(
+        `Asking ${lead.cli} (${lead.model ?? 'default'})`,
+        () =>
+          new Promise<{ status: number | null; text: string }>((resolve) => {
+            const child = spawn(spec.command, spec.args, {
+              cwd: ctx.cwd,
+              ...(spec.env ? { env: spec.env } : {}),
+              stdio: ['ignore', 'pipe', 'pipe'],
+            });
+            const chunks: Buffer[] = [];
+            child.stdout?.on('data', (d: Buffer) => chunks.push(d));
+            child.stderr?.on('data', (d: Buffer) => chunks.push(d));
+            let settled = false;
+            const done = (code: number | null): void => {
+              if (settled) return;
+              settled = true;
+              clearTimeout(timer);
+              ac.signal.removeEventListener('abort', abortChild);
+              resolve({ status: code, text: Buffer.concat(chunks).toString('utf8').trim() });
+            };
+            const abortChild = (): void => {
+              child.kill('SIGTERM');
+              done(130);
+            };
+            ac.signal.addEventListener('abort', abortChild, { once: true });
+            const timer = setTimeout(() => {
+              child.kill('SIGTERM');
+              done(124);
+            }, 60_000);
+            child.on('error', () => done(1));
+            child.on('close', (code) => done(code));
+          }),
+        { ...(ctx.input ? { input: ctx.input } : {}), ...(ctx.output ? { output: ctx.output } : {}) },
+      );
+      ctx.write(out.text || `(no output, exit=${out.status ?? 1})`);
+    } finally {
+      process.removeListener('SIGINT', onSigint);
+    }
     return 'continue';
   }
 

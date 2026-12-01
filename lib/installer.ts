@@ -47,9 +47,12 @@ export interface InstallerOptions {
   workflow?: string;
   prepareStep?: { dir: string; step: string };
   runStep?: { dir: string; step: string };
+  runAll?: string;
   approveGate?: { dir: string; step: string };
   worktreeSetup?: string;
   worktreeClean?: string;
+  stats?: boolean;
+  mcp?: boolean;
   rerunFrom?: { dir: string; step: string };
   from?: string;
   reason?: string;
@@ -207,9 +210,12 @@ export function parseArgs(argv: string[]): InstallerOptions {
   let workflow: string | undefined;
   let prepareStep: { dir: string; step: string } | undefined;
   let runStep: { dir: string; step: string } | undefined;
+  let runAll: string | undefined;
   let approveGate: { dir: string; step: string } | undefined;
   let worktreeSetup: string | undefined;
   let worktreeClean: string | undefined;
+  let stats: boolean | undefined;
+  let mcp: boolean | undefined;
   let rerunFrom: { dir: string; step: string } | undefined;
   let from: string | undefined;
   let reason: string | undefined;
@@ -357,6 +363,9 @@ export function parseArgs(argv: string[]): InstallerOptions {
       case '--run-step':
         runStep = { dir: takeValue('--run-step'), step: takeValue('--run-step <dir> <step>') };
         break;
+      case '--run-all':
+        runAll = takeValue('--run-all');
+        break;
       case '--approve-gate':
         approveGate = { dir: takeValue('--approve-gate'), step: takeValue('--approve-gate <dir> <step>') };
         break;
@@ -365,6 +374,15 @@ export function parseArgs(argv: string[]): InstallerOptions {
         break;
       case '--worktree-clean':
         worktreeClean = takeValue('--worktree-clean');
+        break;
+      case 'stats':
+      case '/stats':
+      case '--stats':
+        stats = true;
+        break;
+      case 'mcp':
+      case '--mcp':
+        mcp = true;
         break;
       case '--json':
         json = true;
@@ -445,9 +463,12 @@ export function parseArgs(argv: string[]): InstallerOptions {
     ...(workflow !== undefined ? { workflow } : {}),
     ...(prepareStep !== undefined ? { prepareStep } : {}),
     ...(runStep !== undefined ? { runStep } : {}),
+    ...(runAll !== undefined ? { runAll } : {}),
     ...(approveGate !== undefined ? { approveGate } : {}),
     ...(worktreeSetup !== undefined ? { worktreeSetup } : {}),
     ...(worktreeClean !== undefined ? { worktreeClean } : {}),
+    ...(stats !== undefined ? { stats } : {}),
+    ...(mcp !== undefined ? { mcp } : {}),
     ...(rerunFrom !== undefined ? { rerunFrom } : {}),
     ...(from !== undefined ? { from } : {}),
     ...(reason !== undefined ? { reason } : {}),

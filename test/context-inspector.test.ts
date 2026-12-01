@@ -106,3 +106,21 @@ test('inspectContext detects multi-repo umbrella workspaces and nested frontend/
   assert.ok(opsFe?.profiles.includes('frontend'));
   assert.equal(opsFe?.commands.build, 'npm run build');
 });
+
+test('inspectContext detects monorepo, Java, PHP, Flutter, Helm, and Makefile targets', () => {
+  const mono = makeTempDir('sdlc-ctx-mono-');
+  fs.writeFileSync(path.join(mono, 'turbo.json'), '{}');
+  fs.writeFileSync(path.join(mono, 'pom.xml'), '<project/>');
+  fs.writeFileSync(path.join(mono, 'composer.json'), '{}');
+  fs.writeFileSync(path.join(mono, 'pubspec.yaml'), 'name: app\n');
+  fs.writeFileSync(path.join(mono, 'Chart.yaml'), 'name: chart\n');
+  fs.writeFileSync(path.join(mono, 'Makefile'), 'build:\n\techo build\nlint:\n\techo lint\n');
+
+  const ctx = inspectContext(mono);
+  assert.ok(ctx.stacks.includes('java'));
+  assert.ok(ctx.stacks.includes('php'));
+  assert.ok(ctx.stacks.includes('flutter'));
+  assert.ok(ctx.profiles.includes('monorepo'));
+  assert.ok(ctx.profiles.includes('infra'));
+  assert.equal(ctx.commands.lint, 'make lint');
+});
