@@ -1130,6 +1130,7 @@ test('plugin.json registers agents, demo.svg is under 15KB, and invalid settings
       assert.equal(/<text\b/i.test(content), false, `assets/${svg} must not contain live <text>`);
     } else {
       assert.ok(content.includes('prefers-reduced-motion'), `assets/${svg} must respect prefers-reduced-motion`);
+      assert.equal(/[✔⏸]/.test(content), false, `assets/${svg} must not use fragile dingbat glyphs`);
     }
   }
 

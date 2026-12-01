@@ -33,7 +33,7 @@ Long sessions, bloated global instructions, full test logs, and whole chat histo
 - **10 slash commands**: `/sdlc-spec`, `/sdlc-start`, `/sdlc-handoff`, `/sdlc-pickup`, `/sdlc-handoff-pr`, `/sdlc-adr`, `/sdlc-qa`, `/sdlc-review`, `/sdlc-ship`, `/sdlc-start-orchestration`.
 - **Covers repo setup to production**: milestone slicing, 5-state frontend checklist, QA pyramid, bugfix vs production hotfix, CI/CD, and Expand & Contract database migrations.
 - **Size routing, spec gates, and resumable state**: `/sdlc-start` classifies tasks as S/M/L, `/sdlc-spec` pauses at an explicit approval gate before issue breakdown, and `.claude/HANDOFF.md` (`Task | Stage | Size`) plus gitignored `.claude/tasks/<slug>/` artifacts resume cleanly across `/clear`.
-- **Orchestrator protocol**: fresh-context worker briefings and `<30-line` reports, plus `/sdlc-start-orchestration` runs each role (`tech-lead`, `backend`, `frontend`, `mobile`, `qa`, `security`, `devops`, `reviewer`) on its own CLI/model in git worktrees with a design-review panel, user-only gates, conditional routing (`when`/`join`), anti-cheat artifact baselines, and deterministic CLI helpers (`--inspect`, `--init-run`, `--prepare-step`, `--check-paths`, `--check-run`, `--run-status`, `--rerun-from`) (see [Multi-model team](#multi-model-team)).
+- **Orchestrator protocol (Multi-LLM per division)**: fresh-context worker briefings and `<30-line` reports, plus `/sdlc-start-orchestration` lets **each SDLC division pick its own CLI & LLM** (`Claude Code`, `Codex`, `Antigravity (agy)`, `OpenCode` — e.g. `claude-opus-5-5`, `gpt-6.2-sol`, `gemini-4-neon-medium`, `gemini-4-hydrogen-medium`, `opencode/deepseek-v4.1-flash-free`) in isolated git worktrees with a design-review panel, user-only gates, conditional routing (`when`/`join`), anti-cheat artifact baselines, and deterministic CLI helpers (`--inspect`, `--init-run`, `--prepare-step`, `--check-paths`, `--check-run`, `--run-status`, `--rerun-from`) (see [Multi-LLM team](#multi-llm-team-pick-your-model-per-division)).
 
 ---
 
@@ -149,26 +149,27 @@ npx skills add sumitroajiprabowo/sdlc-kit
 
 ---
 
-## Multi-model team
+## Multi-LLM Team (Pick Your Model per Division)
 
-Run each SDLC role on its own CLI and model across isolated git worktrees:
+Assign **any CLI and LLM model independently per SDLC division** (`tech-lead`, `backend`, `frontend`, `mobile`, `qa`, `devops`, `security`, `reviewer`, plus custom roles like `data` or `ml`) across isolated git worktrees:
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/sumitroajiprabowo/sdlc-kit/main/assets/orchestrator-demo.svg" alt="sdlc-kit multi-CLI orchestrator pipeline: inspect, design-review panel, gate-design, parallel worktrees, check-paths, checks, two-person review, qa, and gate-accept" width="820">
+  <img src="https://raw.githubusercontent.com/sumitroajiprabowo/sdlc-kit/main/assets/orchestrator-demo.svg" alt="sdlc-kit multi-LLM orchestrator pipeline: inspect, design-review panel, gate-design, parallel worktrees, check-paths, checks, two-person review, qa, and gate-accept" width="820">
 </p>
 
-| Role | CLI | Model | Access |
+| Division / Role | Provider (CLI) | Example LLM Model | Access |
 |---|---|---|---|
-| `tech-lead` | `claude` | `claude-opus-5-5` | lead branch / integration |
-| `backend` | `agy` | `gemini-4-neon-medium` | write (owned paths) |
-| `frontend` | `codex` | `gpt-6.2-sol` | write (owned paths) |
-| `mobile` (disabled by default) | `agy` | `gemini-4-neon-medium` | write (owned paths) |
-| `qa` | `opencode` | `opencode/deepseek-v4.1-flash-free` | test files only |
-| `security` | `claude` | `claude-opus-5-5` | read-only |
-| `devops` | `agy` | `gemini-4-neon-medium` | infra paths |
-| `reviewer` | `claude` | `claude-opus-5-5` | read-only |
+| `tech-lead` | Claude Code (`claude`) | `claude-opus-5-5` | lead branch / integration |
+| `backend` | Antigravity (`agy`) | `gemini-4-neon-medium` | write (owned paths) |
+| `frontend` | Codex (`codex`) | `gpt-6.2-sol` | write (owned paths) |
+| `mobile` (optional) | Antigravity (`agy`) | `gemini-4-hydrogen-medium` | write (owned paths) |
+| `qa` | OpenCode (`opencode`) | `opencode/deepseek-v4.1-flash-free` | test files only |
+| `devops` | Antigravity (`agy`) | `gemini-4-hydrogen-medium` | infra paths |
+| `security` | Antigravity (`agy`) | `gemini-4-neon-high` | read-only |
+| `reviewer` | Claude Code (`claude`) | `claude-opus-5-5` | read-only |
 
-`reviewer` and `security` must not share a CLI+model with any write role (separation of duties; setup warns).
+- **Any LLM per division**: mix frontier reasoning models (`claude-opus-5-5`, `gemini-4-neon-high`), fast coding models (`gemini-4-neon-medium`, `gemini-4-hydrogen-medium`, `gpt-6.2-sol`), and free/local models (`opencode/deepseek-v4.1-flash-free` or any `opencode models` / `agy models` entry).
+- **Separation of duties**: `reviewer` and `security` must not share a CLI+model with any write division (setup warns and `--doctor` / `--check-run` enforce).
 
 ```bash
 /sdlc-start-orchestration setup

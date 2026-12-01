@@ -1,6 +1,6 @@
 # Multi-CLI Team Dispatch Reference
 
-Dispatch each SDLC role as a separate, fresh-context headless CLI process so every role runs on the CLI and model best suited to its work.
+Dispatch each SDLC division as a fresh-context headless CLI process so every role picks the CLI and LLM (`claude`, `codex`, Antigravity `agy`, `opencode`) best suited to its work.
 
 ## Role Catalog
 
@@ -28,10 +28,10 @@ Loaded from global `~/.sdlc-kit/team.json`, with project `.sdlc/team.json` overr
     "tech-lead": { "cli": "claude", "model": "claude-opus-5-5", "enabled": true, "paths": [] },
     "backend": { "cli": "agy", "model": "gemini-4-neon-medium", "enabled": true, "paths": ["src/api/", "src/domain/"] },
     "frontend": { "cli": "codex", "model": "gpt-6.2-sol", "enabled": true, "paths": ["src/web/"] },
-    "mobile": { "cli": "agy", "model": "gemini-4-neon-medium", "enabled": false, "paths": ["mobile/"] },
+    "mobile": { "cli": "agy", "model": "gemini-4-hydrogen-medium", "enabled": false, "paths": ["mobile/"] },
     "qa": { "cli": "opencode", "model": "opencode/deepseek-v4.1-flash-free", "enabled": true, "paths": ["tests/"] },
-    "devops": { "cli": "agy", "model": "gemini-4-neon-medium", "enabled": true, "paths": [".github/", "infra/"] },
-    "security": { "cli": "claude", "model": "claude-opus-5-5", "enabled": true, "paths": [] },
+    "devops": { "cli": "agy", "model": "gemini-4-hydrogen-medium", "enabled": true, "paths": [".github/", "infra/"] },
+    "security": { "cli": "agy", "model": "gemini-4-neon-high", "enabled": true, "paths": [] },
     "reviewer": { "cli": "claude", "model": "claude-opus-5-5", "enabled": true, "paths": [] }
   }
 }
