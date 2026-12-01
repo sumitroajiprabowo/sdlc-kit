@@ -267,10 +267,29 @@ npx sdlc-kit refresh -p                                                  # refre
 npx sdlc-kit --inspect                                                   # detect stack, scripts, profiles, CI/E2E
 npx sdlc-kit --init-run .claude/tasks/<slug> --workflow feature          # init run.json, board.md, roleFingerprints
 npx sdlc-kit --prepare-step .claude/tasks/<slug> clarify                 # record artifact baseline + build brief
+npx sdlc-kit --run-step .claude/tasks/<slug> backend                     # run single step (script/owner/panel/agent)
+npx sdlc-kit --run-all .claude/tasks/<slug>                              # run parallel DAG waves until human gate
+npx sdlc-kit --approve-gate .claude/tasks/<slug> gate-design             # validate & record user approval
 npx sdlc-kit --check-paths ../<repo>-backend --role backend --base main  # verify worktree diff stays in owned paths
 npx sdlc-kit --check-run .claude/tasks/<slug>                            # validate DAG, artifacts, board, dissents
 npx sdlc-kit --run-status .claude/tasks/<slug>                           # show steps, ready queue, totals
 npx sdlc-kit --rerun-from .claude/tasks/<slug> backend --from qa --reason "fix edge case"
+npx sdlc-kit stats --json                                                # aggregate runs, tokens, cost & sendbacks
+```
+
+### MCP Server (`sdlc-kit mcp`)
+
+Expose all 9 structured orchestration tools (`sdlc_inspect`, `sdlc_doctor`, `sdlc_list_clis`, `sdlc_init_run`, `sdlc_prepare_step`, `sdlc_run_status`, `sdlc_check_paths`, `sdlc_check_run`, `sdlc_rerun_from`) over stdio JSON-RPC 2.0 with zero runtime dependencies:
+
+```json
+{
+  "mcpServers": {
+    "sdlc-kit": {
+      "command": "npx",
+      "args": ["-y", "sdlc-kit", "mcp"]
+    }
+  }
+}
 ```
 
 See [team-protocol.md](skills/sdlc-orchestrator/references/team-protocol.md) for the board format, routing rules, and workflow schema.
@@ -307,6 +326,8 @@ See [team-protocol.md](skills/sdlc-orchestrator/references/team-protocol.md) for
 | `--antigravity` | `~/.agents/skills/` | `~/.gemini/config/skills/sdlc-*/` (invoke as `/sdlc-start`) |
 | `--cursor` | `~/.cursor/skills/` | `~/.cursor/commands/` |
 | `--opencode` | `~/.agents/skills/` | `~/.config/opencode/commands/` |
+| `--copilot` | `~/.agents/skills/` | `~/.copilot/commands/` |
+| `--gemini` | `~/.agents/skills/` | `~/.gemini/commands/` |
 | `--local` | `~/.sdlc-kit/LOCAL_PROMPT.md` | none |
 
 Every installed file is recorded with a hash in `~/.sdlc-kit/manifest.json`. The installer skips files it didn't create, and `--uninstall` removes only files that are unchanged since install.
