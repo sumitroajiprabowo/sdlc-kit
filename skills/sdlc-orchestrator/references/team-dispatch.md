@@ -19,7 +19,7 @@ Custom roles (e.g. `data`, `ml`) can be added with the same schema; disabled (`"
 
 ## Team Config Schema
 
-Loaded from global `~/.sdlc-kit/team.json`, with project `.sdlc/team.json` overriding per role:
+Loaded from global `~/.sdlc-kit/team.json`, with project `.sdlc/team.json` overriding per role (add optional `"repo": "<child-dir>"` for multi-repo workspaces):
 
 ```json
 {
@@ -72,7 +72,7 @@ TASKS="$PWD/.claude/tasks/<slug>"
 
 ## Worktree Isolation Recipe
 
-1. Create a worktree per write role (reuse if already present on `resume <slug>`):
+1. Create a worktree per write role (`git -C <repo>` when `role.repo` is set; reuse if present on `resume <slug>`):
    `git worktree add ../<repo>-<role> -b <branch>-<role>`
 2. Run the role's headless CLI with `../<repo>-<role>` as the working directory and save its `<30-line` report to `.claude/tasks/<slug>/<role>-report.md`.
 3. Verify each role's `git diff --name-only` stays within its owned `paths` (`npx sdlc-kit --check-paths <wt> --role <role>`), merge verified role branches into the integration branch, run `reviewer` → `security` → `qa`, then clean up (also remove worktrees on abort/cancel):

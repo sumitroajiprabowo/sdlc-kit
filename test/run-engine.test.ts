@@ -14,6 +14,7 @@ import {
   prepareStep,
   rerunFromStep,
   runScriptStep,
+  resolveRoleRepoDir,
   verifyOwnedPaths,
 } from '../lib/run-engine.js';
 
@@ -447,4 +448,60 @@ test('initRun overwrite guard, orphan modifier rejection, and verifyOwnedPaths e
     () => execFileSync(process.execPath, [cliPath, '--check-paths', repo, '--role', 'reviewer'], { stdio: 'pipe', env }),
     (err: NodeJS.ErrnoException & { status?: number }) => err.status === 1,
   );
+});
+
+test('prepareStep writes ## Scope and --check-paths resolves role.repo & cwd team.json fallback', () => {
+  const cliPath = path.join(DEFAULT_PACKAGE_ROOT, 'dist/bin/cli.js');
+  const home = makeTempDir('sdlc-re-mr-home-');
+  const umbrella = makeTempDir('sdlc-re-mr-ws-');
+  const apiRepo = path.join(umbrella, 'api-svc');
+  const wtApi = makeTempDir('sdlc-re-mr-wt-');
+  const env = { ...process.env, HOME: home, USERPROFILE: home };
+
+  fs.mkdirSync(path.join(umbrella, '.sdlc'), { recursive: true });
+  fs.mkdirSync(path.join(apiRepo, 'internal'), { recursive: true });
+  fs.writeFileSync(
+    path.join(umbrella, '.sdlc', 'team.json'),
+    JSON.stringify({
+      roles: {
+        backend: { cli: 'agy', model: 'gemini-4-neon-medium', repo: 'api-svc', paths: ['internal/'] },
+      },
+    }),
+  );
+
+  execFileSync('git', ['init', '-b', 'main'], { cwd: apiRepo, stdio: 'pipe' });
+  execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: apiRepo, stdio: 'pipe' });
+  execFileSync('git', ['config', 'user.name', 'Test'], { cwd: apiRepo, stdio: 'pipe' });
+  fs.writeFileSync(path.join(apiRepo, 'internal/svc.go'), 'package internal\n');
+  execFileSync('git', ['add', '.'], { cwd: apiRepo, stdio: 'pipe' });
+  execFileSync('git', ['commit', '-m', 'init'], { cwd: apiRepo, stdio: 'pipe' });
+
+  const taskDir = path.join(umbrella, '.claude', 'tasks', 't-mr');
+  initRun(taskDir, 'feature', { homeDir: home, cwd: umbrella });
+  const prep = prepareStep(taskDir, 'backend', { homeDir: home });
+  const brief = fs.readFileSync(prep.briefPath, 'utf8');
+  assert.ok(brief.includes('## Scope'));
+  assert.ok(brief.includes('Repo: `api-svc`'));
+  assert.ok(brief.includes('Owned paths: `internal/`'));
+
+  assert.equal(resolveRoleRepoDir(umbrella, 'api-svc'), apiRepo);
+  assert.equal(resolveRoleRepoDir(wtApi, 'api-svc'), wtApi);
+
+  // Modify inside owned path in api-svc and run --check-paths from umbrella root
+  fs.writeFileSync(path.join(apiRepo, 'internal/svc.go'), 'package internal\n// v2\n');
+  const okFromUmbrella = execFileSync(process.execPath, [cliPath, '--check-paths', umbrella, '--role', 'backend'], {
+    cwd: umbrella,
+    encoding: 'utf8',
+    env,
+  });
+  assert.ok(okFromUmbrella.includes('OK ('));
+
+  // External worktree created from api-svc (no .sdlc inside wt) resolves team.json via process.cwd()
+  execFileSync('git', ['worktree', 'add', wtApi, '-b', 'feat-api'], { cwd: apiRepo, stdio: 'pipe' });
+  fs.writeFileSync(path.join(wtApi, 'outside.txt'), 'leak\n');
+  assert.throws(
+    () => execFileSync(process.execPath, [cliPath, '--check-paths', wtApi, '--role', 'backend'], { cwd: umbrella, stdio: 'pipe', env }),
+    (err: NodeJS.ErrnoException & { status?: number }) => err.status === 1,
+  );
+  execFileSync('git', ['worktree', 'remove', '--force', wtApi], { cwd: apiRepo, stdio: 'pipe' });
 });

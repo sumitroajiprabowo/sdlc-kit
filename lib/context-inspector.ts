@@ -1,7 +1,24 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
+export interface ChildRepoSummary {
+  name: string;
+  path: string;
+  stacks: string[];
+  packageManager: string | null;
+  commands: {
+    build?: string;
+    lint?: string;
+    typecheck?: string;
+    test?: string;
+  };
+  profiles: string[];
+  hasCi: boolean;
+  hasE2e: boolean;
+}
+
 export interface ContextSummary {
+  mode: 'single-repo' | 'multi-repo';
   stacks: string[];
   packageManager: string | null;
   commands: {
@@ -14,6 +31,7 @@ export interface ContextSummary {
   hasCi: boolean;
   hasE2e: boolean;
   docs: string[];
+  repos?: ChildRepoSummary[];
 }
 
 function detectPackageManager(cwd: string): string | null {
@@ -28,19 +46,23 @@ function hasAny(cwd: string, relPaths: string[]): boolean {
   return relPaths.some((p) => fs.existsSync(path.join(cwd, p)));
 }
 
-/**
- * Inspect repository stack, package manager, scripts, profiles, CI/E2E, and key docs.
- */
-export function inspectContext(cwd: string = process.cwd()): ContextSummary {
+const SKIP_DIRS = new Set(['node_modules', 'dist', 'vendor', 'backups', 'legacy']);
+
+function inspectSingleDir(cwd: string): Omit<ContextSummary, 'mode' | 'repos'> {
   const stacks: string[] = [];
   const profiles = new Set<string>();
   const commands: ContextSummary['commands'] = {};
-  const packageManager = detectPackageManager(cwd);
 
-  const pkgPath = path.join(cwd, 'package.json');
-  if (fs.existsSync(pkgPath)) {
+  const nestedFeDir = path.join(cwd, 'frontend');
+  const rootPkg = path.join(cwd, 'package.json');
+  const fePkg = path.join(nestedFeDir, 'package.json');
+  const pkgPath = fs.existsSync(rootPkg) ? rootPkg : fs.existsSync(fePkg) ? fePkg : null;
+  const nodeBaseDir = pkgPath ? path.dirname(pkgPath) : cwd;
+  const packageManager = detectPackageManager(cwd) ?? (nodeBaseDir !== cwd ? detectPackageManager(nodeBaseDir) : null);
+
+  if (pkgPath) {
     stacks.push('node');
-    if (fs.existsSync(path.join(cwd, 'tsconfig.json'))) stacks.push('typescript');
+    if (fs.existsSync(path.join(nodeBaseDir, 'tsconfig.json'))) stacks.push('typescript');
     try {
       const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as {
         scripts?: Record<string, string>;
@@ -56,7 +78,7 @@ export function inspectContext(cwd: string = process.cwd()): ContextSummary {
       if (scripts.test) commands.test = runner === 'npm' ? 'npm test' : `${runner} test`;
 
       const deps = { ...(pkg.dependencies ?? {}), ...(pkg.devDependencies ?? {}) };
-      if (['react', 'vue', 'svelte', 'next', 'vite', '@angular/core'].some((d) => d in deps)) {
+      if (['react', 'vue', 'svelte', 'next', 'nuxt', 'vite', '@angular/core'].some((d) => d in deps)) {
         profiles.add('frontend');
       }
       if (['express', 'fastify', 'hono', '@nestjs/core', 'koa'].some((d) => d in deps)) {
@@ -124,5 +146,57 @@ export function inspectContext(cwd: string = process.cwd()): ContextSummary {
     hasCi,
     hasE2e,
     docs,
+  };
+}
+
+/**
+ * Inspect repository stack, package manager, scripts, profiles, CI/E2E, and multi-repo child repos.
+ */
+export function inspectContext(cwd: string = process.cwd()): ContextSummary {
+  const root = inspectSingleDir(cwd);
+  const repos: ChildRepoSummary[] = [];
+
+  if (fs.existsSync(cwd)) {
+    for (const entry of fs.readdirSync(cwd, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      if (entry.name.startsWith('.') || SKIP_DIRS.has(entry.name)) continue;
+      const childDir = path.join(cwd, entry.name);
+      if (!fs.existsSync(path.join(childDir, '.git'))) continue;
+      const child = inspectSingleDir(childDir);
+      repos.push({
+        name: entry.name,
+        path: entry.name,
+        stacks: child.stacks,
+        packageManager: child.packageManager,
+        commands: child.commands,
+        profiles: child.profiles,
+        hasCi: child.hasCi,
+        hasE2e: child.hasE2e,
+      });
+    }
+  }
+
+  repos.sort((a, b) => a.name.localeCompare(b.name));
+  if (repos.length === 0) {
+    return { mode: 'single-repo', ...root };
+  }
+
+  const allStacks = new Set(root.stacks);
+  const allProfiles = new Set(root.profiles);
+  for (const r of repos) {
+    for (const s of r.stacks) allStacks.add(s);
+    for (const p of r.profiles) allProfiles.add(p);
+  }
+
+  return {
+    mode: 'multi-repo',
+    stacks: [...allStacks].sort(),
+    packageManager: root.packageManager,
+    commands: root.commands,
+    profiles: [...allProfiles].sort(),
+    hasCi: root.hasCi || repos.some((r) => r.hasCi),
+    hasE2e: root.hasE2e || repos.some((r) => r.hasE2e),
+    docs: root.docs,
+    repos,
   };
 }

@@ -14,6 +14,7 @@ export interface RosterRole {
   cli?: string;
   model?: string;
   enabled?: boolean;
+  repo?: string;
   paths?: string[];
 }
 
@@ -83,6 +84,7 @@ export function loadRoster(
   homeDir: string,
   errors: string[],
   rosterPath?: string,
+  fallbackDir?: string,
 ): Map<string, RosterRole> | null {
   const candidates: string[] = [];
   if (rosterPath) {
@@ -90,7 +92,8 @@ export function loadRoster(
   } else {
     const globalPath = path.join(homeDir, '.sdlc-kit', 'team.json');
     if (fs.existsSync(globalPath)) candidates.push(globalPath);
-    const projectPath = findSdlcFile(taskDir, ['team.json']);
+    const projectPath =
+      findSdlcFile(taskDir, ['team.json']) ?? (fallbackDir ? findSdlcFile(fallbackDir, ['team.json']) : null);
     if (projectPath && projectPath !== globalPath) candidates.push(projectPath);
   }
 
@@ -154,6 +157,7 @@ export function computeRoleFingerprints(roster: Map<string, RosterRole>): Record
       cli: cfg.cli ?? null,
       model: cfg.model ?? null,
       enabled: cfg.enabled !== false,
+      repo: cfg.repo ?? null,
       paths: Array.isArray(cfg.paths) ? [...cfg.paths].sort() : [],
     });
     out[role] = crypto.createHash('sha256').update(canonical).digest('hex');
@@ -335,6 +339,11 @@ export function checkRun(
   const roster = loadRoster(taskDir, homeDir, errors, opts.rosterPath);
   const rosterRoles = roster ? new Set(roster.keys()) : null;
   if (roster) {
+    for (const [role, cfg] of roster.entries()) {
+      if (cfg.repo !== undefined && !isSafeRelativeArtifact(cfg.repo)) {
+        errors.push(`team.json: role "${role}" has invalid repo "${String(cfg.repo)}"`);
+      }
+    }
     for (const violation of findSeparationViolations(roster)) {
       errors.push(`team.json: ${violation}`);
     }

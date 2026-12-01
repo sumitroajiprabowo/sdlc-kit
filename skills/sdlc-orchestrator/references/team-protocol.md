@@ -1,6 +1,6 @@
 # Inter-Role Team Protocol
 
-Roles communicate through files in a per-task workspace. The lead session acts as the router ("Main Bot"); workers never call each other directly.
+Roles communicate through files in a per-task workspace (at root for multi-repo workspaces, while roles with `repo` run worktrees & PRs in their child repo). The lead session acts as the router ("Main Bot"); workers never call each other directly.
 
 ## Task Workspace (`.claude/tasks/<slug>/`)
 
