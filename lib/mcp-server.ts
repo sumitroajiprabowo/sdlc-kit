@@ -4,7 +4,9 @@ import { checkRun, loadRoster } from './check-run.js';
 import { detectClisWithModels } from './cli-discovery.js';
 import { inspectContext } from './context-inspector.js';
 import { runDoctor } from './doctor.js';
+import { scanWorkspaceIssues } from './issues-scanner.js';
 import { DEFAULT_PACKAGE_ROOT, readPackageVersion } from './manifest.js';
+import { auditWorkspace } from './project-audit.js';
 import {
   getRunStatus,
   initRun,
@@ -137,6 +139,36 @@ export const MCP_TOOLS: readonly McpToolDefinition[] = [
       },
     },
   },
+  {
+    name: 'sdlc_audit',
+    description:
+      'Audit an existing repository or multi-repo root workspace for SDLC readiness, security/secret hygiene, CI/CD, tests, and DB migration safety.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        cwd: { type: 'string', description: 'Optional workspace or project directory' },
+        repo: { type: 'string', description: 'Optional child repository name in multi-repo mode' },
+      },
+    },
+  },
+  {
+    name: 'sdlc_issues',
+    description:
+      'Scan and triage open/closed GitHub (gh), GitLab (glab), and local SDLC issues across a single repo or multi-repo root workspace.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        cwd: { type: 'string', description: 'Optional workspace or project directory' },
+        repo: { type: 'string', description: 'Optional child repository name filter' },
+        label: { type: 'string' },
+        milestone: { type: 'string' },
+        assignee: { type: 'string' },
+        search: { type: 'string' },
+        state: { type: 'string', enum: ['open', 'closed', 'all'] },
+        limit: { type: 'number' },
+      },
+    },
+  },
 ];
 
 function toolResult(
@@ -207,6 +239,26 @@ function callMcpTool(name: string, args: Record<string, unknown>, ctx: McpServer
           packageRoot: ctx.packageRoot,
           ...(typeof args.from === 'string' ? { from: args.from } : {}),
           ...(typeof args.reason === 'string' ? { reason: args.reason } : {}),
+        }),
+      );
+    }
+    case 'sdlc_audit':
+      return toolResult(
+        auditWorkspace(resolveDir(args.cwd), {
+          ...(typeof args.repo === 'string' && args.repo ? { repo: args.repo } : {}),
+        }),
+      );
+    case 'sdlc_issues': {
+      const st = args.state === 'closed' || args.state === 'all' ? args.state : 'open';
+      return toolResult(
+        scanWorkspaceIssues(resolveDir(args.cwd), {
+          state: st,
+          ...(typeof args.repo === 'string' && args.repo ? { repo: args.repo } : {}),
+          ...(typeof args.label === 'string' && args.label ? { label: args.label } : {}),
+          ...(typeof args.milestone === 'string' && args.milestone ? { milestone: args.milestone } : {}),
+          ...(typeof args.assignee === 'string' && args.assignee ? { assignee: args.assignee } : {}),
+          ...(typeof args.search === 'string' && args.search ? { search: args.search } : {}),
+          ...(typeof args.limit === 'number' && args.limit > 0 ? { limit: args.limit } : {}),
         }),
       );
     }

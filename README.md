@@ -6,7 +6,7 @@
   <img src="https://raw.githubusercontent.com/sumitroajiprabowo/sdlc-kit/main/assets/logo-light.svg" alt="sdlc-kit" width="340">
 </picture>
 
-**Ship features with AI agents without burning tokens: plan → code → QA → ship, in 11 slash commands.**
+**Ship features with AI agents without burning tokens: audit → triage → plan → code → QA → ship, in 13 slash commands.**
 
 [![npm](https://img.shields.io/npm/v/sdlc-kit?color=cb3837&logo=npm)](https://www.npmjs.com/package/sdlc-kit)
 [![CI](https://github.com/sumitroajiprabowo/sdlc-kit/actions/workflows/ci.yml/badge.svg)](https://github.com/sumitroajiprabowo/sdlc-kit/actions/workflows/ci.yml)
@@ -14,7 +14,7 @@
 [![node](https://img.shields.io/node/v/sdlc-kit)](package.json)
 ![dependencies](https://img.shields.io/badge/runtime%20deps-0-brightgreen)
 
-<img src="https://raw.githubusercontent.com/sumitroajiprabowo/sdlc-kit/main/assets/demo.svg" alt="sdlc-kit demo: interactive App CLI cockpit, 11 slash commands, autonomous parallel DAG, and MCP server" width="800">
+<img src="https://raw.githubusercontent.com/sumitroajiprabowo/sdlc-kit/main/assets/demo.svg" alt="sdlc-kit demo: interactive App CLI cockpit, 13 slash commands, project audit, cross-repo issues, autonomous parallel DAG, and MCP server" width="800">
 
 `sdlc` / `npx sdlc-kit` · works with Claude Code, Codex, Antigravity, GitHub Copilot CLI, Cursor, OpenCode, Gemini CLI, Aider, Goose, Cline, Roo Code, Plandex, Amp & local LLMs
 
@@ -22,7 +22,7 @@
 
 </div>
 
-Interactive SDLC App CLI (`sdlc`), workflow skills, 11 slash commands, and a multi-agent handoff protocol for an end-to-end SDLC (plan, code, QA, ship, incident response). Installs into Claude Code, Codex, Antigravity, GitHub Copilot CLI, Cursor, OpenCode, Gemini CLI, or any local LLM, and orchestrates across 12 terminal coding agents. TypeScript, zero runtime dependencies.
+Interactive SDLC App CLI (`sdlc`), workflow skills, 13 slash commands, existing-project auditor, cross-repo issue scanner, and multi-agent handoff protocol for an end-to-end SDLC (audit, triage, plan, code, QA, ship, incident response). Installs into Claude Code, Codex, Antigravity, GitHub Copilot CLI, Cursor, OpenCode, Gemini CLI, or any local LLM, and orchestrates across 12 terminal coding agents. TypeScript, zero runtime dependencies.
 
 ## Why
 
@@ -30,10 +30,11 @@ Long sessions, bloated global instructions, full test logs, and whole chat histo
 
 - **Small baseline**: each skill loads only its YAML frontmatter up front; the full playbook and its 9 `references/` load when the task calls for them. Slash commands load their one-line description until you invoke them.
 - **2 subagents** (Claude Code): `sdlc-reviewer` and `sdlc-tester`, independent read-only review and QA used by size M/L tasks.
-- **11 slash commands**: `/sdlc-spec`, `/sdlc-start`, `/sdlc-handoff`, `/sdlc-pickup`, `/sdlc-handoff-pr`, `/sdlc-adr`, `/sdlc-qa`, `/sdlc-review`, `/sdlc-ship`, `/sdlc-start-orchestration`, `/sdlc-refresh`.
+- **13 slash commands**: `/sdlc-audit`, `/sdlc-issues`, `/sdlc-spec`, `/sdlc-start`, `/sdlc-handoff`, `/sdlc-pickup`, `/sdlc-handoff-pr`, `/sdlc-adr`, `/sdlc-qa`, `/sdlc-review`, `/sdlc-ship`, `/sdlc-start-orchestration`, `/sdlc-refresh`.
+- **Existing-project & multi-repo root readiness**: `sdlc-kit audit` (`/sdlc-audit`) scores brownfield repos or multi-repo root folders (`0–100`, `P0`/`P1`/`P2` across secrets/`.env`, CI/CD, tests, lockfiles, SQL migrations, and `>4 KB` instruction bloat), while `sdlc-kit issues` (`/sdlc-issues`) reads & triages GitHub (`gh`), GitLab (`glab`), and local `.claude/tasks/` issues across single or multi-repo workspaces.
 - **Covers repo setup to production**: milestone slicing, 5-state frontend checklist, QA pyramid, bugfix vs production hotfix, CI/CD, and Expand & Contract database migrations.
 - **Size routing, spec gates, and resumable state**: `/sdlc-start` classifies tasks as S/M/L, `/sdlc-spec` pauses at an explicit approval gate before issue breakdown, and `.claude/HANDOFF.md` (`Task | Stage | Size`) plus gitignored `.claude/tasks/<slug>/` artifacts resume cleanly across `/clear`.
-- **Orchestrator protocol (Multi-LLM per division)**: fresh-context worker briefings and `<30-line` reports, plus `/sdlc-start-orchestration` and the interactive App CLI (`sdlc` / `sdlc-kit`) let **each SDLC division pick its own CLI, model & reasoning effort** across **12 terminal coding agents (+ Custom CLI)** (`Claude Code`, `Codex`, `Antigravity (agy)`, `GitHub Copilot CLI`, `OpenCode`, `Gemini CLI`, `Aider`, `Goose`, `Cline`, `Roo Code`, `Plandex`, `Amp`) in isolated git worktrees. Includes a zero-dependency arrow-key TUI (`role > CLI > model > effort`), live local model & effort discovery, `team.json` overwrite confirmation with `/refresh` (`/sdlc-refresh`), live `/` English slash palette, streaming cockpit commands (`/init`, `/dag`, `/board`, `/logs`, `/stats`), autonomous parallel DAG execution (`--run-all`, `--run-step`, `--approve-gate`), stdio MCP server (`sdlc-kit mcp`, 9 tools), design-review panel, user-only gates, conditional routing (`when`/`join`), anti-cheat artifact baselines, and deterministic CLI helpers (`clis`, `team`, `refresh`, `/`, `inspect`, `stats`, `mcp`, `--init-run`, `--prepare-step`, `--check-paths`, `--check-run`, `--run-status`, `--rerun-from`) (see [Multi-LLM team](#multi-llm-team-pick-your-model-per-division)).
+- **Orchestrator protocol (Multi-LLM per division)**: fresh-context worker briefings and `<30-line` reports, plus `/sdlc-start-orchestration` and the interactive App CLI (`sdlc` / `sdlc-kit`) let **each SDLC division pick its own CLI, model & reasoning effort** across **12 terminal coding agents (+ Custom CLI)** (`Claude Code`, `Codex`, `Antigravity (agy)`, `GitHub Copilot CLI`, `OpenCode`, `Gemini CLI`, `Aider`, `Goose`, `Cline`, `Roo Code`, `Plandex`, `Amp`) in isolated git worktrees. Includes a zero-dependency arrow-key TUI (`role > CLI > model > effort`), live local model & effort discovery, `team.json` overwrite confirmation with `/refresh` (`/sdlc-refresh`), live `/` English slash palette, streaming cockpit commands (`/init`, `/audit`, `/issues`, `/dag`, `/board`, `/logs`, `/stats`), autonomous parallel DAG execution (`--run-all`, `--run-step`, `--approve-gate`), stdio MCP server (`sdlc-kit mcp`, 11 tools), design-review panel, user-only gates, conditional routing (`when`/`join`), anti-cheat artifact baselines, and deterministic CLI helpers (`clis`, `team`, `refresh`, `/`, `inspect`, `audit`, `issues`, `stats`, `mcp`, `--init-run`, `--prepare-step`, `--check-paths`, `--check-run`, `--run-status`, `--rerun-from`) (see [Multi-LLM team](#multi-llm-team-pick-your-model-per-division)).
 
 ---
 
@@ -44,7 +45,7 @@ Long sessions, bloated global instructions, full test logs, and whole chat histo
 npm install -g sdlc-kit
 sdlc
 
-# Or auto-detect installed AI agents and install skills + 11 commands directly
+# Or auto-detect installed AI agents and install skills + 13 commands directly
 npx sdlc-kit --install
 ```
 
@@ -55,7 +56,7 @@ The package is published on npm as [`sdlc-kit`](https://www.npmjs.com/package/sd
 ### Install for Specific Agents
 
 ```bash
-# Claude Code only (skills + 11 slash commands + 2 subagents)
+# Claude Code only (skills + 13 slash commands + 2 subagents)
 npx sdlc-kit --claude
 
 # Claude Code + token-saving preset: adds opusplan (only if you have no model set),
@@ -65,10 +66,10 @@ npx sdlc-kit --claude --optimize
 # Codex only
 npx sdlc-kit --codex
 
-# Antigravity (skills + 11 slash commands)
+# Antigravity (skills + 13 slash commands)
 npx sdlc-kit --antigravity
 
-# Cursor, OpenCode, GitHub Copilot CLI, or Gemini CLI (skills + 11 slash commands)
+# Cursor, OpenCode, GitHub Copilot CLI, or Gemini CLI (skills + 13 slash commands)
 npx sdlc-kit --cursor
 npx sdlc-kit --opencode
 npx sdlc-kit --copilot
@@ -79,6 +80,10 @@ npx sdlc-kit --local
 
 # Scaffold a project repository (docs/INDEX.md, ADR template, PR template, AGENTS.md + CLAUDE.md bridge, .gitignore)
 npx sdlc-kit --project
+
+# Audit an existing project or multi-repo root folder & scan open issues across repos
+npx sdlc-kit audit
+npx sdlc-kit issues
 
 # Run a read-only health & token-efficiency audit
 npx sdlc-kit --doctor
@@ -107,16 +112,18 @@ npx skills add sumitroajiprabowo/sdlc-kit
 Run `sdlc` or `sdlc-kit` in any interactive terminal (or `sdlc-kit app` / `sdlc-kit --app`) to open the Claude-CLI-style SDLC cockpit:
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/sumitroajiprabowo/sdlc-kit/main/assets/app-cli-demo.svg" alt="sdlc-kit interactive App CLI cockpit: status banner, live slash command autocomplete (22 built-in + 11 /sdlc-*), 4-step arrow-key team setup wizard, and parallel /run --all" width="800">
+  <img src="https://raw.githubusercontent.com/sumitroajiprabowo/sdlc-kit/main/assets/app-cli-demo.svg" alt="sdlc-kit interactive App CLI cockpit: status banner, live slash command autocomplete (24 built-in + 13 /sdlc-*), 4-step arrow-key team setup wizard, and parallel /run --all" width="800">
 </p>
 
 - **Rounded status banner**: displays the active `version`, `workspace` (`single-repo` or `multi-repo` with child repo count), active `team.json` path & role count, and active orchestration runs.
 - **Live `/` slash dropdown autocomplete**: type `/` at the `sdlc-kit › ` prompt to browse and filter commands with `↑` / `↓`, `Tab` (complete), `Enter` (run), `Esc` (close), plus command history.
-- **22 built-in cockpit commands + 11 AI workflow references**:
+- **24 built-in cockpit commands + 13 AI workflow references**:
 
 | Command | Description |
 |---|---|
 | `/init` | One-command onboarding: install skills, scaffold project, configure team & run doctor |
+| `/audit` | Audit existing project or multi-repo workspace SDLC readiness, security & CI/CD (`/audit [repo] [--json]`) |
+| `/issues` | List & triage open GitHub/GitLab/local issues across single or multi-repo workspace (`/issues [pick\|--repo <name>\|--label <tag>]`) |
 | `/team` | Configure multi-CLI `team.json` roster (`/team show`, `/team edit <role>`, `-p\|-g`, `--no-probe`, `--force`) |
 | `/refresh` | Refresh detected AI CLIs, model caches & `team.json` (confirms before overwriting) |
 | `/clis` | Show installed terminal coding agents (12 CLIs), model counts & effort tiers |
@@ -134,12 +141,12 @@ Run `sdlc` or `sdlc-kit` in any interactive terminal (or `sdlc-kit app` / `sdlc-
 | `/rerun` | Reset a step and downstream dependents (`/rerun <slug> <step> [reason]`) |
 | `/check` | Validate an orchestration run (`/check <slug>`) |
 | `/ask` | Ask the configured `tech-lead` CLI a read-only question (`/ask <prompt>`) |
-| `/install` | Install or update skills & 11 slash commands (`--claude\|--codex\|--copilot\|--gemini\|--all`) |
+| `/install` | Install or update skills & 13 slash commands (`--claude\|--codex\|--copilot\|--gemini\|--all`) |
 | `/help` | Show all CLI and AI workflow slash commands (English reference) |
 | `/clear` | Clear screen and redraw status banner |
 | `/exit` | Exit `sdlc-kit` interactive mode |
 
-> Typing `/sdlc-` in the cockpit (or running `sdlc-kit /` / `sdlc-kit commands`) opens the English reference and usage for all 11 AI workflow commands (`/sdlc-spec`, `/sdlc-start`, `/sdlc-handoff`, `/sdlc-pickup`, `/sdlc-handoff-pr`, `/sdlc-adr`, `/sdlc-qa`, `/sdlc-review`, `/sdlc-ship`, `/sdlc-start-orchestration`, `/sdlc-refresh`).
+> Typing `/sdlc-` in the cockpit (or running `sdlc-kit /` / `sdlc-kit commands`) opens the English reference and usage for all 13 AI workflow commands (`/sdlc-audit`, `/sdlc-issues`, `/sdlc-spec`, `/sdlc-start`, `/sdlc-handoff`, `/sdlc-pickup`, `/sdlc-handoff-pr`, `/sdlc-adr`, `/sdlc-qa`, `/sdlc-review`, `/sdlc-ship`, `/sdlc-start-orchestration`, `/sdlc-refresh`).
 
 ---
 
@@ -148,9 +155,9 @@ Run `sdlc` or `sdlc-kit` in any interactive terminal (or `sdlc-kit app` / `sdlc-
 | Flag | Description |
 |---|---|
 | `--install` | Run installer directly (auto-runs in non-TTY or when target flags are passed) |
-| `--claude` | Install skills, 11 slash commands & 2 subagents into `~/.claude/` |
-| `--codex` | Install skills into `~/.agents/skills/` and the 11 commands as explicit-only skills in `~/.codex/skills/` |
-| `--antigravity` | Install skills into `~/.agents/skills/` and the 11 commands as explicit-only skills in `~/.gemini/config/skills/` |
+| `--claude` | Install skills, 13 slash commands & 2 subagents into `~/.claude/` |
+| `--codex` | Install skills into `~/.agents/skills/` and the 13 commands as explicit-only skills in `~/.codex/skills/` |
+| `--antigravity` | Install skills into `~/.agents/skills/` and the 13 commands as explicit-only skills in `~/.gemini/config/skills/` |
 | `--cursor` | Install skills into `~/.cursor/skills/` and commands into `~/.cursor/commands/` |
 | `--opencode` | Install skills into `~/.agents/skills/` and commands into `~/.config/opencode/commands/` |
 | `--copilot` | Install skills into `~/.agents/skills/` and commands into `~/.copilot/commands/` |
@@ -160,9 +167,11 @@ Run `sdlc` or `sdlc-kit` in any interactive terminal (or `sdlc-kit app` / `sdlc-
 | `--all` | Install across `claude`, `codex`, `antigravity`, `cursor`, `opencode`, `copilot`, `gemini`, and `local` |
 | `--optimize` | With `--claude`: backs up `~/.claude/settings.json` (the original `.bak` is never overwritten), then adds only the keys you haven't set: `opusplan` model, 200k context cap, tool search, auto-compact at 70%, bounded outputs, and a statusline showing context %, session cost, and token counts. Run `--claude --uninstall` to revert just those keys |
 | `--doctor` | Run a read-only health & token-efficiency audit |
-| `--json` | Emit machine-readable JSON for `--doctor`, `--check-run`, `--run-status`, and `stats` |
+| `--json` | Emit machine-readable JSON for `--doctor`, `audit`, `issues`, `--check-run`, `--run-status`, and `stats` |
 | `app` / `--app` | Launch interactive SDLC App CLI cockpit (`sdlc` or `sdlc-kit` in TTY) with live `/` slash autocomplete |
 | `inspect` / `--inspect` | Inspect current repository (or multi-repo umbrella workspace) stack, scripts, profiles, CI & E2E |
+| `audit` / `--audit [dir]` | Score (`0–100`) an existing project or multi-repo root folder across security/`.env`, CI/CD, tests, lockfiles, migrations & docs (`--repo <name>`, `--json`) |
+| `issues` / `--issues [dir]` | List & triage open/closed GitHub (`gh`), GitLab (`glab`) & local issues across single or multi-repo folders (`--repo`, `--label`, `--milestone`, `--assignee`, `--search`, `--state`, `--limit`, `--pick`, `--json`) |
 | `clis` / `--detect-clis` | Detect installed AI CLIs (12 terminal coding agents) & live models/efforts as JSON |
 | `team` / `--setup-team` | Interactive 4-step wizard (`role > CLI > model > effort`) to configure `team.json` (`-p` / `--project`, `-g` / `--global`, `--no-probe`, `--dry-run`, `--force`) |
 | `refresh` / `/refresh` / `--refresh` | Refresh detected AI CLIs, live model caches & `team.json` with overwrite confirmation (`-p`\|`-g`, `--force`) |
@@ -174,7 +183,7 @@ Run `sdlc` or `sdlc-kit` in any interactive terminal (or `sdlc-kit app` / `sdlc-
 | `--run-all <dir>` | Autonomously execute ready DAG waves in parallel until reaching a human gate or completion |
 | `--approve-gate <dir> <step>` | Validate via `--check-run` and record human approval (`approvedBy: "user"`) + board `DECISION` |
 | `stats` / `--stats` | Aggregate cumulative runs, tokens, cost & sendbacks across `.claude/tasks/` (`--json`) |
-| `mcp` / `--mcp` | Start zero-dependency stdio MCP server exposing 9 structured `sdlc_*` tools |
+| `mcp` / `--mcp` | Start zero-dependency stdio MCP server exposing 11 structured `sdlc_*` tools |
 | `--worktree-setup <dir>` | Create or reuse a role git worktree (`--role <role>`, optional `--base <ref>`) |
 | `--worktree-clean <dir>` | Remove managed role git worktrees |
 | `--rerun-from <dir> <step>` | Reset a step and all transitive downstream dependents to `pending` (`--from <step>`, `--reason <text>`) |
@@ -193,8 +202,8 @@ Run `sdlc` or `sdlc-kit` in any interactive terminal (or `sdlc-kit app` / `sdlc-
 ## Daily Developer Workflow
 
 ```text
-[0] Repo Setup   -> Thin AGENTS.md/CLAUDE.md (<4 KB) + docs/INDEX.md + path-scoped rules
-[0b] Team Setup  -> sdlc -> /team (or /refresh) -> role > CLI > model > effort -> team.json
+[0] Audit/Repo   -> /sdlc-audit (existing project / multi-repo score) + Thin AGENTS.md (<4 KB) + docs/INDEX.md
+[0b] Team/Triage -> sdlc -> /team -> /issues (or /sdlc-issues across repos) -> pick next issue
 [1] Plan         -> /sdlc-spec (big features, approval gate) -> /sdlc-start #123 (size S/M/L; 1 Issue = 1 PR)
 [2] Code         -> Planner designs -> Executor codes + targeted tests
 [2b] Team        -> /sdlc-start-orchestration "<task>": roles on own CLI/model, design-review, gates (check-run first)
@@ -206,13 +215,13 @@ Run `sdlc` or `sdlc-kit` in any interactive terminal (or `sdlc-kit app` / `sdlc-
 
 ### Usage by Agent
 
-- **Claude Code**: Use `/sdlc-spec` (for big features), `/sdlc-start #123`, `/sdlc-handoff`, `/sdlc-pickup`, `/sdlc-handoff-pr`, `/sdlc-adr`, `/sdlc-qa`, `/sdlc-review`, `/sdlc-ship`, `/sdlc-start-orchestration`, and `/sdlc-refresh` directly. Task state is saved in `.claude/HANDOFF.md` and `.claude/tasks/<slug>/`. With `--optimize`, press `Shift+Tab` twice for Plan Mode (Opus) and approve to execute on Sonnet (`opusplan`).
-- **Codex**: Run the 11 commands as skills: `$sdlc-start #123`, `$sdlc-spec`, `$sdlc-ship`, and so on (Codex removed custom prompts, so `/prompts:` no longer works). They load only when invoked. `$sdlc-workflow` and `$sdlc-orchestrator` are also available.
-- **Antigravity**: Skills in `~/.agents/skills/` are discovered automatically; reference `sdlc-workflow` during `/plan` or `sdlc-orchestrator` for `/swarm` and subagents. The 11 commands (`/sdlc-start #123`, `/sdlc-spec`, ...) are explicit-only skills in `~/.gemini/config/skills/` and load only when invoked.
-- **Cursor**: Skills in `~/.cursor/skills/` are discovered automatically and the 11 commands are available from `~/.cursor/commands/`.
-- **OpenCode**: Skills in `~/.agents/skills/` are discovered automatically; the 11 commands are in `~/.config/opencode/commands/`.
-- **GitHub Copilot CLI**: Skills in `~/.agents/skills/` are discovered automatically; the 11 commands are in `~/.copilot/commands/`.
-- **Gemini CLI**: Skills in `~/.agents/skills/` are discovered automatically; the 11 commands are in `~/.gemini/commands/`.
+- **Claude Code**: Use `/sdlc-audit`, `/sdlc-issues`, `/sdlc-spec` (for big features), `/sdlc-start #123`, `/sdlc-handoff`, `/sdlc-pickup`, `/sdlc-handoff-pr`, `/sdlc-adr`, `/sdlc-qa`, `/sdlc-review`, `/sdlc-ship`, `/sdlc-start-orchestration`, and `/sdlc-refresh` directly. Task state is saved in `.claude/HANDOFF.md` and `.claude/tasks/<slug>/`. With `--optimize`, press `Shift+Tab` twice for Plan Mode (Opus) and approve to execute on Sonnet (`opusplan`).
+- **Codex**: Run the 13 commands as skills: `$sdlc-audit`, `$sdlc-issues`, `$sdlc-start #123`, `$sdlc-spec`, `$sdlc-ship`, and so on (Codex removed custom prompts, so `/prompts:` no longer works). They load only when invoked. `$sdlc-workflow` and `$sdlc-orchestrator` are also available.
+- **Antigravity**: Skills in `~/.agents/skills/` are discovered automatically; reference `sdlc-workflow` during `/plan` or `sdlc-orchestrator` for `/swarm` and subagents. The 13 commands (`/sdlc-audit`, `/sdlc-issues`, `/sdlc-start #123`, ...) are explicit-only skills in `~/.gemini/config/skills/` and load only when invoked.
+- **Cursor**: Skills in `~/.cursor/skills/` are discovered automatically and the 13 commands are available from `~/.cursor/commands/`.
+- **OpenCode**: Skills in `~/.agents/skills/` are discovered automatically; the 13 commands are in `~/.config/opencode/commands/`.
+- **GitHub Copilot CLI**: Skills in `~/.agents/skills/` are discovered automatically; the 13 commands are in `~/.copilot/commands/`.
+- **Gemini CLI**: Skills in `~/.agents/skills/` are discovered automatically; the 13 commands are in `~/.gemini/commands/`.
 - **Local LLMs**: Load `~/.sdlc-kit/LOCAL_PROMPT.md` as your system prompt or project instruction.
 
 ---
@@ -265,6 +274,8 @@ Configs live in global `~/.sdlc-kit/team.json` and per-project `.sdlc/team.json`
 **Deterministic Orchestration CLI**
 
 ```bash
+npx sdlc-kit audit                                                       # score existing project or multi-repo root
+npx sdlc-kit issues --pick                                               # list & pick issues across single/multi-repo
 npx sdlc-kit clis                                                        # detect 12 CLIs, models & efforts (JSON)
 npx sdlc-kit team -p                                                     # interactive 4-step team.json wizard
 npx sdlc-kit refresh -p                                                  # refresh CLIs/models & confirm overwrite
@@ -283,7 +294,7 @@ npx sdlc-kit stats --json                                                # aggre
 
 ### MCP Server (`sdlc-kit mcp`)
 
-Expose all 9 structured orchestration tools (`sdlc_inspect`, `sdlc_doctor`, `sdlc_list_clis`, `sdlc_init_run`, `sdlc_prepare_step`, `sdlc_run_status`, `sdlc_check_paths`, `sdlc_check_run`, `sdlc_rerun_from`) over stdio JSON-RPC 2.0 with zero runtime dependencies:
+Expose all 11 structured orchestration & workspace tools (`sdlc_inspect`, `sdlc_doctor`, `sdlc_audit`, `sdlc_issues`, `sdlc_list_clis`, `sdlc_init_run`, `sdlc_prepare_step`, `sdlc_run_status`, `sdlc_check_paths`, `sdlc_check_run`, `sdlc_rerun_from`) over stdio JSON-RPC 2.0 with zero runtime dependencies:
 
 ```json
 {
@@ -365,7 +376,7 @@ npm run format                                                                  
 npm run typecheck
 node dist/bin/cli.js --help && node dist/bin/cli.js / | cat && node dist/bin/cli.js --inspect >/dev/null && node dist/bin/cli.js --doctor  # CLI smoke
 npm pack --dry-run                                                                               # package contents
-npm test                                                                                         # 11 hermetic suites in temp dirs
+npm test                                                                                         # 13 hermetic suites in temp dirs
 node dist/bin/cli.js --dry-run --all                                                             # preview install without writing
 ```
 

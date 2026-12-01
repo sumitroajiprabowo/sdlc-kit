@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="800" height="560" viewBox="0 0 800 560" role="img" aria-label="sdlc-kit demo: interactive App CLI, 11 slash commands, autonomous parallel DAG, and MCP server">
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="560" viewBox="0 0 800 560" role="img" aria-label="sdlc-kit demo: interactive App CLI, 13 slash commands, project audit, multi-repo issues, parallel DAG, and MCP server">
 <style>
 text{font:13px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 .cur{fill:#c9d1d9;animation:blink 1s steps(1) infinite}@keyframes blink{50%{opacity:0}}
@@ -18,12 +18,12 @@ text{font:13px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 <rect width="800" height="560" rx="12" fill="#0d1117" stroke="#30363d"/>
 <rect width="800" height="40" rx="12" fill="#161b22"/><rect y="28" width="800" height="12" fill="#161b22"/>
 <circle cx="24" cy="20" r="6" fill="#ff5f56"/><circle cx="44" cy="20" r="6" fill="#ffbd2e"/><circle cx="64" cy="20" r="6" fill="#27c93f"/>
-<text x="400" y="25" text-anchor="middle" fill="#8b949e" style="font-size:12px">sdlc-kit v0.12.0 - App CLI · 11 slash commands · parallel DAG · MCP</text>
+<text x="400" y="25" text-anchor="middle" fill="#8b949e" style="font-size:12px">sdlc-kit v0.13.0 - App CLI · 13 slash commands · /audit · /issues · MCP</text>
 <text class="l0" x="28" y="74" xml:space="preserve"><tspan fill="#8b949e">$ </tspan><tspan fill="#c9d1d9">npm i -g sdlc-kit &amp;&amp; sdlc-kit --claude --copilot --optimize</tspan></text>
-<text class="l1" x="28" y="98" xml:space="preserve"><tspan fill="#3fb950">[OK] </tspan><tspan fill="#c9d1d9">2 skills · 11 slash commands (/sdlc-*) · 2 subagents</tspan></text>
+<text class="l1" x="28" y="98" xml:space="preserve"><tspan fill="#3fb950">[OK] </tspan><tspan fill="#c9d1d9">2 skills · 13 slash commands (/sdlc-*) · 2 subagents</tspan></text>
 <text class="l2" x="28" y="122" xml:space="preserve"><tspan fill="#3fb950">[OK] </tspan><tspan fill="#c9d1d9">opusplan · 200k cap · statusline (ctx %, cost, tokens)</tspan></text>
-<text class="l3" x="28" y="152" xml:space="preserve"><tspan fill="#8b949e">$ </tspan><tspan fill="#58a6ff">sdlc   </tspan><tspan fill="#8b949e"># App CLI cockpit · 22 commands · 12 CLIs detected</tspan></text>
-<text class="l4" x="28" y="176" xml:space="preserve"><tspan fill="#58a6ff">sdlc-kit &gt; </tspan><tspan fill="#bc8cff">/init   </tspan><tspan fill="#8b949e">-&gt; skills + scaffold + /team + /doctor </tspan><tspan fill="#3fb950">[OK]</tspan></text>
+<text class="l3" x="28" y="152" xml:space="preserve"><tspan fill="#8b949e">$ </tspan><tspan fill="#58a6ff">sdlc   </tspan><tspan fill="#8b949e"># App CLI cockpit · 24 commands · 12 CLIs detected</tspan></text>
+<text class="l4" x="28" y="176" xml:space="preserve"><tspan fill="#58a6ff">sdlc-kit &gt; </tspan><tspan fill="#bc8cff">/audit </tspan><tspan fill="#3fb950">96/100 (A) </tspan><tspan fill="#8b949e">· </tspan><tspan fill="#bc8cff">/issues pick </tspan><tspan fill="#8b949e">-&gt; multi-repo </tspan><tspan fill="#3fb950">[OK]</tspan></text>
 <text class="l5" x="28" y="200" xml:space="preserve"><tspan fill="#58a6ff">sdlc-kit &gt; </tspan><tspan fill="#bc8cff">/team -p </tspan><tspan fill="#8b949e">-&gt; role &gt; CLI &gt; model &gt; effort · PONG </tspan><tspan fill="#3fb950">[OK]</tspan></text>
 <text class="l6" x="28" y="230" xml:space="preserve"><tspan fill="#58a6ff">&gt; </tspan><tspan fill="#bc8cff">/sdlc-spec </tspan><tspan fill="#c9d1d9">"invoice export"   </tspan><tspan fill="#d29922">[GATE] Spec saved. Approve?</tspan></text>
 <text class="l7" x="28" y="254" xml:space="preserve"><tspan fill="#58a6ff">&gt; </tspan><tspan fill="#c9d1d9">approve   </tspan><tspan fill="#3fb950">[OK] </tspan><tspan fill="#8b949e">Status: approved -&gt; </tspan><tspan fill="#bc8cff">/sdlc-start </tspan><tspan fill="#c9d1d9">#12 (size M)</tspan></text>
@@ -33,7 +33,7 @@ text{font:13px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 <text class="l11" x="28" y="356" xml:space="preserve"><tspan fill="#3fb950">  [OK] </tspan><tspan fill="#c9d1d9">--check-run: 0 errors  </tspan><tspan fill="#d29922">[GATE] /approve invoice gate-design</tspan></text>
 <text class="l12" x="28" y="380" xml:space="preserve"><tspan fill="#8b949e">  wave 2: </tspan><tspan fill="#c9d1d9">backend (agy) || frontend (codex) || devops (copilot)</tspan></text>
 <text class="l13" x="28" y="404" xml:space="preserve"><tspan fill="#3fb950">  [OK] </tspan><tspan fill="#c9d1d9">--check-paths · checks · review · security · qa </tspan><tspan fill="#3fb950">PASS</tspan></text>
-<text class="l14" x="28" y="432" xml:space="preserve"><tspan fill="#58a6ff">sdlc-kit &gt; </tspan><tspan fill="#bc8cff">/dag </tspan><tspan fill="#c9d1d9">invoice · </tspan><tspan fill="#bc8cff">/stats </tspan><tspan fill="#8b949e">($0.38 · 19.7k tok) · </tspan><tspan fill="#39c5cf">mcp (9)</tspan></text>
+<text class="l14" x="28" y="432" xml:space="preserve"><tspan fill="#58a6ff">sdlc-kit &gt; </tspan><tspan fill="#bc8cff">/dag </tspan><tspan fill="#c9d1d9">invoice · </tspan><tspan fill="#bc8cff">/stats </tspan><tspan fill="#8b949e">($0.38 · 19.7k tok) · </tspan><tspan fill="#39c5cf">mcp (11)</tspan></text>
 <text class="l15" x="28" y="462" xml:space="preserve"><tspan fill="#8b949e">~/app  </tspan><tspan fill="#d29922">ctx 68% (/sdlc-handoff)</tspan><tspan fill="#8b949e">  $0.42  in 120k/out 8k  Opus</tspan></text>
 <rect class="cur" x="28" y="484" width="8" height="15"/>
 <rect x="24" y="512" width="752" height="32" rx="6" fill="#161b22" stroke="#30363d"/>

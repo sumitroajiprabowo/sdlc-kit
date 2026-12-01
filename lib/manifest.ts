@@ -29,6 +29,8 @@ export const COMMAND_FILES = [
   'sdlc-ship.md',
   'sdlc-start-orchestration.md',
   'sdlc-refresh.md',
+  'sdlc-audit.md',
+  'sdlc-issues.md',
 ];
 export const AGENT_FILES = ['sdlc-reviewer.md', 'sdlc-tester.md'];
 
