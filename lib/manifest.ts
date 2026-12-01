@@ -8,7 +8,7 @@ function findPackageRoot(start: string): string {
   let dir = start;
   while (!fs.existsSync(path.join(dir, 'package.json'))) {
     const parent = path.dirname(dir);
-    if (parent === dir) throw new Error('package.json not found above ' + start);
+    if (parent === dir) throw new Error(`package.json not found above ${start}`);
     dir = parent;
   }
   return dir;
@@ -28,6 +28,7 @@ export const COMMAND_FILES = [
   'sdlc-review.md',
   'sdlc-ship.md',
   'sdlc-start-orchestration.md',
+  'sdlc-refresh.md',
 ];
 export const AGENT_FILES = ['sdlc-reviewer.md', 'sdlc-tester.md'];
 

@@ -21,10 +21,13 @@ jobs:
           node-version: ${{ matrix.node-version }}
       - run: npm ci
       - run: npm run typecheck
+      - run: npm run lint
       - run: npm test
       - run: node dist/bin/cli.js --help
+      - run: node dist/bin/cli.js /
+      - run: node dist/bin/cli.js clis
       - run: node dist/bin/cli.js --inspect
       - run: node dist/bin/cli.js --dry-run --all
-      - run: node dist/bin/cli.js --doctor
+      - run: node dist/bin/cli.js --doctor --json
       - run: npm pack --dry-run
       - run: npm audit --audit-level=moderate

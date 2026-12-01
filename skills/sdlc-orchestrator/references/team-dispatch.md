@@ -1,6 +1,6 @@
 # Multi-CLI Team Dispatch Reference
 
-Dispatch each SDLC division as a fresh-context headless CLI process so every role picks the CLI and LLM (`claude`, `codex`, Antigravity `agy`, `opencode`) best suited to its work.
+Dispatch each SDLC division as a fresh-context headless CLI process so every role picks the CLI and LLM (`claude`, `codex`, Antigravity `agy`, GitHub Copilot `copilot`, `opencode`) best suited to its work.
 
 ## Role Catalog
 
@@ -19,7 +19,7 @@ Custom roles (e.g. `data`, `ml`) can be added with the same schema; disabled (`"
 
 ## Team Config Schema
 
-Loaded from global `~/.sdlc-kit/team.json`, with project `.sdlc/team.json` overriding per role (add optional `"repo": "<child-dir>"` for multi-repo workspaces):
+Loaded from global `~/.sdlc-kit/team.json`, with project `.sdlc/team.json` overriding per role (optional `"repo": "<child-dir>"` for multi-repo; optional `"effort"` passed as `--effort` / `-c model_reasoning_effort`):
 
 ```json
 {
@@ -46,13 +46,16 @@ Pass the brief as the prompt argument `"$(cat .claude/tasks/<slug>/<role>-brief.
 | `claude` | `claude -p --model M --permission-mode acceptEdits "<brief>"` | `claude -p --model M --permission-mode plan "<brief>"` |
 | `codex` | `codex exec -m M -s workspace-write "<brief>"` | `codex exec -m M -s read-only "<brief>"` |
 | `agy` | `agy --model M --mode accept-edits -p "<brief>"` | `agy --model M --mode plan -p "<brief>"` |
+| `copilot` | `copilot --model M --allow-tool=write -s -p "<brief>"` | `copilot --model M --mode plan -s -p "<brief>"` |
 | `opencode` | `opencode run -m provider/model "<brief>"` | `opencode run -m provider/model --agent plan "<brief>"` |
 
 Resume (same model/mode/sandbox flags as first dispatch; never permission-bypass flags):
 - `claude`: `claude -p --resume <id> --model M --permission-mode <same mode> "<msg>"` (capture `session_id` via `--output-format json`)
 - `agy`: `agy --conversation <id> --model M --mode <same mode> -p "<msg>"` (capture `conversation_id` via `--output-format json`)
 - `codex`: `codex exec resume <id> -m M -c 'sandbox_mode="<same sandbox>"' "<msg>"` (id from `--json` `thread_id` or stderr `session id:`; resume has no `-s`, so pass the sandbox via `-c`)
+- `copilot`: `copilot --resume=<id> --model M --mode <same> -s -p "<msg>"` (capture session id via `--output-format json`)
 - `opencode`: `opencode run -m provider/model --session <id> "<msg>"` (capture `sessionID` (`ses_...`) via `--format json`; custom ids are rejected; add `--agent plan` for read-only)
+- **Additional terminal agents** (`gemini`, `aider`, `goose`, `cline`, `roo`, `plandex`, `amp`): auto-detected by `sdlc-kit clis` / `sdlc-kit team`; dispatch using each agent's non-interactive/plan flags without permission bypasses.
 
 Example write dispatch (`.claude/tasks/` is gitignored and lives only in the main checkout, so use an absolute path):
 
@@ -71,7 +74,6 @@ TASKS="$PWD/.claude/tasks/<slug>"
 - **Model probe**: before saving a role, probe its CLI+model with a one-line read-only call (e.g. reply `PONG`). On error, ask the user for another model. Account plans may not support every model. For `agy`, a tier-suffixed model (`-low`/`-medium`/`-high`) already fixes the effort, so omit `--effort` or pass the matching value; a mismatch fails as "invalid model selection" (the probe catches it). On a quota or usage-limit error mid-run, probe a fallback model, post a `DECISION` on the board, update the roster, and rerun the step (the failed attempt still counts toward the circuit breaker). Also check the CLI's resume flag exists in its `--help` (`--resume` for claude, `--conversation` for agy, `exec resume` for codex, `--session` for opencode); if missing, record `resume: false` for that role in the roster so its threads fall back to next-wave relay (see `team-debate.md` Live Threads).
 
 ## Worktree Isolation Recipe
-
 1. Create a worktree per write role (`git -C <repo>` when `role.repo` is set; reuse if present on `resume <slug>`):
    `git worktree add ../<repo>-<role> -b <branch>-<role>`
 2. Run the role's headless CLI with `../<repo>-<role>` as the working directory and save its `<30-line` report to `.claude/tasks/<slug>/<role>-report.md`.
@@ -79,7 +81,6 @@ TASKS="$PWD/.claude/tasks/<slug>"
    `git worktree remove ../<repo>-<role>`
 
 ## Safety & Cost Rules
-
 - **No permission bypasses**: Never pass permission-bypass or auto-approve-all flags to any worker CLI.
 - **Blocked escalation**: If a worker is blocked by permissions, it must return `Status: BLOCKED` so the lead can ask the user.
 - **Fresh context only**: Never forward the lead's conversation history; send only `.claude/tasks/<slug>/<role>-brief.md`.

@@ -1,11 +1,12 @@
 {
   "name": "sdlc-kit",
   "version": "0.11.0",
-  "description": "Universal, token-efficient SDLC workflow skills, commands, and orchestrator protocol for Claude Code, Codex, Antigravity, and Local LLMs.",
+  "description": "Interactive SDLC App CLI (sdlc), token-efficient workflow skills, 11 slash commands, and multi-CLI orchestrator protocol for Claude Code, Codex, Antigravity, GitHub Copilot CLI, OpenCode, Cursor, Gemini CLI, Aider, Goose, and local LLMs.",
   "type": "module",
   "license": "MIT",
   "bin": {
-    "sdlc-kit": "dist/bin/cli.js"
+    "sdlc-kit": "dist/bin/cli.js",
+    "sdlc": "dist/bin/cli.js"
   },
   "publishConfig": {
     "access": "public"
@@ -28,18 +29,26 @@
   "scripts": {
     "build": "tsc",
     "typecheck": "tsc --noEmit",
+    "lint": "biome check bin lib test",
+    "format": "biome check --write bin lib test",
     "prepare": "npm run build",
-    "test": "npm run build && node --test dist/test/cli.test.js dist/test/check-run.test.js dist/test/doctor.test.js dist/test/context-inspector.test.js dist/test/run-engine.test.js dist/test/orchestrator-e2e.test.js"
+    "test": "npm run build && node --test dist/test/cli.test.js dist/test/cli-discovery.test.js dist/test/check-run.test.js dist/test/doctor.test.js dist/test/context-inspector.test.js dist/test/run-engine.test.js dist/test/tui.test.js dist/test/team-setup.test.js dist/test/app-shell.test.js dist/test/orchestrator-e2e.test.js"
   },
   "keywords": [
     "claude-code",
     "codex",
     "antigravity",
+    "github-copilot",
+    "opencode",
+    "cursor",
+    "gemini-cli",
+    "aider",
     "llm",
     "sdlc",
     "agent-skills",
     "token-optimization",
-    "orchestrator"
+    "orchestrator",
+    "multi-agent"
   ],
   "author": "sumitroajiprabowo",
   "repository": {
@@ -51,6 +60,7 @@
   },
   "homepage": "https://github.com/sumitroajiprabowo/sdlc-kit#readme",
   "devDependencies": {
+    "@biomejs/biome": "2.6.9",
     "@types/node": "^22.20.6",
     "typescript": "~5.9.0"
   }

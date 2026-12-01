@@ -8,13 +8,17 @@ import { checkRun } from '../lib/check-run.js';
 import { parseArgs } from '../lib/installer.js';
 import { DEFAULT_PACKAGE_ROOT } from '../lib/manifest.js';
 import {
+  approveGate,
+  cleanRoleWorktrees,
   extractWorkerOutput,
   getRunStatus,
   initRun,
   prepareStep,
   rerunFromStep,
-  runScriptStep,
   resolveRoleRepoDir,
+  runScriptStep,
+  runStep,
+  setupRoleWorktree,
   verifyOwnedPaths,
 } from '../lib/run-engine.js';
 
@@ -162,7 +166,11 @@ test('extractWorkerOutput handles claude, agy, opencode, codex, and delta costs'
 
   const ocRaw = [
     JSON.stringify({ sessionID: 'ses_oc1', part: { text: 'working...' } }),
-    JSON.stringify({ sessionID: 'ses_oc1', part: { text: 'Status: DONE\nok' }, usage: { input_tokens: 50, output_tokens: 10 } }),
+    JSON.stringify({
+      sessionID: 'ses_oc1',
+      part: { text: 'Status: DONE\nok' },
+      usage: { input_tokens: 50, output_tokens: 10 },
+    }),
   ].join('\n');
   const ocOut = extractWorkerOutput('opencode', ocRaw);
   assert.equal(ocOut.sessionId, 'ses_oc1');
@@ -347,10 +355,10 @@ test('prepareStep scopes panel messages and rerunFromStep preserves disabled rol
   const init = initRun(taskDir, 'feature', { homeDir: home, cwd: DEFAULT_PACKAGE_ROOT });
   fs.appendFileSync(
     init.boardPath,
-    [
+    `${[
       '[design] tech-lead → backend: QUESTION #1 check API contract?',
       '[design] tech-lead → devops: QUESTION #2 infra unrelated',
-    ].join('\n') + '\n',
+    ].join('\n')}\n`,
   );
 
   const panelPrep = prepareStep(taskDir, 'design-review');
@@ -392,7 +400,8 @@ test('initRun overwrite guard, orphan modifier rejection, and verifyOwnedPaths e
 
   // CLI --init-run refuses overwrite without --force and succeeds with --force
   assert.throws(
-    () => execFileSync(process.execPath, [cliPath, '--init-run', taskDir, '--workflow', 'hotfix'], { stdio: 'pipe', env }),
+    () =>
+      execFileSync(process.execPath, [cliPath, '--init-run', taskDir, '--workflow', 'hotfix'], { stdio: 'pipe', env }),
     (err: NodeJS.ErrnoException & { status?: number }) => err.status === 1,
   );
   const cliForced = execFileSync(
@@ -412,6 +421,9 @@ test('initRun overwrite guard, orphan modifier rejection, and verifyOwnedPaths e
   ]) {
     assert.throws(() => parseArgs(args), /requires? --/);
   }
+  assert.equal(parseArgs(['--worktree-clean', 'dir', '--role', 'backend']).role, 'backend');
+  assert.equal(parseArgs(['--run-step', 'dir', 'clarify', '--role', 'tech-lead']).role, 'tech-lead');
+  assert.equal(parseArgs(['--approve-gate', 'dir', 'gate-design', '--reason', 'looks good']).reason, 'looks good');
 
   // verifyOwnedPaths: spaces in filenames, baseRef flag injection, and read-only roles
   const repo = makeTempDir('sdlc-re-hard-git-');
@@ -445,7 +457,8 @@ test('initRun overwrite guard, orphan modifier rejection, and verifyOwnedPaths e
   assert.deepEqual(roRes.violations, ['src/api/my file.ts']);
 
   assert.throws(
-    () => execFileSync(process.execPath, [cliPath, '--check-paths', repo, '--role', 'reviewer'], { stdio: 'pipe', env }),
+    () =>
+      execFileSync(process.execPath, [cliPath, '--check-paths', repo, '--role', 'reviewer'], { stdio: 'pipe', env }),
     (err: NodeJS.ErrnoException & { status?: number }) => err.status === 1,
   );
 });
@@ -500,8 +513,110 @@ test('prepareStep writes ## Scope and --check-paths resolves role.repo & cwd tea
   execFileSync('git', ['worktree', 'add', wtApi, '-b', 'feat-api'], { cwd: apiRepo, stdio: 'pipe' });
   fs.writeFileSync(path.join(wtApi, 'outside.txt'), 'leak\n');
   assert.throws(
-    () => execFileSync(process.execPath, [cliPath, '--check-paths', wtApi, '--role', 'backend'], { cwd: umbrella, stdio: 'pipe', env }),
+    () =>
+      execFileSync(process.execPath, [cliPath, '--check-paths', wtApi, '--role', 'backend'], {
+        cwd: umbrella,
+        stdio: 'pipe',
+        env,
+      }),
     (err: NodeJS.ErrnoException & { status?: number }) => err.status === 1,
   );
   execFileSync('git', ['worktree', 'remove', '--force', wtApi], { cwd: apiRepo, stdio: 'pipe' });
+});
+
+test('extractWorkerOutput parses copilot/gemini JSON, and runStep + approveGate + budget + worktrees work end-to-end', () => {
+  const copilotOut = extractWorkerOutput(
+    'copilot',
+    JSON.stringify({
+      session_id: 'cop-123',
+      result: 'Implemented endpoint\nStatus: DONE\n- Files Modified: src/a.ts',
+      usage: { input_tokens: 150, output_tokens: 45 },
+      total_cost_usd: 0.02,
+    }),
+  );
+  assert.equal(copilotOut.sessionId, 'cop-123');
+  assert.equal(copilotOut.hasStatusLine, true);
+  assert.equal(copilotOut.tokens?.input, 150);
+  assert.equal(copilotOut.costDeltaUsd, 0.02);
+
+  const geminiOut = extractWorkerOutput(
+    'gemini',
+    JSON.stringify({
+      session_id: 'gem-1',
+      response: 'Status: DONE\n- OK',
+      usage: { input_tokens: 50, output_tokens: 10 },
+    }),
+  );
+  assert.equal(geminiOut.sessionId, 'gem-1');
+  assert.equal(geminiOut.hasStatusLine, true);
+
+  const home = makeTempDir('sdlc-runstep-home-');
+  const proj = makeTempDir('sdlc-runstep-proj-');
+  fs.mkdirSync(path.join(proj, '.sdlc'), { recursive: true });
+  fs.writeFileSync(
+    path.join(proj, '.sdlc', 'team.json'),
+    JSON.stringify({
+      version: 1,
+      budget: { maxCostUsd: 0.05 },
+      roles: {
+        'tech-lead': { cli: 'claude', model: 'opus', enabled: true, paths: [] },
+        backend: { cli: 'copilot', model: 'gpt-5.4', effort: 'medium', enabled: true, paths: ['src/'] },
+        frontend: { cli: 'codex', model: 'gpt-5.4', enabled: false, paths: [] },
+        mobile: { cli: 'agy', model: 'gemini-4-neon-medium', enabled: false, paths: [] },
+        qa: { cli: 'opencode', model: 'opencode/fast', enabled: false, paths: [] },
+        devops: { cli: 'copilot', model: 'gpt-5.4', enabled: false, paths: [] },
+        security: { cli: 'agy', model: 'gemini-4-neon-high', enabled: false, paths: [] },
+        reviewer: { cli: 'claude', model: 'opus', enabled: false, paths: [] },
+      },
+    }),
+  );
+
+  const taskDir = path.join(proj, '.claude', 'tasks', 'rs-1');
+  initRun(taskDir, 'feature', { homeDir: home, cwd: proj });
+
+  // Run clarify step with mocked runner -> records session & cost
+  const stepRes = runStep(taskDir, 'clarify', {
+    homeDir: home,
+    cwd: proj,
+    spawnRunner: () => ({
+      status: 0,
+      stdout: JSON.stringify({
+        session_id: 'lead-sess-1',
+        result: 'Status: DONE\n- Clarified scope',
+        total_cost_usd: 0.06,
+      }),
+      stderr: '',
+    }),
+  });
+  assert.equal(stepRes.ok, true);
+  assert.equal(stepRes.status, 'done');
+  assert.equal(stepRes.sessionId, 'lead-sess-1');
+
+  // Budget guardrail now blocks next step because 0.06 >= 0.05
+  const status = getRunStatus(taskDir, { homeDir: home });
+  assert.equal(status.budgetExceeded, true);
+  const blocked = runStep(taskDir, 'design', { homeDir: home, cwd: proj });
+  assert.equal(blocked.ok, false);
+  assert.equal(blocked.status, 'blocked-budget');
+
+  // Worktree setup & clean in real git repo
+  const gitRepo = makeTempDir('sdlc-wt-repo-');
+  execFileSync('git', ['init'], { cwd: gitRepo, stdio: 'pipe' });
+  execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: gitRepo, stdio: 'pipe' });
+  execFileSync('git', ['config', 'user.name', 'Test'], { cwd: gitRepo, stdio: 'pipe' });
+  fs.writeFileSync(path.join(gitRepo, 'README.md'), '# test\n');
+  execFileSync('git', ['add', '.'], { cwd: gitRepo, stdio: 'pipe' });
+  execFileSync('git', ['commit', '-m', 'init'], { cwd: gitRepo, stdio: 'pipe' });
+
+  const wt = setupRoleWorktree(gitRepo, 'backend', 'feat-wt', { homeDir: home });
+  assert.equal(wt.created, true);
+  assert.ok(fs.existsSync(wt.worktreeDir));
+  const cleaned = cleanRoleWorktrees(gitRepo, ['backend'], { homeDir: home });
+  assert.equal(cleaned.removed.length, 1);
+  assert.equal(fs.existsSync(wt.worktreeDir), false);
+
+  // approveGate rejects when prior steps aren't done yet
+  const badGate = approveGate(taskDir, 'gate-design', { homeDir: home });
+  assert.equal(badGate.ok, false);
+  assert.ok(badGate.errors.length > 0);
 });

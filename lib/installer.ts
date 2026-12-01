@@ -8,22 +8,31 @@ import {
   COMMAND_FILES,
   DEFAULT_PACKAGE_ROOT,
   LOCAL_PROMPT_NAME,
+  loadManifest,
+  type Manifest,
   PRE_RENAME_LOCAL_PROMPT_NAME,
   PROJECT_GITIGNORE_ENTRIES,
-  SKILL_NAMES,
-  loadManifest,
   readPackageVersion,
+  type SettingsRecord,
+  SKILL_NAMES,
   saveManifest,
   sha256,
-  type Manifest,
-  type SettingsRecord,
 } from './manifest.js';
 
+export { type DoctorCheck, type DoctorResult, runDoctor } from './doctor.js';
 export { AGENT_FILES, COMMAND_FILES, DEFAULT_PACKAGE_ROOT, SKILL_NAMES } from './manifest.js';
-export { runDoctor, type DoctorCheck, type DoctorResult } from './doctor.js';
 
-export type Target = 'claude' | 'codex' | 'antigravity' | 'cursor' | 'opencode' | 'local' | 'project';
-type CommandTarget = 'claude' | 'cursor' | 'opencode';
+export type Target =
+  | 'claude'
+  | 'codex'
+  | 'antigravity'
+  | 'cursor'
+  | 'opencode'
+  | 'copilot'
+  | 'gemini'
+  | 'local'
+  | 'project';
+type CommandTarget = 'claude' | 'cursor' | 'opencode' | 'copilot' | 'gemini';
 
 export interface InstallerOptions {
   targets: Target[];
@@ -37,6 +46,10 @@ export interface InstallerOptions {
   initRun?: string;
   workflow?: string;
   prepareStep?: { dir: string; step: string };
+  runStep?: { dir: string; step: string };
+  approveGate?: { dir: string; step: string };
+  worktreeSetup?: string;
+  worktreeClean?: string;
   rerunFrom?: { dir: string; step: string };
   from?: string;
   reason?: string;
@@ -44,6 +57,15 @@ export interface InstallerOptions {
   role?: string;
   base?: string;
   runStatus?: string;
+  setupTeam?: boolean;
+  detectClis?: boolean;
+  global?: boolean;
+  noProbe?: boolean;
+  refresh?: boolean;
+  slashPalette?: boolean;
+  app?: boolean;
+  install?: boolean;
+  json?: boolean;
   force: boolean;
   help: boolean;
   version: boolean;
@@ -89,8 +111,20 @@ const LEGACY_COMMAND_FILES = COMMAND_FILES.map((f) => f.replace(/^sdlc-/, ''));
 
 // Claude Code built-in slash commands/skills our command names must never equal.
 export const RESERVED_COMMAND_NAMES = [
-  'clear', 'code-review', 'compact', 'config', 'help', 'init', 'loop', 'review',
-  'run', 'schedule', 'security-review', 'ship', 'simplify', 'steward',
+  'clear',
+  'code-review',
+  'compact',
+  'config',
+  'help',
+  'init',
+  'loop',
+  'review',
+  'run',
+  'schedule',
+  'security-review',
+  'ship',
+  'simplify',
+  'steward',
 ];
 
 // Agents with a custom slash-command directory that accepts our markdown commands.
@@ -98,6 +132,8 @@ const COMMAND_DIRS: Record<CommandTarget, string[]> = {
   claude: ['.claude', 'commands'],
   cursor: ['.cursor', 'commands'],
   opencode: ['.config', 'opencode', 'commands'],
+  copilot: ['.copilot', 'commands'],
+  gemini: ['.gemini', 'commands'],
 };
 
 // Command dirs used by earlier releases; managed files there are migrated away.
@@ -116,9 +152,7 @@ function skillFromCommand(markdown: string, name: string, sigil: '$' | '/', extr
   const front = m?.[1] ?? '';
   const body = m?.[2] ?? text;
   const description = front.match(/^description:\s*(.+)$/m)?.[1] ?? `"${name}"`;
-  let converted = body
-    .replace(/`\$ARGUMENTS`/g, "the user's request")
-    .replace(/\$ARGUMENTS/g, "the user's request");
+  let converted = body.replace(/`\$ARGUMENTS`/g, "the user's request").replace(/\$ARGUMENTS/g, "the user's request");
   if (sigil === '$') converted = converted.replace(/(^|[\s`(])\/(sdlc-[a-z-]+)/g, '$1$$$2');
   return (
     `---\nname: ${name}\ndescription: ${description}\n${extraFront}---\n\n` +
@@ -172,6 +206,10 @@ export function parseArgs(argv: string[]): InstallerOptions {
   let initRun: string | undefined;
   let workflow: string | undefined;
   let prepareStep: { dir: string; step: string } | undefined;
+  let runStep: { dir: string; step: string } | undefined;
+  let approveGate: { dir: string; step: string } | undefined;
+  let worktreeSetup: string | undefined;
+  let worktreeClean: string | undefined;
   let rerunFrom: { dir: string; step: string } | undefined;
   let from: string | undefined;
   let reason: string | undefined;
@@ -179,6 +217,15 @@ export function parseArgs(argv: string[]): InstallerOptions {
   let role: string | undefined;
   let base: string | undefined;
   let runStatus: string | undefined;
+  let setupTeam: boolean | undefined;
+  let detectClis: boolean | undefined;
+  let global: boolean | undefined;
+  let noProbe: boolean | undefined;
+  let refresh: boolean | undefined;
+  let slashPalette: boolean | undefined;
+  let app: boolean | undefined;
+  let install: boolean | undefined;
+  let json: boolean | undefined;
   let force = false;
   let help = false;
   let version = false;
@@ -210,11 +257,63 @@ export function parseArgs(argv: string[]): InstallerOptions {
       case '--opencode':
         targets.add('opencode');
         break;
+      case '--copilot':
+        targets.add('copilot');
+        break;
+      case '--gemini':
+        targets.add('gemini');
+        break;
       case '--local':
         targets.add('local');
         break;
       case '--project':
+      case '-p':
         targets.add('project');
+        break;
+      case 'team':
+      case '/team':
+      case '--setup-team':
+        setupTeam = true;
+        break;
+      case 'refresh':
+      case '/refresh':
+      case '--refresh':
+        setupTeam = true;
+        refresh = true;
+        break;
+      case 'clis':
+      case '/clis':
+      case '--detect-clis':
+        detectClis = true;
+        break;
+      case 'doctor':
+      case '/doctor':
+      case '--doctor':
+        doctor = true;
+        break;
+      case 'inspect':
+      case '/inspect':
+      case '--inspect':
+        inspect = true;
+        break;
+      case '/':
+      case 'commands':
+      case '/commands':
+      case '/help':
+        slashPalette = true;
+        break;
+      case 'app':
+      case 'shell':
+      case '--app':
+        app = true;
+        break;
+      case 'install':
+      case '--install':
+        install = true;
+        break;
+      case '--global':
+      case '-g':
+        global = true;
         break;
       case '--all':
         targets.add('claude');
@@ -222,6 +321,8 @@ export function parseArgs(argv: string[]): InstallerOptions {
         targets.add('antigravity');
         targets.add('cursor');
         targets.add('opencode');
+        targets.add('copilot');
+        targets.add('gemini');
         targets.add('local');
         break;
       case '--optimize':
@@ -236,9 +337,6 @@ export function parseArgs(argv: string[]): InstallerOptions {
       case '--uninstall':
         uninstall = true;
         break;
-      case '--doctor':
-        doctor = true;
-        break;
       case '--check-run': {
         const dir = argv[++i];
         if (!dir || dir.startsWith('--')) {
@@ -247,9 +345,6 @@ export function parseArgs(argv: string[]): InstallerOptions {
         checkRun = dir;
         break;
       }
-      case '--inspect':
-        inspect = true;
-        break;
       case '--init-run':
         initRun = takeValue('--init-run');
         break;
@@ -258,6 +353,21 @@ export function parseArgs(argv: string[]): InstallerOptions {
         break;
       case '--prepare-step':
         prepareStep = { dir: takeValue('--prepare-step'), step: takeValue('--prepare-step <dir> <step>') };
+        break;
+      case '--run-step':
+        runStep = { dir: takeValue('--run-step'), step: takeValue('--run-step <dir> <step>') };
+        break;
+      case '--approve-gate':
+        approveGate = { dir: takeValue('--approve-gate'), step: takeValue('--approve-gate <dir> <step>') };
+        break;
+      case '--worktree-setup':
+        worktreeSetup = takeValue('--worktree-setup');
+        break;
+      case '--worktree-clean':
+        worktreeClean = takeValue('--worktree-clean');
+        break;
+      case '--json':
+        json = true;
         break;
       case '--rerun-from':
         rerunFrom = { dir: takeValue('--rerun-from'), step: takeValue('--rerun-from <dir> <step>') };
@@ -280,6 +390,9 @@ export function parseArgs(argv: string[]): InstallerOptions {
       case '--run-status':
         runStatus = takeValue('--run-status');
         break;
+      case '--no-probe':
+        noProbe = true;
+        break;
       case '--force':
         force = true;
         break;
@@ -299,11 +412,24 @@ export function parseArgs(argv: string[]): InstallerOptions {
   if (workflow !== undefined && initRun === undefined) {
     throw new Error('--workflow requires --init-run <dir>');
   }
-  if ((from !== undefined || reason !== undefined) && rerunFrom === undefined) {
-    throw new Error('--from and --reason require --rerun-from <dir> <step>');
+  if (from !== undefined && rerunFrom === undefined) {
+    throw new Error('--from requires --rerun-from <dir> <step>');
   }
-  if ((role !== undefined || base !== undefined) && checkPaths === undefined) {
-    throw new Error('--role and --base require --check-paths <wt>');
+  if (reason !== undefined && rerunFrom === undefined && approveGate === undefined) {
+    throw new Error('--reason requires --rerun-from <dir> <step> or --approve-gate <dir> <step>');
+  }
+  if (
+    role !== undefined &&
+    checkPaths === undefined &&
+    worktreeSetup === undefined &&
+    worktreeClean === undefined &&
+    runStep === undefined &&
+    setupTeam === undefined
+  ) {
+    throw new Error('--role requires --check-paths, --worktree-setup, --worktree-clean, --run-step, or --setup-team');
+  }
+  if (base !== undefined && checkPaths === undefined && worktreeSetup === undefined) {
+    throw new Error('--base requires --check-paths <wt> or --worktree-setup <dir>');
   }
 
   return {
@@ -318,6 +444,10 @@ export function parseArgs(argv: string[]): InstallerOptions {
     ...(initRun !== undefined ? { initRun } : {}),
     ...(workflow !== undefined ? { workflow } : {}),
     ...(prepareStep !== undefined ? { prepareStep } : {}),
+    ...(runStep !== undefined ? { runStep } : {}),
+    ...(approveGate !== undefined ? { approveGate } : {}),
+    ...(worktreeSetup !== undefined ? { worktreeSetup } : {}),
+    ...(worktreeClean !== undefined ? { worktreeClean } : {}),
     ...(rerunFrom !== undefined ? { rerunFrom } : {}),
     ...(from !== undefined ? { from } : {}),
     ...(reason !== undefined ? { reason } : {}),
@@ -325,6 +455,15 @@ export function parseArgs(argv: string[]): InstallerOptions {
     ...(role !== undefined ? { role } : {}),
     ...(base !== undefined ? { base } : {}),
     ...(runStatus !== undefined ? { runStatus } : {}),
+    ...(setupTeam !== undefined ? { setupTeam } : {}),
+    ...(detectClis !== undefined ? { detectClis } : {}),
+    ...(global !== undefined ? { global } : {}),
+    ...(noProbe !== undefined ? { noProbe } : {}),
+    ...(refresh !== undefined ? { refresh } : {}),
+    ...(slashPalette !== undefined ? { slashPalette } : {}),
+    ...(app !== undefined ? { app } : {}),
+    ...(install !== undefined ? { install } : {}),
+    ...(json !== undefined ? { json } : {}),
     force,
     help,
     version,
@@ -342,8 +481,15 @@ export function detectTargets(homeDir: string = os.homedir()): Target[] {
   if (fs.existsSync(path.join(homeDir, '.agents')) || fs.existsSync(path.join(homeDir, '.gemini'))) {
     detected.push('antigravity');
   }
+  if (
+    fs.existsSync(path.join(homeDir, '.gemini', 'commands')) ||
+    fs.existsSync(path.join(homeDir, '.gemini', 'GEMINI.md'))
+  ) {
+    detected.push('gemini');
+  }
   if (fs.existsSync(path.join(homeDir, '.cursor'))) detected.push('cursor');
   if (fs.existsSync(path.join(homeDir, '.config', 'opencode'))) detected.push('opencode');
+  if (fs.existsSync(path.join(homeDir, '.copilot'))) detected.push('copilot');
   return detected.length > 0 ? detected : ['antigravity'];
 }
 
@@ -516,7 +662,10 @@ function applyClaudeOptimize(ctx: Context): void {
     warnings.push(`Kept existing model "${settings.model}" (opusplan recommended; set it manually to opt in).`);
   }
 
-  const env: Record<string, string> = (settings.env ??= {});
+  if (!settings.env) {
+    settings.env = {};
+  }
+  const env: Record<string, string> = settings.env;
   for (const [key, value] of Object.entries(CLAUDE_OPTIMIZE_ENV)) {
     if (env[key] === undefined) {
       env[key] = value;
@@ -584,7 +733,13 @@ function revertClaudeOptimize(ctx: Context): void {
   ctx.manifest.settings = null;
 }
 
-function scaffoldProject(cwd: string, packageRoot: string, dryRun: boolean, actions: string[], warnings: string[]): void {
+function scaffoldProject(
+  cwd: string,
+  packageRoot: string,
+  dryRun: boolean,
+  actions: string[],
+  warnings: string[],
+): void {
   const projectTemplateDir = path.join(packageRoot, 'templates', 'project');
   const mappings: Array<[string, string]> = [
     ['docs/INDEX.md', 'docs/INDEX.md'],
@@ -606,9 +761,7 @@ function scaffoldProject(cwd: string, packageRoot: string, dryRun: boolean, acti
   }
 
   const gitignorePath = path.join(cwd, '.gitignore');
-  const existing = fs.existsSync(gitignorePath)
-    ? fs.readFileSync(gitignorePath, 'utf8')
-    : '';
+  const existing = fs.existsSync(gitignorePath) ? fs.readFileSync(gitignorePath, 'utf8') : '';
   const lines = new Set(existing.split(/\r?\n/).map((l) => l.trim()));
   const missing = PROJECT_GITIGNORE_ENTRIES.filter((entry) => !lines.has(entry));
 
@@ -622,12 +775,9 @@ function scaffoldProject(cwd: string, packageRoot: string, dryRun: boolean, acti
   }
 }
 
-const SHARED_SKILL_TARGETS = ['codex', 'antigravity', 'opencode'] as const;
+const SHARED_SKILL_TARGETS = ['codex', 'antigravity', 'opencode', 'copilot', 'gemini'] as const;
 
-function isSharedSkillTargetInstalled(
-  homeDir: string,
-  target: (typeof SHARED_SKILL_TARGETS)[number],
-): boolean {
+function isSharedSkillTargetInstalled(homeDir: string, target: (typeof SHARED_SKILL_TARGETS)[number]): boolean {
   if (target === 'codex') {
     return COMMAND_FILES.some((f) =>
       fs.existsSync(path.join(homeDir, ...CODEX_SKILLS_DIR, f.replace(/\.md$/, ''), 'SKILL.md')),
@@ -637,6 +787,12 @@ function isSharedSkillTargetInstalled(
     return COMMAND_FILES.some((f) =>
       fs.existsSync(path.join(homeDir, ...ANTIGRAVITY_SKILLS_DIR, f.replace(/\.md$/, ''), 'SKILL.md')),
     );
+  }
+  if (target === 'copilot') {
+    return COMMAND_FILES.some((f) => fs.existsSync(path.join(homeDir, ...COMMAND_DIRS.copilot, f)));
+  }
+  if (target === 'gemini') {
+    return COMMAND_FILES.some((f) => fs.existsSync(path.join(homeDir, ...COMMAND_DIRS.gemini, f)));
   }
   return COMMAND_FILES.some((f) => fs.existsSync(path.join(homeDir, ...COMMAND_DIRS.opencode, f)));
 }
@@ -653,10 +809,7 @@ export function runInstall(options: RunOptions = {}): RunResult {
   const optimize = Boolean(options.optimize);
   const includeOrchestrator = options.includeOrchestrator ?? true;
 
-  const targets =
-    options.targets && options.targets.length > 0
-      ? options.targets
-      : detectTargets(homeDir);
+  const targets = options.targets && options.targets.length > 0 ? options.targets : detectTargets(homeDir);
 
   const skillNames = includeOrchestrator ? SKILL_NAMES : ['sdlc-workflow'];
   const ctx: Context = {
@@ -787,9 +940,7 @@ export function runInstall(options: RunOptions = {}): RunResult {
       syncCodexCommands();
     } else if (target === 'antigravity') {
       addSkillsOnce(path.join(homeDir, '.agents', 'skills'));
-      syncCommandSkills(ANTIGRAVITY_SKILLS_DIR, (src, name) => [
-        ['SKILL.md', antigravitySkillFromCommand(src, name)],
-      ]);
+      syncCommandSkills(ANTIGRAVITY_SKILLS_DIR, (src, name) => [['SKILL.md', antigravitySkillFromCommand(src, name)]]);
     } else if (target === 'cursor') {
       addSkillsOnce(path.join(homeDir, '.cursor', 'skills'));
       syncCommands('cursor');
@@ -799,6 +950,12 @@ export function runInstall(options: RunOptions = {}): RunResult {
       uninstallSkillsFromDir(ctx, path.join(homeDir, '.config', 'opencode', 'skills'));
       addSkillsOnce(path.join(homeDir, '.agents', 'skills'));
       syncCommands('opencode');
+    } else if (target === 'copilot') {
+      addSkillsOnce(path.join(homeDir, '.agents', 'skills'));
+      syncCommands('copilot');
+    } else if (target === 'gemini') {
+      addSkillsOnce(path.join(homeDir, '.agents', 'skills'));
+      syncCommands('gemini');
     } else if (target === 'local') {
       const src = path.join(packageRoot, 'templates', 'local', 'LOCAL_PROMPT.md');
       const dst = path.join(homeDir, LOCAL_PROMPT_NAME);

@@ -6,7 +6,7 @@
   <img src="https://raw.githubusercontent.com/sumitroajiprabowo/sdlc-kit/main/assets/logo-light.svg" alt="sdlc-kit" width="340">
 </picture>
 
-**Ship features with AI agents without burning tokens: plan → code → QA → ship, in 10 slash commands.**
+**Ship features with AI agents without burning tokens: plan → code → QA → ship, in 11 slash commands.**
 
 [![npm](https://img.shields.io/npm/v/sdlc-kit?color=cb3837&logo=npm)](https://www.npmjs.com/package/sdlc-kit)
 [![CI](https://github.com/sumitroajiprabowo/sdlc-kit/actions/workflows/ci.yml/badge.svg)](https://github.com/sumitroajiprabowo/sdlc-kit/actions/workflows/ci.yml)
@@ -14,15 +14,15 @@
 [![node](https://img.shields.io/node/v/sdlc-kit)](package.json)
 ![dependencies](https://img.shields.io/badge/runtime%20deps-0-brightgreen)
 
-<img src="https://raw.githubusercontent.com/sumitroajiprabowo/sdlc-kit/main/assets/demo.svg" alt="sdlc-kit demo: install, spec, start, review, qa and ship, then a multi-model orchestration run" width="760">
+<img src="https://raw.githubusercontent.com/sumitroajiprabowo/sdlc-kit/main/assets/demo.svg" alt="sdlc-kit demo: interactive App CLI cockpit, 11 slash commands, and 12-CLI multi-LLM orchestration" width="760">
 
-`npx sdlc-kit` · works with Claude Code, Codex, Antigravity, Cursor, OpenCode and local LLMs
+`sdlc` / `npx sdlc-kit` · works with Claude Code, Codex, Antigravity, GitHub Copilot CLI, Cursor, OpenCode, Gemini CLI, Aider, Goose, Cline, Roo Code, Plandex, Amp & local LLMs
 
 ⭐ If this saves you tokens, a star helps others find it.
 
 </div>
 
-Skills, slash commands, and a multi-agent handoff protocol for an end-to-end SDLC (plan, code, QA, ship, incident response). Installs into Claude Code, Codex, Antigravity, Cursor, OpenCode, or any local LLM. TypeScript, no runtime dependencies.
+Interactive SDLC App CLI (`sdlc`), workflow skills, 11 slash commands, and a multi-agent handoff protocol for an end-to-end SDLC (plan, code, QA, ship, incident response). Installs into Claude Code, Codex, Antigravity, Cursor, OpenCode, or any local LLM, and orchestrates across 12 terminal coding agents. TypeScript, zero runtime dependencies.
 
 ## Why
 
@@ -30,26 +30,32 @@ Long sessions, bloated global instructions, full test logs, and whole chat histo
 
 - **Small baseline**: each skill loads only its YAML frontmatter up front; the full playbook and its 9 `references/` load when the task calls for them. Slash commands load their one-line description until you invoke them.
 - **2 subagents** (Claude Code): `sdlc-reviewer` and `sdlc-tester`, independent read-only review and QA used by size M/L tasks.
-- **10 slash commands**: `/sdlc-spec`, `/sdlc-start`, `/sdlc-handoff`, `/sdlc-pickup`, `/sdlc-handoff-pr`, `/sdlc-adr`, `/sdlc-qa`, `/sdlc-review`, `/sdlc-ship`, `/sdlc-start-orchestration`.
+- **11 slash commands**: `/sdlc-spec`, `/sdlc-start`, `/sdlc-handoff`, `/sdlc-pickup`, `/sdlc-handoff-pr`, `/sdlc-adr`, `/sdlc-qa`, `/sdlc-review`, `/sdlc-ship`, `/sdlc-start-orchestration`, `/sdlc-refresh`.
 - **Covers repo setup to production**: milestone slicing, 5-state frontend checklist, QA pyramid, bugfix vs production hotfix, CI/CD, and Expand & Contract database migrations.
 - **Size routing, spec gates, and resumable state**: `/sdlc-start` classifies tasks as S/M/L, `/sdlc-spec` pauses at an explicit approval gate before issue breakdown, and `.claude/HANDOFF.md` (`Task | Stage | Size`) plus gitignored `.claude/tasks/<slug>/` artifacts resume cleanly across `/clear`.
-- **Orchestrator protocol (Multi-LLM per division)**: fresh-context worker briefings and `<30-line` reports, plus `/sdlc-start-orchestration` lets **each SDLC division pick its own CLI & LLM** (`Claude Code`, `Codex`, `Antigravity (agy)`, `OpenCode` — e.g. `claude-opus-5-5`, `gpt-6.2-sol`, `gemini-4-neon-medium`, `gemini-4-hydrogen-medium`, `opencode/deepseek-v4.1-flash-free`) in isolated git worktrees with a design-review panel, user-only gates, conditional routing (`when`/`join`), anti-cheat artifact baselines, and deterministic CLI helpers (`--inspect`, `--init-run`, `--prepare-step`, `--check-paths`, `--check-run`, `--run-status`, `--rerun-from`) (see [Multi-LLM team](#multi-llm-team-pick-your-model-per-division)).
+- **Orchestrator protocol (Multi-LLM per division)**: fresh-context worker briefings and `<30-line` reports, plus `/sdlc-start-orchestration` and the interactive App CLI (`sdlc` / `sdlc-kit`) let **each SDLC division pick its own CLI, model & reasoning effort** across **12 terminal coding agents (+ Custom CLI)** (`Claude Code`, `Codex`, `Antigravity (agy)`, `GitHub Copilot CLI`, `OpenCode`, `Gemini CLI`, `Aider`, `Goose`, `Cline`, `Roo Code`, `Plandex`, `Amp`) in isolated git worktrees. Includes a zero-dependency arrow-key TUI (`role > CLI > model > effort`), live local model & effort discovery, `team.json` overwrite confirmation with `/refresh` (`/sdlc-refresh`), live `/` English slash palette, design-review panel, user-only gates, conditional routing (`when`/`join`), anti-cheat artifact baselines, and deterministic CLI helpers (`clis`, `team`, `refresh`, `/`, `inspect`, `--init-run`, `--prepare-step`, `--check-paths`, `--check-run`, `--run-status`, `--rerun-from`) (see [Multi-LLM team](#multi-llm-team-pick-your-model-per-division)).
 
 ---
 
 ## Quick Start
 
 ```bash
-# Auto-detect installed agents on your machine
-npx sdlc-kit
+# Install globally to get the `sdlc` / `sdlc-kit` interactive App CLI cockpit
+npm install -g sdlc-kit
+sdlc
+
+# Or auto-detect installed AI agents and install skills + 11 commands directly
+npx sdlc-kit --install
 ```
+
+> Bare `npx sdlc-kit` opens the interactive cockpit in a terminal (TTY) and auto-runs the installer in non-TTY / CI environments or whenever target flags (`--claude`, `--all`, etc.) are passed.
 
 The package is published on npm as [`sdlc-kit`](https://www.npmjs.com/package/sdlc-kit), with provenance, from this repository's CI. To run straight from GitHub instead: `npx github:sumitroajiprabowo/sdlc-kit`.
 
 ### Install for Specific Agents
 
 ```bash
-# Claude Code only (skills + 10 slash commands + 2 subagents)
+# Claude Code only (skills + 11 slash commands + 2 subagents)
 npx sdlc-kit --claude
 
 # Claude Code + token-saving preset: adds opusplan (only if you have no model set),
@@ -59,10 +65,10 @@ npx sdlc-kit --claude --optimize
 # Codex only
 npx sdlc-kit --codex
 
-# Antigravity (skills + 10 slash commands)
+# Antigravity (skills + 11 slash commands)
 npx sdlc-kit --antigravity
 
-# Cursor or OpenCode (skills + 10 slash commands)
+# Cursor or OpenCode (skills + 11 slash commands)
 npx sdlc-kit --cursor
 npx sdlc-kit --opencode
 
@@ -94,24 +100,73 @@ npx skills add sumitroajiprabowo/sdlc-kit
 
 ---
 
+## Interactive App CLI (`sdlc` / `sdlc-kit`)
+
+Run `sdlc` or `sdlc-kit` in any interactive terminal (or `sdlc-kit app` / `sdlc-kit --app`) to open the Claude-CLI-style SDLC cockpit:
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/sumitroajiprabowo/sdlc-kit/main/assets/app-cli-demo.svg" alt="sdlc-kit interactive App CLI cockpit: status banner, live slash command autocomplete, and 4-step arrow-key team setup wizard" width="760">
+</p>
+
+- **Rounded status banner**: displays the active `version`, `workspace` (`single-repo` or `multi-repo` with child repo count), active `team.json` path & role count, and active orchestration runs.
+- **Live `/` slash dropdown autocomplete**: type `/` at the `sdlc-kit › ` prompt to browse and filter commands with `↑` / `↓`, `Tab` (complete), `Enter` (run), `Esc` (close), plus command history.
+- **17 built-in cockpit commands + 11 AI workflow references**:
+
+| Command | Description |
+|---|---|
+| `/team` | Configure multi-CLI `team.json` roster (`/team show`, `/team edit <role>`, `-p\|-g`, `--no-probe`, `--force`) |
+| `/refresh` | Refresh detected AI CLIs, model caches & `team.json` (confirms before overwriting) |
+| `/clis` | Show installed terminal coding agents (12 CLIs), model counts & effort tiers |
+| `/doctor` | Run read-only health, separation-of-duties, `PATH` binary, multi-repo & token audit |
+| `/inspect` | Inspect workspace stacks, scripts, profiles & multi-repo child repos |
+| `/status` | Show active orchestration runs, DAG status, ready steps & totals (`/status [slug]`) |
+| `/start` | Initialize a new orchestration run (`/start <slug> [feature\|bugfix\|hotfix]`) |
+| `/prepare` | Record baselines and generate step brief (`/prepare <slug> <step>`) |
+| `/run` | Execute a script or agent step deterministically (`/run <slug> [step]`) |
+| `/approve` | Validate run and record user approval on a gate (`/approve <slug> <step>`) |
+| `/rerun` | Reset a step and downstream dependents (`/rerun <slug> <step> [reason]`) |
+| `/check` | Validate an orchestration run (`/check <slug>`) |
+| `/ask` | Ask the configured `tech-lead` CLI a read-only question (`/ask <prompt>`) |
+| `/install` | Install or update skills & 11 slash commands (`--claude\|--codex\|--copilot\|--gemini\|--all`) |
+| `/help` | Show all CLI and AI workflow slash commands (English reference) |
+| `/clear` | Clear screen and redraw status banner |
+| `/exit` | Exit `sdlc-kit` interactive mode |
+
+> Typing `/sdlc-` in the cockpit (or running `sdlc-kit /` / `sdlc-kit commands`) opens the English reference and usage for all 11 AI workflow commands (`/sdlc-spec`, `/sdlc-start`, `/sdlc-handoff`, `/sdlc-pickup`, `/sdlc-handoff-pr`, `/sdlc-adr`, `/sdlc-qa`, `/sdlc-review`, `/sdlc-ship`, `/sdlc-start-orchestration`, `/sdlc-refresh`).
+
+---
+
 ## CLI Options
 
 | Flag | Description |
 |---|---|
-| `--claude` | Install skills, 10 slash commands & 2 subagents into `~/.claude/` |
-| `--codex` | Install skills into `~/.agents/skills/` and the 10 commands as explicit-only skills in `~/.codex/skills/` |
-| `--antigravity` | Install skills into `~/.agents/skills/` and the 10 commands as explicit-only skills in `~/.gemini/config/skills/` |
+| `--install` | Run installer directly (auto-runs in non-TTY or when target flags are passed) |
+| `--claude` | Install skills, 11 slash commands & 2 subagents into `~/.claude/` |
+| `--codex` | Install skills into `~/.agents/skills/` and the 11 commands as explicit-only skills in `~/.codex/skills/` |
+| `--antigravity` | Install skills into `~/.agents/skills/` and the 11 commands as explicit-only skills in `~/.gemini/config/skills/` |
 | `--cursor` | Install skills into `~/.cursor/skills/` and commands into `~/.cursor/commands/` |
 | `--opencode` | Install skills into `~/.agents/skills/` and commands into `~/.config/opencode/commands/` |
+| `--copilot` | Install skills into `~/.agents/skills/` and commands into `~/.copilot/commands/` |
+| `--gemini` | Install skills into `~/.agents/skills/` and commands into `~/.gemini/commands/` |
 | `--local` | Install a compact prompt (`<800` tokens) to `~/.sdlc-kit/LOCAL_PROMPT.md` |
 | `--project` | Scaffold non-destructive project templates (`docs/`, PR template, `AGENTS.md`, `CLAUDE.md -> @AGENTS.md`, `.gitignore`) |
-| `--all` | Install across `claude`, `codex`, `antigravity`, `cursor`, `opencode`, and `local` |
+| `--all` | Install across `claude`, `codex`, `antigravity`, `cursor`, `opencode`, `copilot`, `gemini`, and `local` |
 | `--optimize` | With `--claude`: backs up `~/.claude/settings.json` (the original `.bak` is never overwritten), then adds only the keys you haven't set: `opusplan` model, 200k context cap, tool search, auto-compact at 70%, bounded outputs, and a statusline showing context %, session cost, and token counts. Run `--claude --uninstall` to revert just those keys |
 | `--doctor` | Run a read-only health & token-efficiency audit |
-| `--inspect` | Inspect current repository (or multi-repo umbrella workspace) stack, scripts, profiles, CI & E2E |
+| `--json` | Emit machine-readable JSON for `--doctor`, `--check-run`, and `--run-status` |
+| `app` / `--app` | Launch interactive SDLC App CLI cockpit (`sdlc` or `sdlc-kit` in TTY) with live `/` slash autocomplete |
+| `inspect` / `--inspect` | Inspect current repository (or multi-repo umbrella workspace) stack, scripts, profiles, CI & E2E |
+| `clis` / `--detect-clis` | Detect installed AI CLIs (12 terminal coding agents) & live models/efforts as JSON |
+| `team` / `--setup-team` | Interactive 4-step wizard (`role > CLI > model > effort`) to configure `team.json` (`-p` / `--project`, `-g` / `--global`, `--no-probe`, `--dry-run`, `--force`) |
+| `refresh` / `/refresh` / `--refresh` | Refresh detected AI CLIs, live model caches & `team.json` with overwrite confirmation (`-p`\|`-g`, `--force`) |
+| `/` / `commands` / `/help` | Open interactive English slash command reference palette |
 | `--check-run <dir>` | Validate an orchestration run (`run.json` + `board.md`) including DAG, anti-cheat baselines/placeholders, role drift, `when`/`join`, and `[DISSENT]` |
 | `--init-run <dir>` | Initialize orchestration workspace (`--workflow <name>`, default `feature`) with `roleFingerprints` & repo `context` (refuses overwrite unless `--force` is passed) |
 | `--prepare-step <dir> <step>` | Record `artifactBaselines` (`sha256`) and generate a scoped `<step>-brief.md` with contracts & Message Enum |
+| `--run-step <dir> <step>` | Execute a script or agent step deterministically, extract session/tokens, enforce 2x circuit breaker & `budget.maxCostUsd` |
+| `--approve-gate <dir> <step>` | Validate via `--check-run` and record human approval (`approvedBy: "user"`) + board `DECISION` |
+| `--worktree-setup <dir>` | Create or reuse a role git worktree (`--role <role>`, optional `--base <ref>`) |
+| `--worktree-clean <dir>` | Remove managed role git worktrees |
 | `--rerun-from <dir> <step>` | Reset a step and all transitive downstream dependents to `pending` (`--from <step>`, `--reason <text>`) |
 | `--check-paths <wt>` | Verify `git diff` in a worktree (or `role.repo` child repo) stays within owned `paths` (`--role <role>`, `--base <ref>`); enforces read-only (`0` changes) for `reviewer`/`security` with `paths: []` |
 | `--run-status <dir>` | Show orchestration DAG status, ready steps, `[DISSENT]` lines, and duration/token/cost totals |
@@ -129,6 +184,7 @@ npx skills add sumitroajiprabowo/sdlc-kit
 
 ```text
 [0] Repo Setup   -> Thin AGENTS.md/CLAUDE.md (<4 KB) + docs/INDEX.md + path-scoped rules
+[0b] Team Setup  -> sdlc -> /team (or /refresh) -> role > CLI > model > effort -> team.json
 [1] Plan         -> /sdlc-spec (big features, approval gate) -> /sdlc-start #123 (size S/M/L; 1 Issue = 1 PR)
 [2] Code         -> Planner designs -> Executor codes + targeted tests
 [2b] Team        -> /sdlc-start-orchestration "<task>": roles on own CLI/model, design-review, gates (check-run first)
@@ -140,11 +196,11 @@ npx skills add sumitroajiprabowo/sdlc-kit
 
 ### Usage by Agent
 
-- **Claude Code**: Use `/sdlc-spec` (for big features), `/sdlc-start #123`, `/sdlc-handoff`, `/sdlc-pickup`, `/sdlc-handoff-pr`, `/sdlc-adr`, `/sdlc-qa`, `/sdlc-review`, `/sdlc-ship` directly. Task state is saved in `.claude/HANDOFF.md` and `.claude/tasks/<slug>/`. With `--optimize`, press `Shift+Tab` twice for Plan Mode (Opus) and approve to execute on Sonnet (`opusplan`).
-- **Codex**: Run the 10 commands as skills: `$sdlc-start #123`, `$sdlc-spec`, `$sdlc-ship`, and so on (Codex removed custom prompts, so `/prompts:` no longer works). They load only when invoked. `$sdlc-workflow` and `$sdlc-orchestrator` are also available.
-- **Antigravity**: Skills in `~/.agents/skills/` are discovered automatically; reference `sdlc-workflow` during `/plan` or `sdlc-orchestrator` for `/swarm` and subagents. The 10 commands (`/sdlc-start #123`, `/sdlc-spec`, ...) are explicit-only skills in `~/.gemini/config/skills/` and load only when invoked.
-- **Cursor**: Skills in `~/.cursor/skills/` are discovered automatically and the 10 commands are available from `~/.cursor/commands/`.
-- **OpenCode**: Skills in `~/.agents/skills/` are discovered automatically; the 10 commands are in `~/.config/opencode/commands/`.
+- **Claude Code**: Use `/sdlc-spec` (for big features), `/sdlc-start #123`, `/sdlc-handoff`, `/sdlc-pickup`, `/sdlc-handoff-pr`, `/sdlc-adr`, `/sdlc-qa`, `/sdlc-review`, `/sdlc-ship`, `/sdlc-start-orchestration`, and `/sdlc-refresh` directly. Task state is saved in `.claude/HANDOFF.md` and `.claude/tasks/<slug>/`. With `--optimize`, press `Shift+Tab` twice for Plan Mode (Opus) and approve to execute on Sonnet (`opusplan`).
+- **Codex**: Run the 11 commands as skills: `$sdlc-start #123`, `$sdlc-spec`, `$sdlc-ship`, and so on (Codex removed custom prompts, so `/prompts:` no longer works). They load only when invoked. `$sdlc-workflow` and `$sdlc-orchestrator` are also available.
+- **Antigravity**: Skills in `~/.agents/skills/` are discovered automatically; reference `sdlc-workflow` during `/plan` or `sdlc-orchestrator` for `/swarm` and subagents. The 11 commands (`/sdlc-start #123`, `/sdlc-spec`, ...) are explicit-only skills in `~/.gemini/config/skills/` and load only when invoked.
+- **Cursor**: Skills in `~/.cursor/skills/` are discovered automatically and the 11 commands are available from `~/.cursor/commands/`.
+- **OpenCode**: Skills in `~/.agents/skills/` are discovered automatically; the 11 commands are in `~/.config/opencode/commands/`.
 - **Local LLMs**: Load `~/.sdlc-kit/LOCAL_PROMPT.md` as your system prompt or project instruction.
 
 ---
@@ -154,27 +210,33 @@ npx skills add sumitroajiprabowo/sdlc-kit
 Assign **any CLI and LLM model independently per SDLC division** (`tech-lead`, `backend`, `frontend`, `mobile`, `qa`, `devops`, `security`, `reviewer`, plus custom roles like `data` or `ml`) across isolated git worktrees:
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/sumitroajiprabowo/sdlc-kit/main/assets/orchestrator-demo.svg" alt="sdlc-kit multi-LLM orchestrator pipeline: inspect, design-review panel, gate-design, parallel worktrees, check-paths, checks, two-person review, qa, and gate-accept" width="820">
+  <img src="https://raw.githubusercontent.com/sumitroajiprabowo/sdlc-kit/main/assets/orchestrator-demo.svg" alt="sdlc-kit multi-LLM orchestrator pipeline: 12 terminal coding agents, effort tiers, multi-repo worktrees, design-review panel, check-paths, checks, two-person review, qa, and gate-accept" width="820">
 </p>
 
-| Division / Role | Provider (CLI) | Example LLM Model | Access |
-|---|---|---|---|
-| `tech-lead` | Claude Code (`claude`) | `claude-opus-5-5` | lead branch / integration |
-| `backend` | Antigravity (`agy`) | `gemini-4-neon-medium` | write (owned paths) |
-| `frontend` | Codex (`codex`) | `gpt-6.2-sol` | write (owned paths) |
-| `mobile` (optional) | Antigravity (`agy`) | `gemini-4-hydrogen-medium` | write (owned paths) |
-| `qa` | OpenCode (`opencode`) | `opencode/deepseek-v4.1-flash-free` | test files only |
-| `devops` | Antigravity (`agy`) | `gemini-4-hydrogen-medium` | infra paths |
-| `security` | Antigravity (`agy`) | `gemini-4-neon-high` | read-only |
-| `reviewer` | Claude Code (`claude`) | `claude-opus-5-5` | read-only |
+| Division / Role | Provider (CLI) | Example LLM Model | Effort | Access |
+|---|---|---|---|---|
+| `tech-lead` | Claude Code (`claude`) | `claude-opus-5-5` | `high` | lead branch / integration |
+| `backend` | Antigravity (`agy`) | `gemini-4-neon-medium` | `medium` | write (owned paths) |
+| `frontend` | Codex (`codex`) | `gpt-6.2-sol` | `medium` | write (owned paths) |
+| `mobile` (optional) | Antigravity (`agy`) | `gemini-4-hydrogen-medium` | `medium` | write (owned paths) |
+| `qa` | OpenCode (`opencode`) | `opencode/deepseek-v4.1-flash-free` | `—` | test files only |
+| `devops` | GitHub Copilot CLI (`copilot`) | `gpt-5.4` | `medium` | infra paths |
+| `security` | Antigravity (`agy`) | `gemini-4-neon-high` | `high` | read-only |
+| `reviewer` | Claude Code (`claude`) | `claude-opus-5-5` | `high` | read-only |
 
-- **Any LLM per division**: mix frontier reasoning models (`claude-opus-5-5`, `gemini-4-neon-high`), fast coding models (`gemini-4-neon-medium`, `gemini-4-hydrogen-medium`, `gpt-6.2-sol`), and free/local models (`opencode/deepseek-v4.1-flash-free` or any `opencode models` / `agy models` entry).
+- **12 supported terminal coding agents + Custom CLI**: `sdlc-kit clis` (`--detect-clis`) auto-detects `claude` (Claude Code), `codex` (Codex CLI), `agy` (Antigravity), `copilot` (GitHub Copilot CLI), `opencode` (OpenCode), `gemini` (Gemini CLI), `aider` (Aider), `goose` (Goose), `cline` (Cline CLI), `roo` (Roo Code CLI), `plandex` (Plandex), and `amp` (Amp), plus a `0) Custom CLI` option for any other binary.
+- **Live system model & effort discovery**: reads your local CLI caches and model commands (`~/.claude.json` + `claude --help`, `~/.codex/models_cache.json`, `agy models`, `copilot help config` + `copilot --help` + `~/.copilot/settings.json`, `opencode models`, `aider --list-models ""`, `~/.gemini/settings.json`, `~/.config/goose/config.yaml`) so every model only offers its actual supported reasoning efforts.
+- **4-step arrow-key TUI wizard (`sdlc-kit team`)**: guides each role through **Role → CLI → Model → Effort** (skipping effort when a model has none or bakes it into the model name), optional multi-repo child `repo` & owned `paths`, separation-of-duties checks, a 45-second read-only `PONG` probe with interactive retry on failure, and overwrite confirmation when `team.json` already exists (`--force` bypasses). Optional `"effort"` per role is tracked in `roleFingerprints`.
 - **Separation of duties**: `reviewer` and `security` must not share a CLI+model with any write division (setup warns and `--doctor` / `--check-run` enforce).
 - **Multi-repo workspaces**: when running from an umbrella directory with multiple child git repos, `--inspect` reports `mode: "multi-repo"` with each child repo's stack/scripts, and roles in `.sdlc/team.json` can set `"repo": "<child-dir>"` so `.claude/tasks/<slug>/` (`board.md`, `contracts/`, `run.json`) stays shared at root while worktrees, `--check-paths`, and PRs target each role's child repo.
 
 ```bash
-/sdlc-start-orchestration setup
-/sdlc-start-orchestration "<task>"
+sdlc                                  # launch interactive App CLI (/team, /refresh, /clis)
+sdlc-kit clis                         # inspect 12 CLIs, live models & per-model effort tiers
+sdlc-kit team -p                      # interactive wizard -> .sdlc/team.json (-g for global)
+sdlc-kit refresh -p                   # re-scan CLIs/models and update team.json (confirms overwrite)
+sdlc-kit /                            # open interactive English slash command reference
+/sdlc-start-orchestration "<task>"    # run orchestration across the configured team
 ```
 
 Configs live in global `~/.sdlc-kit/team.json` and per-project `.sdlc/team.json` (overrides per role). See [team-dispatch.md](skills/sdlc-orchestrator/references/team-dispatch.md) for the full role catalog and headless invocations.
@@ -191,6 +253,9 @@ Configs live in global `~/.sdlc-kit/team.json` and per-project `.sdlc/team.json`
 **Deterministic Orchestration CLI**
 
 ```bash
+npx sdlc-kit clis                                                        # detect 12 CLIs, models & efforts (JSON)
+npx sdlc-kit team -p                                                     # interactive 4-step team.json wizard
+npx sdlc-kit refresh -p                                                  # refresh CLIs/models & confirm overwrite
 npx sdlc-kit --inspect                                                   # detect stack, scripts, profiles, CI/E2E
 npx sdlc-kit --init-run .claude/tasks/<slug> --workflow feature          # init run.json, board.md, roleFingerprints
 npx sdlc-kit --prepare-step .claude/tasks/<slug> clarify                 # record artifact baseline + build brief
@@ -250,6 +315,9 @@ Every installed file is recorded with a hash in `~/.sdlc-kit/manifest.json`. The
 - **`agy` "invalid model selection"**: tier-suffixed models (`-low`/`-medium`/`-high`) already fix the effort. Omit `--effort` or pass the matching value.
 - **`--init-run` "run.json already exists"**: active runs are protected against accidental overwrites. Pass `--force` to re-initialize, or use `--run-status` / `resume <slug>` to continue.
 - **`codex` session ID & `opencode` worktrees**: pass `--json` to `codex exec` (emits `thread_id` and `usage` on stdout; plain-text mode prints `session id:` on stderr), and run `opencode run` inside a subshell `(cd ../<repo>-<role> && opencode run ...)` so it binds to that worktree.
+- **Running the installer directly in a terminal**: bare `sdlc` / `npx sdlc-kit` opens the interactive cockpit in a TTY. Pass `--install` (`npx sdlc-kit --install`) or explicit target flags (`--claude`, `--all`) to run the installer directly.
+- **Existing `team.json` overwrite prompt**: `sdlc-kit team` and `refresh` confirm before overwriting an existing `~/.sdlc-kit/team.json` or `.sdlc/team.json`. Pass `--force` to skip the prompt, or use `/refresh` inside the cockpit to re-scan CLIs and models.
+- **Model probe failed or timed out**: `team` runs a 45-second read-only `PONG` probe per role and lets you retry with another model/effort on failure. Verify the model is enabled on your CLI account plan or pass `--no-probe` to skip probing.
 - **Requires Node.js >=20.**
 
 ## Verifying the token savings yourself
@@ -259,10 +327,12 @@ No benchmark numbers are published; measure on your own setup. In Claude Code ru
 ## Development & Tests
 
 ```bash
+npm run lint                                                                                       # Biome lint + format check
+npm run format                                                                                     # Biome auto-format
 npm run typecheck
-node dist/bin/cli.js --help && node dist/bin/cli.js --inspect && node dist/bin/cli.js --doctor  # CLI smoke
+node dist/bin/cli.js --help && node dist/bin/cli.js / | cat && node dist/bin/cli.js --inspect >/dev/null && node dist/bin/cli.js --doctor  # CLI smoke
 npm pack --dry-run                                                                               # package contents
-npm test                                                                                         # 6 hermetic suites (70 tests) in temp dirs
+npm test                                                                                         # 10 hermetic suites in temp dirs
 node dist/bin/cli.js --dry-run --all                                                             # preview install without writing
 ```
 

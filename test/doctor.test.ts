@@ -158,3 +158,32 @@ test('runDoctor reports workspace and team-repos checks for multi-repo workspace
   const okReport = runDoctor({ homeDir: home, cwd: umbrella });
   assert.equal(okReport.checks.find((c) => c.area === 'team-repos')?.level, 'OK');
 });
+
+test('runDoctor reports team-clis missing binary warning and copilot/gemini command checks', () => {
+  const home = makeTempDir('sdlc-kit-doc-clis-home-');
+  const ws = makeTempDir('sdlc-kit-doc-clis-ws-');
+  const binDir = makeTempDir('sdlc-kit-doc-clis-bin-');
+  fs.mkdirSync(path.join(ws, '.sdlc'), { recursive: true });
+  fs.writeFileSync(
+    path.join(ws, '.sdlc', 'team.json'),
+    JSON.stringify({
+      roles: {
+        backend: { cli: 'copilot', model: 'gpt-5.4', enabled: true, paths: ['src/'] },
+        reviewer: { cli: 'claude', model: 'opus', enabled: true, paths: [] },
+      },
+    }),
+  );
+
+  // Empty PATH -> both missing
+  const missingRes = runDoctor({ homeDir: home, cwd: ws, envPath: binDir });
+  const missingCheck = missingRes.checks.find((c) => c.area === 'team-clis');
+  assert.equal(missingCheck?.level, 'WARN');
+  assert.ok(missingCheck?.message.includes('backend:copilot'));
+  assert.ok(missingCheck?.message.includes('reviewer:claude'));
+
+  // Create fake binaries on PATH -> OK
+  fs.writeFileSync(path.join(binDir, 'copilot'), '#!/bin/sh\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(binDir, 'claude'), '#!/bin/sh\n', { mode: 0o755 });
+  const okRes = runDoctor({ homeDir: home, cwd: ws, envPath: binDir });
+  assert.equal(okRes.checks.find((c) => c.area === 'team-clis')?.level, 'OK');
+});

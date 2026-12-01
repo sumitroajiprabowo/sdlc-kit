@@ -5,6 +5,34 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **Interactive App CLI Cockpit (`lib/app-shell.ts`, `sdlc` + `sdlc-kit` binaries, `app` / `--app`, `--install`)**:
+  - Launching `sdlc` or `sdlc-kit` in an interactive TTY (or `sdlc-kit app` / `--app`) opens a Claude-CLI-style cockpit with a rounded status banner (`version`, `workspace`, active `team.json`, active runs) and `sdlc-kit › ` prompt.
+  - Live `/` dropdown autocomplete in English (`↑`/`↓`, `Tab`, `Enter`, `Esc`, history) covering 12 built-in cockpit commands (`/team`, `/refresh`, `/clis`, `/doctor`, `/inspect`, `/status`, `/start`, `/check`, `/install`, `/help`, `/clear`, `/exit`) and all 11 `/sdlc-*` workflow references.
+  - Added `--install` flag for direct non-interactive/explicit installation in TTY environments while preserving automatic install in non-TTY/CI.
+- **Zero-Dependency Arrow-Key TUI (`lib/tui.ts`)**:
+  - Added `tuiSelect` (scrollable viewport, `PageUp`/`PageDown`, live type-to-filter, `Esc`/`Ctrl+C` handling), `tuiConfirm`, `tuiText`, `SetupCancelledError`, `createStyle` (respecting `NO_COLOR`), automatic non-TTY piped-stdin fallback, and guaranteed raw-mode + cursor restoration.
+- **12 Terminal Coding Agents & Live Model/Effort Discovery (`lib/team-setup.ts`, `clis` / `team` / `refresh` / `/`)**:
+  - Auto-detects 12 terminal coding agents (`claude`, `codex`, `agy`, `copilot`, `opencode`, `gemini`, `aider`, `goose`, `cline`, `roo`, `plandex`, `amp`) plus a `0) Custom CLI` fallback via `sdlc-kit clis` (`--detect-clis`).
+  - Reads live local model caches and CLI help/lists (`~/.claude.json` + `claude --help`, `~/.codex/models_cache.json`, `agy models`, `copilot help config` + `copilot --help` + `~/.copilot/settings.json`, `opencode models`, `aider --list-models ""`, `~/.gemini/settings.json`, `~/.config/goose/config.yaml`) and restricts each model's effort prompt to its actual supported levels.
+  - Interactive 4-step wizard (`role > CLI > model > effort`, `-p` / `-g`, `--no-probe`, `--dry-run`, `--force`), 45s read-only `PONG` probe with interactive retry on failure, separation-of-duties resolution, and existing `team.json` overwrite confirmation.
+  - Added 11th slash command `/sdlc-refresh` (`commands/sdlc-refresh.md`), `refresh` / `/refresh` CLI subcommand, and `/` / `commands` interactive English slash reference palette.
+- **GitHub Copilot CLI & `effort` Support (`lib/run-engine.ts`, `lib/check-run.ts`, `team-dispatch.md`)**:
+  - Added `copilot` headless dispatch & `--resume` templates to `team-dispatch.md` and output extraction to `lib/run-engine.ts`.
+  - Added optional `effort` field on `RosterRole` in `lib/check-run.ts`, tracked in `roleFingerprints`.
+- **Biome Linting, Formatting & New Hermetic Test Suites**:
+  - Added `biome.json` (`@biomejs/biome` dev-only), `npm run lint` / `npm run format` scripts, and CI/Release lint enforcement.
+  - Extracted zero-dependency `lib/cli-discovery.ts` (with 10-minute `~/.sdlc-kit/cli-cache.json`, async probe `probeCliModelAsync`, and `buildDispatchCommand` for all 12 CLIs).
+  - Added deterministic `--run-step`, `--approve-gate`, `--worktree-setup`, `--worktree-clean`, `budget.maxCostUsd` guardrail, `--json` output (`--doctor`, `--check-run`, `--run-status`), `--copilot`/`--gemini` installer targets, and `team-clis` binary check in `runDoctor`.
+  - Upgraded `sdlc` cockpit (`readInteractiveLine` cursor navigation & paste, banner clamping for narrow terminals, persistent `~/.sdlc-kit/history`, `/team show`, `/team edit <role>`, `/prepare`, `/run`, `/approve`, `/rerun`, `/ask`) and `withSpinner` + Auto-Preset in `tui.ts`/`team-setup.ts`.
+  - Added `test/cli-discovery.test.ts`, `test/tui.test.ts`, `test/team-setup.test.ts`, and `test/app-shell.test.ts` (bringing the suite to 10 hermetic suites).
+
+### Changed
+- **Animated README Demos (`assets/demo.svg`, `assets/app-cli-demo.svg`, `assets/orchestrator-demo.svg`)**:
+  - Refreshed `demo.svg` and `orchestrator-demo.svg` for `sdlc` App CLI, 11 slash commands, 12 CLIs (including GitHub Copilot CLI), effort tiers, and multi-repo workspaces, and added `app-cli-demo.svg` showcasing the interactive cockpit, live `/` dropdown, and 4-step TUI wizard.
+
 ## [0.11.0] - 2026-12-01
 
 ### Added

@@ -9,12 +9,10 @@ If no task was given, ask for an issue number/URL, one-line description, `setup`
 1. Run `git status -sb && git branch --show-current` and `npx sdlc-kit --inspect`. If it is not a git repository, stop and ask for the project path.
 2. Load team config: read global `~/.sdlc-kit/team.json`, then project `.sdlc/team.json` (overrides per role).
 3. If no config exists or `$ARGUMENTS` is `setup`, run setup:
-   - Detect CLIs with `command -v claude codex agy opencode`.
-   - List models via `agy models` and `opencode models`; for `claude` and `codex`, ask with suggestions.
-   - For each role (`tech-lead`, `backend`, `frontend`, `mobile`, `qa`, `security`, `devops`, `reviewer`, plus any custom role), ask: enabled, CLI, model, optional `repo` (if `--inspect` reports `multi-repo`), and owned paths.
+   - Run `sdlc-kit clis` (auto-detects 12 terminal coding agents + models) or `sdlc-kit team -p` interactive wizard.
+   - For each role (`tech-lead`, `backend`, `frontend`, `mobile`, `qa`, `security`, `devops`, `reviewer`, plus any custom role), pick enabled, CLI, model, optional `repo` (if `multi-repo`), and owned paths.
    - Warn and ask for another model if `reviewer` or `security` shares the same CLI+model as any write role (separation of duties).
-   - Before saving, probe each chosen CLI+model with a one-line read-only call (see `team-dispatch.md`).
-   - Ask whether to save globally (`~/.sdlc-kit/team.json`) or per project (`.sdlc/team.json`), then write JSON.
+   - Run `probe` on each chosen CLI+model (`reply PONG`) and save globally (`~/.sdlc-kit/team.json`) or per project (`.sdlc/team.json`).
 4. Show the active roster table (`Role | CLI | Model | Paths`), warn if `reviewer` or `security` shares a CLI+model with any write role, and wait for user confirmation.
 5. Pick the workflow (`.sdlc/workflows/<name>.json` first, else `references/workflows/<name>.json` in `sdlc-orchestrator`; default `feature`).
 6. If `$ARGUMENTS` is `resume <slug>`, run `npx sdlc-kit --run-status .claude/tasks/<slug>` and continue from the first ready step; otherwise initialize with `npx sdlc-kit --init-run .claude/tasks/<slug> --workflow <name>`, and on resume reuse recorded `sessions` from `run.json`.

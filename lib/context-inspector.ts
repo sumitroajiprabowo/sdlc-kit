@@ -134,9 +134,7 @@ function inspectSingleDir(cwd: string): Omit<ContextSummary, 'mode' | 'repos'> {
     'e2e',
   ]);
 
-  const docs = ['AGENTS.md', 'CLAUDE.md', 'docs/INDEX.md', 'README.md'].filter((d) =>
-    fs.existsSync(path.join(cwd, d)),
-  );
+  const docs = ['AGENTS.md', 'CLAUDE.md', 'docs/INDEX.md', 'README.md'].filter((d) => fs.existsSync(path.join(cwd, d)));
 
   return {
     stacks,
