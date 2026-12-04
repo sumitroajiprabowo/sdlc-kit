@@ -311,6 +311,18 @@ Path arguments (`cwd`, `taskDir`) must stay inside the directory the server was 
 
 See [team-protocol.md](skills/sdlc-orchestrator/references/team-protocol.md) for the board format, routing rules, and workflow schema.
 
+### Editor validation
+
+JSON Schemas for `team.json` and workflow files ship in [`schemas/`](schemas/). `sdlc-kit team` adds the reference to the `team.json` it writes; add it by hand to existing or custom files to get completion and typo warnings:
+
+```json
+{ "$schema": "https://unpkg.com/sdlc-kit/schemas/team.schema.json" }
+```
+
+```json
+{ "$schema": "https://unpkg.com/sdlc-kit/schemas/workflow.schema.json" }
+```
+
 ---
 
 ## Included Playbooks & Docs

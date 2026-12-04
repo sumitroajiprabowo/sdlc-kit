@@ -38,7 +38,8 @@ export interface WorkflowDef {
   steps: WorkflowStep[];
 }
 
-const ALLOWED_STEP_TYPES = new Set(['agent', 'script', 'gate']);
+export const ALLOWED_STEP_TYPES: ReadonlySet<string> = new Set(['agent', 'script', 'gate']);
+export const JOIN_MODES: ReadonlySet<string> = new Set(['all_success', 'any_success']);
 
 const ALLOWED_STATUSES = new Set(['pending', 'running', 'done', 'failed', 'waiting-gate', 'skipped']);
 
@@ -226,7 +227,7 @@ export function validateWorkflow(
         errors.push(`workflow "${workflowName}": step "${step.id}" has invalid artifact path "${String(art)}"`);
       }
     }
-    if (step.join !== undefined && step.join !== 'all_success' && step.join !== 'any_success') {
+    if (step.join !== undefined && !JOIN_MODES.has(step.join)) {
       errors.push(`workflow "${workflowName}": step "${step.id}" has invalid join "${String(step.join)}"`);
     }
     if (step.when !== undefined) {

@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://unpkg.com/sdlc-kit/schemas/team.schema.json",
+  "title": "sdlc-kit team.json",
+  "description": "Team roster for .sdlc/team.json and ~/.sdlc-kit/team.json. Project files override the global file per role, so every field is optional. Separation of duties is checked by `sdlc-kit --doctor`, not by this schema.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string" },
+    "version": { "const": 1 },
+    "budget": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": { "maxCostUsd": { "type": "number", "minimum": 0 } }
+    },
+    "roles": {
+      "type": "object",
+      "additionalProperties": { "$ref": "#/$defs/role" }
+    }
+  },
+  "$defs": {
+    "role": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "cli": { "type": "string", "description": "CLI id such as claude, codex or agy, or a custom binary." },
+        "model": { "type": "string" },
+        "effort": { "type": "string" },
+        "enabled": { "type": "boolean" },
+        "repo": { "type": "string", "description": "Child repository directory in a multi-repo workspace." },
+        "paths": { "type": "array", "items": { "type": "string" }, "description": "Paths the role may write." },
+        "resume": { "type": "boolean", "description": "Set false when the CLI cannot resume a session." }
+      }
+    }
+  }
+}
