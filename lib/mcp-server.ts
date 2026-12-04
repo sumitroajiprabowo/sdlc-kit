@@ -184,7 +184,8 @@ function toolResult(
 /** Resolve symlinks through the nearest existing ancestor (the target itself may not exist yet). */
 function realpathAllowMissing(target: string): string {
   try {
-    return fs.realpathSync(target);
+    // native: also expands Windows 8.3 short names, matching the paths git prints.
+    return fs.realpathSync.native(target);
   } catch {
     const parent = path.dirname(target);
     return parent === target ? target : path.join(realpathAllowMissing(parent), path.basename(target));
