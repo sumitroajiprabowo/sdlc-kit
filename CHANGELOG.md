@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Security
+- Windows: arguments passed to `.cmd`/`.bat` CLI shims (including step briefs) are now fully escaped for `cmd.exe`, closing a command-injection path.
+- MCP tools only accept paths inside the server workspace, or git worktrees of repositories in it, and validate argument types. **Behavior change:** paths elsewhere are now rejected.
+- `--worktree-setup` / `--worktree-clean` reject role names containing path syntax, and setup requires the role to exist when a roster is present.
+
+### Fixed
+- MCP `Content-Length` framing counts bytes, so non-ASCII messages no longer desync the stream; internal errors are reported as `-32603` instead of a parse error.
+- `run.json`, `~/.claude/settings.json` and the install manifest are written atomically; a corrupt `run.json` now names the file.
+- Timed-out or aborted CLI runs are force-killed (process tree on Windows).
+- One failing worktree removal or panel member no longer abandons the others.
+- Statusline no longer abbreviates sibling directories of `$HOME`; Windows drive paths are rejected as artifact paths.
+
 ## [0.13.0] - 2026-12-02
 
 ### Added

@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { writeFileAtomic } from './fs-utils.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 function findPackageRoot(start: string): string {
@@ -100,6 +101,6 @@ export function saveManifest(homeDir: string, manifest: Manifest, version: strin
   }
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const body = { version, files: manifest.files, settings: manifest.settings };
-  fs.writeFileSync(file, `${JSON.stringify(body, null, 2)}\n`, 'utf8');
+  writeFileAtomic(file, `${JSON.stringify(body, null, 2)}\n`);
   removeManifestFile(homeDir, PRE_RENAME_MANIFEST_NAME);
 }

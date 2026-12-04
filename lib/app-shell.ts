@@ -10,6 +10,7 @@ import { runDoctor } from './doctor.js';
 import { parseArgs, runInstall } from './installer.js';
 import { formatIssuesReport, scanWorkspaceIssues } from './issues-scanner.js';
 import { DEFAULT_PACKAGE_ROOT, readPackageVersion } from './manifest.js';
+import { terminateChild } from './proc.js';
 import { auditWorkspace, formatAuditReport } from './project-audit.js';
 import {
   approveGate,
@@ -1221,12 +1222,12 @@ export async function executeShellCommand(rawLine: string, ctx: AppShellContext)
               resolve({ status: code, text: Buffer.concat(chunks).toString('utf8').trim() });
             };
             const abortChild = (): void => {
-              child.kill('SIGTERM');
+              terminateChild(child);
               done(130);
             };
             ac.signal.addEventListener('abort', abortChild, { once: true });
             const timer = setTimeout(() => {
-              child.kill('SIGTERM');
+              terminateChild(child);
               done(124);
             }, 60_000);
             child.on('error', () => done(1));

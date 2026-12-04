@@ -126,7 +126,7 @@ test('findExecutableInPath prefers Windows PATHEXT shims and resolveSpawnCommand
   assert.match(wrapped.command, /cmd\.exe/i);
   assert.deepEqual(wrapped.args.slice(0, 3), ['/d', '/s', '/c']);
   assert.ok(wrapped.args[3]?.includes('"C:\\tools\\claude.cmd"'));
-  assert.ok(wrapped.args[3]?.includes('"Reply with exactly PONG"'));
+  assert.ok(wrapped.args[3]?.includes('^^^"Reply with exactly PONG^^^"'));
   assert.equal(wrapped.windowsVerbatimArguments, true);
 
   const posix = resolveSpawnCommand('/usr/bin/claude', ['-p', 'hi'], undefined, 'darwin');

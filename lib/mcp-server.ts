@@ -1,3 +1,5 @@
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { checkRun, loadRoster } from './check-run.js';
@@ -179,8 +181,75 @@ function toolResult(
   return isError ? { content: [{ type: 'text', text }], isError: true } : { content: [{ type: 'text', text }] };
 }
 
+/** Resolve symlinks through the nearest existing ancestor (the target itself may not exist yet). */
+function realpathAllowMissing(target: string): string {
+  try {
+    // native: also expands Windows 8.3 short names, matching the paths git prints.
+    return fs.realpathSync.native(target);
+  } catch {
+    const parent = path.dirname(target);
+    return parent === target ? target : path.join(realpathAllowMissing(parent), path.basename(target));
+  }
+}
+
+function isInside(root: string, target: string): boolean {
+  const rel = path.relative(root, target);
+  return rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+}
+
+/** True when `dir` belongs to a git worktree whose main repository lives inside the workspace. */
+function isWorkspaceWorktree(root: string, dir: string): boolean {
+  let probe = dir;
+  while (!fs.existsSync(probe) && path.dirname(probe) !== probe) probe = path.dirname(probe);
+  try {
+    const common = execFileSync('git', ['rev-parse', '--git-common-dir'], {
+      cwd: probe,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: 5000,
+    }).trim();
+    return isInside(root, realpathAllowMissing(path.resolve(probe, common)));
+  } catch {
+    return false;
+  }
+}
+
+/** Tool paths must stay inside the workspace, or in a git worktree of a repository inside it. */
+function resolveWorkspaceDir(ctx: McpServerContext, raw: unknown): string {
+  const target = path.resolve(ctx.cwd, typeof raw === 'string' && raw ? raw : '.');
+  const root = realpathAllowMissing(ctx.cwd);
+  const real = realpathAllowMissing(target);
+  if (!isInside(root, real) && !isWorkspaceWorktree(root, real)) {
+    throw new Error(`Path "${target}" is outside the MCP workspace "${ctx.cwd}"`);
+  }
+  return target;
+}
+
+function findArgumentError(tool: McpToolDefinition, args: Record<string, unknown>): string | null {
+  const schema = tool.inputSchema as {
+    required?: string[];
+    properties?: Record<string, { type: string; enum?: string[] }>;
+  };
+  for (const key of schema.required ?? []) {
+    if (args[key] === undefined || args[key] === '') return `Missing required argument "${key}"`;
+  }
+  for (const [key, spec] of Object.entries(schema.properties ?? {})) {
+    const value = args[key];
+    if (value === undefined) continue;
+    if (typeof value !== spec.type) return `Argument "${key}" must be a ${spec.type}`;
+    if (spec.enum && !spec.enum.includes(value as string)) {
+      return `Argument "${key}" must be one of: ${spec.enum.join(', ')}`;
+    }
+  }
+  return null;
+}
+
 function callMcpTool(name: string, args: Record<string, unknown>, ctx: McpServerContext): unknown {
-  const resolveDir = (raw: unknown): string => path.resolve(ctx.cwd, typeof raw === 'string' && raw ? raw : '.');
+  const tool = MCP_TOOLS.find((t) => t.name === name);
+  if (!tool) return null;
+  const argumentError = findArgumentError(tool, args);
+  if (argumentError) return toolResult(argumentError, true);
+  const resolveDir = (raw: unknown): string => resolveWorkspaceDir(ctx, raw);
 
   switch (name) {
     case 'sdlc_inspect':
@@ -340,54 +409,65 @@ export function startMcpServer(
   const output = opts.output ?? process.stdout;
 
   return new Promise((resolve) => {
-    let buffer = '';
+    let buffer: Buffer = Buffer.alloc(0);
+    const writeError = (id: string | number | null, code: number, message: string): void => {
+      output.write(`${JSON.stringify({ jsonrpc: '2.0', id, error: { code, message } })}\n`);
+    };
 
     const processJsonText = (raw: string): void => {
       const trimmed = raw.trim();
       if (!trimmed) return;
+      let msg: JsonRpcRequest;
       try {
-        const msg = JSON.parse(trimmed) as JsonRpcRequest;
+        msg = JSON.parse(trimmed) as JsonRpcRequest;
+      } catch {
+        writeError(null, -32700, 'Parse error');
+        return;
+      }
+      if (!msg || typeof msg !== 'object' || typeof msg.method !== 'string') {
+        writeError(null, -32600, 'Invalid Request');
+        return;
+      }
+      try {
         const resp = handleMcpMessage(msg, ctx);
         if (resp) {
           output.write(`${JSON.stringify(resp)}\n`);
         }
-      } catch {
-        output.write(
-          `${JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } })}\n`,
-        );
+      } catch (err) {
+        writeError(msg.id ?? null, -32603, `Internal error: ${err instanceof Error ? err.message : String(err)}`);
       }
     };
 
+    // Buffer raw bytes: Content-Length counts bytes, not UTF-16 string units.
     const drain = (): void => {
       while (buffer.length > 0) {
-        if (buffer.startsWith('Content-Length:')) {
+        if (buffer.subarray(0, 15).toString('latin1') === 'Content-Length:') {
           const headerEnd = buffer.indexOf('\r\n\r\n');
           if (headerEnd === -1) break;
-          const header = buffer.slice(0, headerEnd);
+          const header = buffer.subarray(0, headerEnd).toString('latin1');
           const lenMatch = /Content-Length:\s*(\d+)/i.exec(header);
           const len = lenMatch?.[1] ? Number.parseInt(lenMatch[1], 10) : 0;
           const bodyStart = headerEnd + 4;
           if (buffer.length < bodyStart + len) break;
-          const body = buffer.slice(bodyStart, bodyStart + len);
-          buffer = buffer.slice(bodyStart + len);
+          const body = buffer.subarray(bodyStart, bodyStart + len).toString('utf8');
+          buffer = buffer.subarray(bodyStart + len);
           processJsonText(body);
         } else {
           const nl = buffer.indexOf('\n');
           if (nl === -1) break;
-          const line = buffer.slice(0, nl);
-          buffer = buffer.slice(nl + 1);
+          const line = buffer.subarray(0, nl).toString('utf8');
+          buffer = buffer.subarray(nl + 1);
           processJsonText(line);
         }
       }
     };
 
-    input.setEncoding('utf8');
-    input.on('data', (chunk: string) => {
-      buffer += chunk;
+    input.on('data', (chunk: Buffer | string) => {
+      buffer = Buffer.concat([buffer, typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk]);
       drain();
     });
     input.on('end', () => {
-      if (buffer.trim()) processJsonText(buffer);
+      processJsonText(buffer.toString('utf8'));
       resolve();
     });
   });
