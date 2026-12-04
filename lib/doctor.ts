@@ -278,6 +278,13 @@ export function runDoctor(
       } else {
         add('OK', 'team-config', 'Team roster passes separation-of-duties check');
       }
+      const ampReadOnly = ['reviewer', 'security'].filter((role) => {
+        const cfg = mergedRoster.get(role);
+        return cfg?.cli === 'amp' && cfg.enabled !== false;
+      });
+      if (ampReadOnly.length > 0) {
+        add('WARN', 'team-config', `Amp has no read-only mode; reassign: ${ampReadOnly.join(', ')}`);
+      }
       const repoRoles = [...mergedRoster.entries()].filter(
         ([, cfg]) => cfg.enabled !== false && cfg.repo !== undefined,
       );

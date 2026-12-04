@@ -196,13 +196,17 @@ export function buildAutoPresetRoster(
     return { model: opt.id };
   };
 
+  // Amp has no read-only mode, so it can never take a read-only role.
+  const readOnlyCapable = available.filter((c) => c.id !== 'amp');
+
   for (const role of DEFAULT_ROLES) {
-    if (!role.defaultEnabled) {
+    const candidates = role.name === 'reviewer' || role.name === 'security' ? readOnlyCapable : available;
+    if (!role.defaultEnabled || candidates.length === 0) {
       roles[role.name] = { enabled: false, paths: role.defaultPaths };
       continue;
     }
-    const baseCli = defaultCliForRole(role, available);
-    const cliInfo = available.find((c) => c.id === baseCli.id) ?? available[0];
+    const baseCli = defaultCliForRole(role, candidates);
+    const cliInfo = candidates.find((c) => c.id === baseCli.id) ?? candidates[0];
     if (!cliInfo) continue;
     const picked = pickOption(cliInfo, 0);
     const repo = role.write ? defaultRepoForRole(role, context) : undefined;
@@ -225,7 +229,7 @@ export function buildAutoPresetRoster(
   for (const roName of ['reviewer', 'security']) {
     const cur = roles[roName];
     if (!cur || !writeKeys.has(`${cur.cli ?? ''}:${cur.model ?? ''}`)) continue;
-    for (const candidate of available) {
+    for (const candidate of readOnlyCapable) {
       for (let idx = 0; idx < Math.max(1, candidate.modelOptions.length); idx++) {
         const alt = pickOption(candidate, idx);
         if (!writeKeys.has(`${candidate.id}:${alt.model}`)) {

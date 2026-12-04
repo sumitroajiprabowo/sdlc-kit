@@ -975,6 +975,7 @@ export function buildProbeCommand(cliId: CliId, model: string, effort?: string):
 /**
  * Build a headless dispatch command (write or read-only, optional resume/effort) for any of the 12 CLIs or a custom CLI.
  * Never disables all permission checks; write mode only pre-approves edits where the CLI supports it.
+ * Throws for read-only Amp, which has no read-only mode.
  */
 export function buildDispatchCommand(opts: {
   cli: string;
@@ -1042,7 +1043,8 @@ export function buildDispatchCommand(opts: {
       return { command: 'opencode', args };
     }
     case 'gemini': {
-      const args: string[] = [];
+      // Headless runs deny anything that still needs approval; `plan` is avoided because it exits into YOLO.
+      const args = ['--approval-mode', mode === 'read-only' ? 'default' : 'auto_edit'];
       if (sessionId) args.push('--resume', sessionId);
       if (model) args.push('-m', model);
       if (json) args.push('--output-format', 'json');
@@ -1088,6 +1090,9 @@ export function buildDispatchCommand(opts: {
       };
     }
     case 'amp': {
+      if (mode === 'read-only') {
+        throw new Error('Amp has no read-only mode; assign this read-only role to another CLI');
+      }
       return {
         command: 'amp',
         args: sessionId ? ['threads', 'continue', sessionId, '-x', prompt] : ['-x', prompt],

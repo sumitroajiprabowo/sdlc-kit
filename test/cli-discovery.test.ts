@@ -35,8 +35,9 @@ test('buildDispatchCommand generates safe write, read-only, and resume commands 
       mode: 'write',
       prompt: 'implement feature',
     });
+    // Amp has no read-only mode and is refused; covered below.
     const roCmd = buildDispatchCommand({
-      cli: spec.id,
+      cli: spec.id === 'amp' ? 'claude' : spec.id,
       model: spec.curatedModels[0],
       effort: 'high',
       mode: 'read-only',
@@ -59,6 +60,13 @@ test('buildDispatchCommand generates safe write, read-only, and resume commands 
   assert.ok(copilotWrite.args.includes('--allow-tool=write'));
   assert.ok(copilotWrite.args.includes('--effort'));
   assert.ok(copilotWrite.args.includes('medium'));
+
+  const gemini = (mode: 'write' | 'read-only') => buildDispatchCommand({ cli: 'gemini', mode, prompt: 'hi' }).args;
+  assert.deepEqual(gemini('read-only').slice(0, 2), ['--approval-mode', 'default']);
+  assert.deepEqual(gemini('write').slice(0, 2), ['--approval-mode', 'auto_edit']);
+
+  assert.throws(() => buildDispatchCommand({ cli: 'amp', mode: 'read-only', prompt: 'hi' }), /no read-only mode/);
+  assert.deepEqual(buildDispatchCommand({ cli: 'amp', mode: 'write', prompt: 'hi' }).args, ['-x', 'hi']);
 
   const custom = buildDispatchCommand({ cli: 'my-agent', mode: 'write', prompt: 'hello' });
   assert.deepEqual(custom, { command: 'my-agent', args: ['hello'] });
