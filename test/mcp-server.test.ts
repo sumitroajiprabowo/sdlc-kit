@@ -92,3 +92,130 @@ test('CLI mcp stdio server handles newline JSON-RPC requests cleanly', () => {
   assert.equal(lines[0].id, 1);
   assert.ok(lines[1].result.content[0].text.includes('"node"'));
 });
+
+type ToolData = {
+  ok?: boolean;
+  briefPath: string;
+  resetSteps: string[];
+  steps: Record<string, { status: string }>;
+  clis: unknown[];
+};
+type ToolReply = { isError: boolean; data: ToolData; message: string };
+
+function callTool(
+  ctx: { cwd: string; homeDir: string; packageRoot: string },
+  name: string,
+  args: Record<string, unknown>,
+): ToolReply {
+  const res = handleMcpMessage({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }, ctx);
+  const result = res?.result as { content?: Array<{ text: string }>; isError?: boolean } | undefined;
+  const text = result?.content?.[0]?.text ?? '';
+  let data = text as unknown;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    // plain-text error result
+  }
+  return {
+    isError: Boolean(result?.isError),
+    data: data as ToolData,
+    message: res?.error?.message ?? text,
+  };
+}
+
+function makeGitWorkspace(): { cwd: string; homeDir: string; packageRoot: string } {
+  const homeDir = makeTempDir('sdlc-mcp-home-');
+  const cwd = makeTempDir('sdlc-mcp-git-');
+  const gitConfig = path.join(homeDir, 'gitconfig');
+  fs.writeFileSync(gitConfig, '');
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: gitConfig, GIT_CONFIG_NOSYSTEM: '1' };
+  const git = (...args: string[]): void => {
+    execFileSync('git', args, { cwd, env, stdio: 'pipe' });
+  };
+  fs.mkdirSync(path.join(cwd, '.sdlc'));
+  fs.mkdirSync(path.join(cwd, 'src', 'api'), { recursive: true });
+  fs.writeFileSync(
+    path.join(cwd, '.sdlc', 'team.json'),
+    JSON.stringify({
+      roles: {
+        'tech-lead': { cli: 'claude', model: 'claude-opus-5-5', enabled: true },
+        backend: { cli: 'codex', model: 'gpt-6.2-sol', enabled: true, paths: ['src/api/'] },
+      },
+    }),
+  );
+  fs.writeFileSync(path.join(cwd, 'src', 'api', 'index.ts'), 'export const a = 1;\n');
+  git('init');
+  git('config', 'user.email', 'test@example.com');
+  git('config', 'user.name', 'Test');
+  git('add', '.');
+  git('commit', '-m', 'init');
+  return { cwd, homeDir, packageRoot: DEFAULT_PACKAGE_ROOT };
+}
+
+test('MCP sdlc_check_paths reports edits inside and outside the role paths', () => {
+  const ctx = makeGitWorkspace();
+  const args = { worktreeDir: '.', role: 'backend' };
+
+  fs.writeFileSync(path.join(ctx.cwd, 'src', 'api', 'index.ts'), 'export const a = 2;\n');
+  assert.equal(callTool(ctx, 'sdlc_check_paths', args).data.ok, true);
+
+  fs.writeFileSync(path.join(ctx.cwd, 'outside.txt'), 'nope\n');
+  const outside = callTool(ctx, 'sdlc_check_paths', args);
+  assert.equal(outside.data.ok, false);
+  assert.ok(JSON.stringify(outside.data).includes('outside.txt'));
+
+  const unknown = callTool(ctx, 'sdlc_check_paths', { worktreeDir: '.', role: 'ghost' });
+  assert.equal(unknown.isError, true);
+  assert.match(unknown.message, /not found in team\.json/);
+});
+
+test('MCP run lifecycle tools: init, status, prepare, rerun and check', () => {
+  const ctx = makeGitWorkspace();
+  const taskDir = path.join('.claude', 'tasks', 'demo');
+  const runPath = path.join(ctx.cwd, taskDir, 'run.json');
+
+  const init = callTool(ctx, 'sdlc_init_run', { taskDir, workflow: 'feature' });
+  assert.equal(init.isError, false, init.message);
+  assert.equal(init.data.steps.clarify?.status, 'pending');
+  assert.ok(fs.existsSync(runPath));
+
+  const again = callTool(ctx, 'sdlc_init_run', { taskDir });
+  assert.match(again.message, /already exists/);
+  assert.equal(callTool(ctx, 'sdlc_init_run', { taskDir, force: true }).isError, false);
+
+  const status = callTool(ctx, 'sdlc_run_status', { taskDir });
+  assert.equal(status.isError, false, status.message);
+  assert.ok(JSON.stringify(status.data).includes('clarify'));
+
+  const prepared = callTool(ctx, 'sdlc_prepare_step', { taskDir, step: 'clarify' });
+  assert.equal(prepared.isError, false, prepared.message);
+  assert.ok(fs.existsSync(prepared.data.briefPath));
+
+  const run = JSON.parse(fs.readFileSync(runPath, 'utf8'));
+  run.steps.clarify = { status: 'done', attempts: 1 };
+  fs.writeFileSync(runPath, JSON.stringify(run));
+  const invalid = callTool(ctx, 'sdlc_check_run', { taskDir });
+  assert.ok(JSON.stringify(invalid.data).includes('missing artifact'));
+
+  const rerun = callTool(ctx, 'sdlc_rerun_from', { taskDir, step: 'clarify', reason: 'redo' });
+  assert.equal(rerun.isError, false, rerun.message);
+  assert.ok(rerun.data.resetSteps.includes('clarify'));
+  assert.equal(JSON.parse(fs.readFileSync(runPath, 'utf8')).steps.clarify.status, 'pending');
+});
+
+test('MCP sdlc_doctor and sdlc_list_clis return structured results', () => {
+  const ctx = makeGitWorkspace();
+  const doctor = callTool(ctx, 'sdlc_doctor', {});
+  assert.equal(doctor.isError, false, doctor.message);
+  assert.equal(typeof doctor.data, 'object');
+
+  const savedPath = process.env.PATH;
+  process.env.PATH = makeTempDir('sdlc-mcp-nopath-');
+  try {
+    const clis = callTool(ctx, 'sdlc_list_clis', { refresh: true });
+    assert.equal(clis.isError, false, clis.message);
+    assert.equal(clis.data.clis.length, 12);
+  } finally {
+    process.env.PATH = savedPath;
+  }
+});

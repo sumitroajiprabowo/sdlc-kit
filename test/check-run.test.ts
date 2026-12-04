@@ -3,7 +3,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
-import { checkRun, computeRoleFingerprints } from '../lib/check-run.js';
+import {
+  checkRun,
+  computeRoleFingerprints,
+  isSafeRelativeArtifact,
+  matchesWhenCondition,
+  validateWorkflow,
+} from '../lib/check-run.js';
 
 const tempDirs: string[] = [];
 function makeTempDir(prefix: string): string {
@@ -581,4 +587,53 @@ test('computeRoleFingerprints tracks effort when set and preserves hash when abs
 
   assert.notEqual(fpBase.backend, fpHigh.backend);
   assert.notEqual(fpHigh.backend, fpMax.backend);
+});
+
+test('validateWorkflow accepts a valid graph and reports structural errors', () => {
+  const ok: string[] = [];
+  const byId = validateWorkflow(
+    'ok',
+    [
+      { id: 'build', type: 'script', run: 'npm test' },
+      { id: 'accept', type: 'gate', needs: ['build'] },
+    ],
+    ok,
+  );
+  assert.deepEqual(ok, []);
+  assert.deepEqual([...byId.keys()], ['build', 'accept']);
+
+  const errors: string[] = [];
+  validateWorkflow(
+    'bad',
+    [
+      { id: 'a', type: 'script', run: 'x', needs: ['b'] },
+      { id: 'a', type: 'script', run: 'x' },
+      { id: 'b', type: 'bogus' as 'script', needs: ['a', 'ghost'] },
+    ],
+    errors,
+  );
+  const report = errors.join('\n');
+  for (const expected of ['duplicate step "a"', 'at least one gate', 'invalid type "bogus"', 'unknown needs "ghost"']) {
+    assert.ok(report.includes(expected), `missing "${expected}" in:\n${report}`);
+  }
+  assert.ok(report.includes('cycle detected'));
+});
+
+test('matchesWhenCondition requires a done source step with a matching route', () => {
+  const step = { id: 'next', type: 'agent' as const, when: { step: 'triage', route: ['api', 'web'] } };
+  assert.equal(matchesWhenCondition({ id: 'plain', type: 'gate' }, {}), true);
+  assert.equal(matchesWhenCondition(step, {}), false);
+  assert.equal(matchesWhenCondition(step, { triage: { status: 'pending', route: 'api' } }), false);
+  assert.equal(matchesWhenCondition(step, { triage: { status: 'done', route: 'db' } }), false);
+  assert.equal(matchesWhenCondition(step, { triage: { status: 'done', route: 'web' } }), true);
+  assert.equal(matchesWhenCondition(step, { triage: { status: 'done', route: ['db', 'api'] } }), true);
+});
+
+test('isSafeRelativeArtifact rejects absolute, drive and traversal paths', () => {
+  for (const bad of ['', '  ', '/etc/passwd', '\\\\server\\x', 'C:foo', 'c:\\x', '../x', 'a/../../x', 5]) {
+    assert.equal(isSafeRelativeArtifact(bad), false, String(bad));
+  }
+  for (const good of ['plan.md', 'contracts/api.md', 'a..b/c.md']) {
+    assert.equal(isSafeRelativeArtifact(good), true, good);
+  }
 });

@@ -106,7 +106,10 @@ test('auditWorkspace supports multi-repo root folders, --repo filter, and CLI su
 
   const cliPath = path.join(DEFAULT_PACKAGE_ROOT, 'dist', 'bin', 'cli.js');
   const jsonOut = JSON.parse(
-    execFileSync(process.execPath, [cliPath, 'audit', umbrella, '--repo', 'beta-web', '--json'], { encoding: 'utf8' }),
+    execFileSync(process.execPath, [cliPath, 'audit', umbrella, '--repo', 'beta-web', '--json'], {
+      encoding: 'utf8',
+      env: { ...process.env, HOME: umbrella, USERPROFILE: umbrella },
+    }),
   ) as { mode: string; repos: Array<{ repo: string }> };
   assert.equal(jsonOut.mode, 'multi-repo');
   assert.equal(jsonOut.repos[0]?.repo, 'beta-web');

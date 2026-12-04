@@ -14,6 +14,7 @@ import {
   truncateAnsi,
   tuiConfirm,
   tuiSelect,
+  withSpinner,
 } from '../lib/tui.js';
 
 function makeOptions(count: number): SelectOption[] {
@@ -255,4 +256,20 @@ test('narrow 80-column TTY clamps long headers and prevents line-wrap ghost dupl
     tty.rawStream.write('\r');
   });
   assert.equal(await p, 'high');
+});
+
+test('withSpinner without a TTY prints the label once and passes through result and errors', async () => {
+  const input = new PassThrough() as unknown as NodeJS.ReadStream;
+  const output = new PassThrough() as unknown as NodeJS.WriteStream;
+  let written = '';
+  output.on('data', (chunk) => {
+    written += String(chunk);
+  });
+
+  assert.equal(await withSpinner('Working', async () => 42, { input, output }), 42);
+  assert.equal(written, 'Working...\n');
+  await assert.rejects(
+    withSpinner('Failing', async () => Promise.reject(new Error('boom')), { input, output }),
+    /boom/,
+  );
 });

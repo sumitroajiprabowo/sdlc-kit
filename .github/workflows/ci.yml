@@ -13,7 +13,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
-        node-version: [20, 22]
+        node-version: [20, 22, 24]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -23,6 +23,9 @@ jobs:
       - run: npm run typecheck
       - run: npm run lint
       - run: npm test
+      - name: Coverage report
+        if: matrix.os == 'ubuntu-latest' && matrix.node-version == 22
+        run: node --test --experimental-test-coverage dist/test/*.test.js
       - run: node dist/bin/cli.js --help
       - run: node dist/bin/cli.js /
       - run: node dist/bin/cli.js clis

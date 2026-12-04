@@ -21,6 +21,12 @@ jobs:
       - run: npm run typecheck
       - run: npm run lint
       - run: npm test
+      - name: Smoke test the built CLI and package contents
+        run: |
+          node dist/bin/cli.js --help
+          node dist/bin/cli.js --inspect
+          node dist/bin/cli.js --doctor --json
+          npm pack --dry-run
       - name: Tag must match package.json version
         run: test "v$(node -p "require('./package.json').version")" = "${GITHUB_REF_NAME}"
       - name: Upgrade npm (trusted publishing needs >= 11.5.1)
