@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline/promises';
-import { findSeparationViolations, loadRoster, type RosterRole } from './check-run.js';
+import { findSeparationViolations, isReadOnlyRole, loadRoster, READ_ONLY_ROLES, type RosterRole } from './check-run.js';
 import {
   AGY_SUFFIX_RE,
   type CliId,
@@ -200,7 +200,7 @@ export function buildAutoPresetRoster(
   const readOnlyCapable = available.filter((c) => c.id !== 'amp');
 
   for (const role of DEFAULT_ROLES) {
-    const candidates = role.name === 'reviewer' || role.name === 'security' ? readOnlyCapable : available;
+    const candidates = isReadOnlyRole(role.name) ? readOnlyCapable : available;
     if (!role.defaultEnabled || candidates.length === 0) {
       roles[role.name] = { enabled: false, paths: role.defaultPaths };
       continue;
@@ -226,7 +226,7 @@ export function buildAutoPresetRoster(
       (r) => `${roles[r.name]?.cli ?? ''}:${roles[r.name]?.model ?? ''}`,
     ),
   );
-  for (const roName of ['reviewer', 'security']) {
+  for (const roName of READ_ONLY_ROLES) {
     const cur = roles[roName];
     if (!cur || !writeKeys.has(`${cur.cli ?? ''}:${cur.model ?? ''}`)) continue;
     for (const candidate of readOnlyCapable) {
@@ -739,7 +739,7 @@ export async function runTeamSetup(opts: TeamSetupOptions = {}): Promise<TeamSet
     if (violations.length > 0) {
       write('\nWarning: Separation-of-duties violations detected:');
       for (const v of violations) write(`  ! ${v}`);
-      for (const roRole of ['reviewer', 'security']) {
+      for (const roRole of READ_ONLY_ROLES) {
         const cfg = roles[roRole];
         if (!cfg || cfg.enabled === false) continue;
         const hasViolation = violations.some((v) => v.includes(roRole));

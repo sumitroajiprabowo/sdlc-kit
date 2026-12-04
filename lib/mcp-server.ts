@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { checkRun, loadRoster } from './check-run.js';
+import { checkRun, isReadOnlyRole, loadRoster } from './check-run.js';
 import { detectClisWithModels } from './cli-discovery.js';
 import { inspectContext } from './context-inspector.js';
 import { runDoctor } from './doctor.js';
@@ -288,7 +288,7 @@ function callMcpTool(name: string, args: Record<string, unknown>, ctx: McpServer
       if (!roster?.has(role)) return toolResult({ ok: false, error: `Role "${role}" not found in team.json` }, true);
       const cfg = roster.get(role);
       const owned = cfg?.paths ?? [];
-      const readOnly = (role === 'reviewer' || role === 'security') && owned.length === 0;
+      const readOnly = isReadOnlyRole(role) && owned.length === 0;
       const gitDir = resolveRoleRepoDir(wt, cfg?.repo);
       return toolResult(
         verifyOwnedPaths(gitDir, owned, {

@@ -60,7 +60,13 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-const NON_WRITE_ROLES = new Set(['tech-lead', 'reviewer', 'security']);
+export const READ_ONLY_ROLES: readonly string[] = ['reviewer', 'security'];
+
+export function isReadOnlyRole(role: string): boolean {
+  return READ_ONLY_ROLES.includes(role);
+}
+
+const NON_WRITE_ROLES = new Set(['tech-lead', ...READ_ONLY_ROLES]);
 
 export function findSdlcFile(startDir: string, relSegments: string[]): string | null {
   let dir = path.resolve(startDir);
@@ -124,7 +130,7 @@ export function findSeparationViolations(roster: Map<string, RosterRole>): strin
   }
 
   const violations: string[] = [];
-  for (const reviewRole of ['reviewer', 'security']) {
+  for (const reviewRole of READ_ONLY_ROLES) {
     const cfg = roster.get(reviewRole);
     if (!cfg || cfg.enabled === false) continue;
     if (typeof cfg.cli !== 'string' || !cfg.cli.trim() || typeof cfg.model !== 'string' || !cfg.model.trim()) {
