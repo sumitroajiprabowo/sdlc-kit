@@ -87,7 +87,10 @@ export const DEFAULT_ROLES: readonly RoleDefinition[] = [
   },
 ];
 
+export const TEAM_SCHEMA_URL = 'https://unpkg.com/sdlc-kit/schemas/team.schema.json';
+
 export interface TeamConfig {
+  $schema?: string;
   version: 1;
   budget?: { maxCostUsd?: number };
   roles: Record<string, RosterRole & { resume?: boolean }>;
@@ -897,7 +900,7 @@ export async function runTeamSetup(opts: TeamSetupOptions = {}): Promise<TeamSet
 
     write(`\n${formatRosterTable(roles)}`);
 
-    const config: TeamConfig = { version: 1, roles };
+    const config: TeamConfig = { $schema: TEAM_SCHEMA_URL, version: 1, roles };
     let wrote = false;
     if (!opts.dryRun) {
       let shouldWrite = true;

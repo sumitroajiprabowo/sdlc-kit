@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- JSON Schemas for `team.json` and workflow files (`schemas/`). `sdlc-kit team` and the bundled workflows reference them through `$schema`.
+
 ### Changed
 - Internal: the read-only roles (`reviewer`, `security`) are now defined in one place.
 

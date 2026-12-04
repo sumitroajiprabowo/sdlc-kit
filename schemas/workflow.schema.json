@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://unpkg.com/sdlc-kit/schemas/workflow.schema.json",
+  "title": "sdlc-kit workflow",
+  "description": "Workflow graph for .sdlc/workflows/<name>.json. Cross-step rules (unique ids, known needs/on_fail/when.step targets, safe artifact paths) are checked by `sdlc-kit --check-run`, not by this schema.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["name", "steps"],
+  "properties": {
+    "$schema": { "type": "string" },
+    "name": { "type": "string" },
+    "steps": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/step" },
+      "contains": { "type": "object", "required": ["type"], "properties": { "type": { "const": "gate" } } }
+    }
+  },
+  "$defs": {
+    "nonEmpty": { "type": "string", "pattern": "\\S" },
+    "step": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "type"],
+      "properties": {
+        "id": { "$ref": "#/$defs/nonEmpty" },
+        "type": { "enum": ["agent", "script", "gate"] },
+        "role": { "$ref": "#/$defs/nonEmpty" },
+        "panel": { "type": "array", "items": { "$ref": "#/$defs/nonEmpty" } },
+        "run": { "$ref": "#/$defs/nonEmpty" },
+        "needs": { "type": "array", "items": { "type": "string" } },
+        "when": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["step", "route"],
+          "properties": {
+            "step": { "type": "string" },
+            "route": {
+              "anyOf": [
+                { "$ref": "#/$defs/nonEmpty" },
+                { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/nonEmpty" } }
+              ]
+            }
+          }
+        },
+        "join": { "enum": ["all_success", "any_success"] },
+        "conditional": { "type": "boolean" },
+        "artifacts": { "type": "array", "items": { "type": "string" } },
+        "on_fail": { "type": "string", "description": "A step id, or owner." }
+      },
+      "allOf": [
+        {
+          "if": { "required": ["type"], "properties": { "type": { "const": "agent" } } },
+          "then": { "required": ["role"] }
+        },
+        {
+          "if": { "required": ["type"], "properties": { "type": { "const": "script" } } },
+          "then": { "required": ["run"] }
+        },
+        {
+          "if": { "required": ["type", "role"], "properties": { "type": { "const": "agent" }, "role": { "const": "panel" } } },
+          "then": { "required": ["panel"], "properties": { "panel": { "minItems": 1 } } }
+        }
+      ]
+    }
+  }
+}

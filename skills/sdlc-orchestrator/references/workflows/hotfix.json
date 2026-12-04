@@ -1,4 +1,5 @@
 {
+  "$schema": "https://unpkg.com/sdlc-kit/schemas/workflow.schema.json",
   "name": "hotfix",
   "steps": [
     {
