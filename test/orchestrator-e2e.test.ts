@@ -15,6 +15,12 @@ function makeTempDir(prefix: string): string {
   return dir;
 }
 
+// Keep git independent of the developer's global and system configuration.
+const gitConfig = path.join(makeTempDir('sdlc-gitcfg-'), 'config');
+fs.writeFileSync(gitConfig, '');
+process.env.GIT_CONFIG_GLOBAL = gitConfig;
+process.env.GIT_CONFIG_NOSYSTEM = '1';
+
 after(() => {
   for (const dir of tempDirs) {
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });

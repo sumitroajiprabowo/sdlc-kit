@@ -14,6 +14,12 @@ function makeTempDir(prefix: string): string {
   return dir;
 }
 
+// Keep git independent of the developer's global and system configuration.
+const gitConfig = path.join(makeTempDir('sdlc-gitcfg-'), 'config');
+fs.writeFileSync(gitConfig, '');
+process.env.GIT_CONFIG_GLOBAL = gitConfig;
+process.env.GIT_CONFIG_NOSYSTEM = '1';
+
 after(() => {
   for (const dir of tempDirs) {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -155,7 +161,10 @@ test('scanWorkspaceIssues handles tracker CLI failure gracefully and CLI issues 
 
   const cliPath = path.join(DEFAULT_PACKAGE_ROOT, 'dist', 'bin', 'cli.js');
   const parsed = JSON.parse(
-    execFileSync(process.execPath, [cliPath, 'issues', localOnly, '--json'], { encoding: 'utf8' }),
+    execFileSync(process.execPath, [cliPath, 'issues', localOnly, '--json'], {
+      encoding: 'utf8',
+      env: { ...process.env, HOME: localOnly, USERPROFILE: localOnly },
+    }),
   ) as { mode: string; issues: Array<{ title: string }> };
   assert.equal(parsed.mode, 'single-repo');
   assert.equal(parsed.issues[0]?.title, 'Fix header alignment');
