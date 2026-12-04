@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { findSeparationViolations, isSafeRelativeArtifact, type RosterRole } from './check-run.js';
+import { findSeparationViolations, isSafeRelativeArtifact, READ_ONLY_ROLES, type RosterRole } from './check-run.js';
 import { detectSystemClis, findExecutableInPath, getCliSpec, isKnownCliId } from './cli-discovery.js';
 import { inspectContext } from './context-inspector.js';
 import {
@@ -278,7 +278,7 @@ export function runDoctor(
       } else {
         add('OK', 'team-config', 'Team roster passes separation-of-duties check');
       }
-      const ampReadOnly = ['reviewer', 'security'].filter((role) => {
+      const ampReadOnly = READ_ONLY_ROLES.filter((role) => {
         const cfg = mergedRoster.get(role);
         return cfg?.cli === 'amp' && cfg.enabled !== false;
       });

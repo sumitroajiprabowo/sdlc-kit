@@ -6,6 +6,7 @@ import { after, test } from 'node:test';
 import {
   checkRun,
   computeRoleFingerprints,
+  isReadOnlyRole,
   isSafeRelativeArtifact,
   matchesWhenCondition,
   validateWorkflow,
@@ -636,4 +637,11 @@ test('isSafeRelativeArtifact rejects absolute, drive and traversal paths', () =>
   for (const good of ['plan.md', 'contracts/api.md', 'a..b/c.md']) {
     assert.equal(isSafeRelativeArtifact(good), true, good);
   }
+});
+
+test('isReadOnlyRole covers reviewer and security only', () => {
+  assert.equal(isReadOnlyRole('reviewer'), true);
+  assert.equal(isReadOnlyRole('security'), true);
+  assert.equal(isReadOnlyRole('tech-lead'), false);
+  assert.equal(isReadOnlyRole('backend'), false);
 });

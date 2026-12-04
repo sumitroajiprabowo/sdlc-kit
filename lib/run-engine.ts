@@ -5,6 +5,7 @@ import path from 'node:path';
 import {
   checkRun,
   computeRoleFingerprints,
+  isReadOnlyRole,
   isSafeRelativeArtifact,
   loadRoster,
   loadWorkflow,
@@ -710,8 +711,6 @@ export interface RunStepResult {
   output: string;
 }
 
-const READ_ONLY_STEP_ROLES = new Set(['reviewer', 'security']);
-
 /**
  * Execute a single workflow step (script or agent) deterministically, updating `run.json` and `<step>-report.md`.
  * Enforces the 2-strike circuit breaker and optional `budget.maxCostUsd` guardrail.
@@ -795,7 +794,7 @@ export function runStep(taskDir: string, stepId: string, opts: RunStepOptions = 
     cli,
     ...(roleCfg.model ? { model: roleCfg.model } : {}),
     ...(roleCfg.effort ? { effort: roleCfg.effort } : {}),
-    mode: READ_ONLY_STEP_ROLES.has(roleName) ? 'read-only' : 'write',
+    mode: isReadOnlyRole(roleName) ? 'read-only' : 'write',
     prompt,
     ...(existingSession && (roleCfg as RosterRole & { resume?: boolean }).resume !== false
       ? { sessionId: existingSession }
@@ -1373,7 +1372,7 @@ export async function runStepAsync(
     cli,
     ...(roleCfg.model ? { model: roleCfg.model } : {}),
     ...(roleCfg.effort ? { effort: roleCfg.effort } : {}),
-    mode: READ_ONLY_STEP_ROLES.has(resolvedRole) ? 'read-only' : 'write',
+    mode: isReadOnlyRole(resolvedRole) ? 'read-only' : 'write',
     prompt,
     ...(existingSession && (roleCfg as RosterRole & { resume?: boolean }).resume !== false
       ? { sessionId: existingSession }
