@@ -974,7 +974,7 @@ export function buildProbeCommand(cliId: CliId, model: string, effort?: string):
 
 /**
  * Build a headless dispatch command (write or read-only, optional resume/effort) for any of the 12 CLIs or a custom CLI.
- * Never emits permission-bypass flags.
+ * Never disables all permission checks; write mode only pre-approves edits where the CLI supports it.
  */
 export function buildDispatchCommand(opts: {
   cli: string;

@@ -194,9 +194,9 @@ const APP_SLASH_COMMANDS: readonly SlashCommandEntry[] = [
   },
   {
     command: '/install',
-    description: 'Install or update skills & 13 slash commands (--claude|--codex|--copilot|--all)',
+    description: 'Install or update skills & 13 slash commands (--claude|--codex|--copilot|--gemini|--all)',
     kind: 'cli',
-    usage: '/install [--claude|--codex|--antigravity|--copilot|--gemini|--opencode|--all|--project]',
+    usage: '/install [--claude|--codex|--antigravity|--cursor|--copilot|--gemini|--opencode|--local|--all|--project]',
   },
   {
     command: '/help',

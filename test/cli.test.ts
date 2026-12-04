@@ -578,6 +578,23 @@ test('versions stay in sync across package.json, plugin.json, and CHANGELOG', ()
   assert.equal(plugin.version, pkg.version);
   assert.match(read('CHANGELOG.md'), new RegExp(`^## \\[${pkg.version.replaceAll('.', '\\.')}\\]`, 'm'));
   assert.equal(pkg.engines.node, '>=20.0.0');
+  const lock = JSON.parse(read('package-lock.json'));
+  assert.equal(lock.version, pkg.version);
+  assert.equal(lock.packages[''].version, pkg.version);
+});
+
+test('every test file is listed in the npm test script and AGENTS.md', () => {
+  const read = (rel: string): string => fs.readFileSync(path.join(DEFAULT_PACKAGE_ROOT, rel), 'utf8');
+  const script: string = JSON.parse(read('package.json')).scripts.test;
+  const agents = read('AGENTS.md');
+  const names = fs
+    .readdirSync(path.join(DEFAULT_PACKAGE_ROOT, 'test'))
+    .filter((f) => f.endsWith('.test.ts'))
+    .map((f) => f.slice(0, -'.test.ts'.length));
+  for (const name of names) {
+    assert.ok(script.includes(`dist/test/${name}.test.js`), `${name} is missing from scripts.test`);
+    assert.ok(agents.includes(`\`${name}\``), `${name} is missing from AGENTS.md`);
+  }
 });
 
 test('token budget: slim frontmatter descriptions and short commands', () => {
