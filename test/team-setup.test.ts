@@ -6,6 +6,7 @@ import path from 'node:path';
 import { after, test } from 'node:test';
 import { DEFAULT_PACKAGE_ROOT, parseArgs } from '../lib/installer.js';
 import {
+  buildAutoPresetRoster,
   buildProbeCommand,
   type CliId,
   type DetectedCli,
@@ -772,4 +773,23 @@ test('runTeamSetup supports single-role edit (opts.role) preserving other roles'
   assert.equal(res.config.roles.backend?.cli, 'codex');
   assert.equal(res.config.roles.devops?.cli, 'copilot');
   assert.equal(res.config.roles.devops?.effort, 'medium');
+});
+
+test('auto preset never gives Amp a read-only role', () => {
+  const cli = (id: string) => ({ id, name: id, available: true, models: ['m'], modelOptions: [] });
+  const context = { mode: 'single-repo' };
+  const build = (ids: string[]) =>
+    buildAutoPresetRoster(
+      ids.map(cli) as unknown as Parameters<typeof buildAutoPresetRoster>[0],
+      context as unknown as Parameters<typeof buildAutoPresetRoster>[1],
+    );
+
+  const ampOnly = build(['amp']);
+  assert.equal(ampOnly.reviewer?.enabled, false);
+  assert.equal(ampOnly.security?.enabled, false);
+  assert.equal(ampOnly.backend?.cli, 'amp');
+
+  const mixed = build(['amp', 'claude']);
+  assert.equal(mixed.reviewer?.cli, 'claude');
+  assert.equal(mixed.security?.cli, 'claude');
 });

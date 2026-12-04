@@ -11,8 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Windows: arguments passed to `.cmd`/`.bat` CLI shims (including step briefs) are now fully escaped for `cmd.exe`, closing a command-injection path.
 - MCP tools only accept paths inside the server workspace, or git worktrees of repositories in it, and validate argument types. **Behavior change:** paths elsewhere are now rejected.
 - `--worktree-setup` / `--worktree-clean` reject role names containing path syntax, and setup requires the role to exist when a roster is present.
+- Read-only dispatch to Amp is refused because Amp has no read-only mode; `--doctor` warns about it and the auto preset no longer assigns Amp to reviewer or security. **Behavior change:** assign reviewer, security and panel roles to another CLI.
+- Gemini CLI is dispatched with `--approval-mode default` for read-only roles.
 
 ### Fixed
+- Gemini CLI write steps can now edit files headlessly (`--approval-mode auto_edit`).
 - MCP `Content-Length` framing counts bytes, so non-ASCII messages no longer desync the stream; internal errors are reported as `-32603` instead of a parse error.
 - `run.json`, `~/.claude/settings.json` and the install manifest are written atomically; a corrupt `run.json` now names the file.
 - Timed-out or aborted CLI runs are force-killed (process tree on Windows).

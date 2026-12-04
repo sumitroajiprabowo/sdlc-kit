@@ -106,6 +106,13 @@ test('runDoctor checks cursor-commands, full gitignore entries, and team-config'
   );
   const okTeam = runDoctor({ homeDir: home, cwd });
   assert.equal(okTeam.checks.find((c) => c.area === 'team-config')?.level, 'OK');
+
+  fs.writeFileSync(
+    path.join(cwd, '.sdlc/team.json'),
+    JSON.stringify({ roles: { reviewer: { cli: 'amp', model: 'default', enabled: true } } }),
+  );
+  const ampTeam = runDoctor({ homeDir: home, cwd });
+  assert.ok(ampTeam.checks.some((c) => c.level === 'WARN' && /Amp has no read-only mode/.test(c.message)));
 });
 
 test('runDoctor handles empty home and missing/corrupt claude settings.json', () => {

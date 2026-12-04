@@ -1187,14 +1187,20 @@ export async function executeShellCommand(rawLine: string, ctx: AppShellContext)
       ctx.write('No tech-lead CLI configured. Run /team first.');
       return 'continue';
     }
-    const spec = buildDispatchCommand({
-      cli: lead.cli,
-      ...(lead.model ? { model: lead.model } : {}),
-      ...(lead.effort ? { effort: lead.effort } : {}),
-      mode: 'read-only',
-      prompt: promptText,
-      jsonOutput: false,
-    });
+    let spec: ReturnType<typeof buildDispatchCommand>;
+    try {
+      spec = buildDispatchCommand({
+        cli: lead.cli,
+        ...(lead.model ? { model: lead.model } : {}),
+        ...(lead.effort ? { effort: lead.effort } : {}),
+        mode: 'read-only',
+        prompt: promptText,
+        jsonOutput: false,
+      });
+    } catch (err) {
+      ctx.write(`Error: ${err instanceof Error ? err.message : String(err)}`);
+      return 'continue';
+    }
     const ac = new AbortController();
     const onSigint = (): void => ac.abort();
     process.on('SIGINT', onSigint);
