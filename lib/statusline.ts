@@ -39,7 +39,8 @@ function render(raw: string): string {
   const model = data.model?.display_name ?? '';
   let cwd = data.workspace?.current_dir ?? data.cwd ?? '';
   const home = os.homedir();
-  if (home && cwd.startsWith(home)) cwd = `~${cwd.slice(home.length)}`;
+  if (home && (cwd === home || cwd.startsWith(`${home}/`) || cwd.startsWith(`${home}\\`)))
+    cwd = `~${cwd.slice(home.length)}`;
 
   const cost = parseNum(data.cost?.total_cost_usd);
   const inTok = parseNum(data.context_window?.total_input_tokens);

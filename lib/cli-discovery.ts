@@ -2,6 +2,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { terminateChild } from './proc.js';
 
 export type CliId =
   | 'claude'
@@ -629,9 +630,19 @@ export function copilotOptionForModel(id: string, cliEfforts: string[]): ModelOp
   };
 }
 
-function quoteForCmd(arg: string): string {
-  const sanitized = arg.replace(/\r?\n/g, ' ');
-  return `"${sanitized.replace(/"/g, '\\"')}"`;
+const CMD_META = /[()%!^"<>&|]/g;
+
+/**
+ * Escape one argument for a `.cmd`/`.bat` shim run through `cmd.exe`. cmd.exe has no `\"` escape,
+ * so quote for the target program (MSVCRT rules), then caret-escape every metacharacter, twice,
+ * because shims re-parse their arguments when forwarding `%*`. cmd cannot carry newlines.
+ */
+function quoteArgForCmd(arg: string): string {
+  const quoted = `"${arg
+    .replace(/\r?\n/g, ' ')
+    .replace(/(\\*)"/g, '$1$1\\"')
+    .replace(/(\\+)$/, '$1$1')}"`;
+  return quoted.replace(CMD_META, '^$&').replace(CMD_META, '^$&');
 }
 
 /**
@@ -650,7 +661,7 @@ export function resolveSpawnCommand(
   const resolved = hasSep ? command : (findExecutableInPath(command, envPath, 'win32') ?? command);
   if (/\.(cmd|bat)$/i.test(resolved)) {
     const comspec = env?.ComSpec ?? env?.COMSPEC ?? process.env.ComSpec ?? 'cmd.exe';
-    const cmdLine = [quoteForCmd(resolved), ...args.map(quoteForCmd)].join(' ');
+    const cmdLine = [`"${resolved}"`, ...args.map(quoteArgForCmd)].join(' ');
     return { command: comspec, args: ['/d', '/s', '/c', `"${cmdLine}"`], windowsVerbatimArguments: true };
   }
   return { command: resolved, args };
@@ -700,7 +711,7 @@ function runSubprocessTextAsync(
     };
 
     const timer = setTimeout(() => {
-      child.kill('SIGTERM');
+      terminateChild(child);
       finish(124);
     }, timeoutMs);
 

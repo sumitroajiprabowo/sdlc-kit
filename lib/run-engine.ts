@@ -15,7 +15,9 @@ import {
 } from './check-run.js';
 import { buildDispatchCommand, resolveSpawnCommand } from './cli-discovery.js';
 import { type ContextSummary, inspectContext } from './context-inspector.js';
+import { readJsonFile, writeFileAtomic } from './fs-utils.js';
 import { DEFAULT_PACKAGE_ROOT, sha256 } from './manifest.js';
+import { terminateChild } from './proc.js';
 
 export interface StepState {
   status: string;
@@ -62,11 +64,11 @@ function isRoleDisabled(step: WorkflowStep, roster: Map<string, RosterRole> | nu
 function readRunState(taskDir: string): RunState {
   const runPath = path.join(taskDir, 'run.json');
   if (!fs.existsSync(runPath)) throw new Error(`run.json not found in ${taskDir}`);
-  return JSON.parse(fs.readFileSync(runPath, 'utf8')) as RunState;
+  return readJsonFile<RunState>(runPath);
 }
 
 function writeRunState(taskDir: string, state: RunState): void {
-  fs.writeFileSync(path.join(taskDir, 'run.json'), `${JSON.stringify(state, null, 2)}\n`, 'utf8');
+  writeFileAtomic(path.join(taskDir, 'run.json'), `${JSON.stringify(state, null, 2)}\n`);
 }
 
 function loadValidatedWorkflow(packageRoot: string, taskDir: string, workflowName: string): Map<string, WorkflowStep> {
@@ -917,6 +919,13 @@ export function approveGate(
   return { ok: true, errors: [], dissents: report.dissents };
 }
 
+/** Role names become branch and directory suffixes, so they must not contain path syntax. */
+function assertRoleName(roleName: string): void {
+  if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(roleName)) {
+    throw new Error(`Invalid role name "${roleName}" (use letters, digits, "-" or "_")`);
+  }
+}
+
 /**
  * Create (or reuse) an isolated git worktree for a role, resolving `role.repo` in multi-repo workspaces.
  */
@@ -929,9 +938,11 @@ export function setupRoleWorktree(
   if (opts.baseRef?.startsWith('-')) {
     throw new Error(`Invalid baseRef "${opts.baseRef}"`);
   }
+  assertRoleName(roleName);
   const rosterErrors: string[] = [];
   const roster = loadRoster(targetDir, opts.homeDir ?? os.homedir(), rosterErrors, undefined, opts.cwd ?? targetDir);
   if (rosterErrors.length > 0) throw new Error(rosterErrors.join('; '));
+  if (roster && !roster.has(roleName)) throw new Error(`Role "${roleName}" not found in team.json`);
   const roleCfg = roster?.get(roleName);
   const repoDir = resolveRoleRepoDir(targetDir, roleCfg?.repo);
   const repoName = path.basename(repoDir);
@@ -958,17 +969,26 @@ export function cleanRoleWorktrees(
 ): { removed: string[] } {
   const roster = loadRoster(targetDir, opts.homeDir ?? os.homedir(), [], undefined, opts.cwd ?? targetDir);
   const removed: string[] = [];
+  const failed: string[] = [];
   for (const roleName of roles) {
+    assertRoleName(roleName);
     const roleCfg = roster?.get(roleName);
     const repoDir = resolveRoleRepoDir(targetDir, roleCfg?.repo);
     const worktreeDir = path.resolve(repoDir, '..', `${path.basename(repoDir)}-${roleName}`);
     if (!fs.existsSync(worktreeDir)) continue;
-    execFileSync('git', ['worktree', 'remove', '--force', worktreeDir], {
-      cwd: repoDir,
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    removed.push(worktreeDir);
+    try {
+      execFileSync('git', ['worktree', 'remove', '--force', worktreeDir], {
+        cwd: repoDir,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      removed.push(worktreeDir);
+    } catch (err) {
+      failed.push(`${worktreeDir}: ${err instanceof Error ? err.message.trim() : String(err)}`);
+    }
+  }
+  if (failed.length > 0) {
+    throw new Error(`Failed to remove worktrees (removed ${removed.length}):\n  ${failed.join('\n  ')}`);
   }
   return { removed };
 }
@@ -1125,7 +1145,7 @@ function defaultAsyncSpawnRunner(
 
     const onAbort = (): void => {
       aborted = true;
-      child.kill('SIGTERM');
+      terminateChild(child);
       finish(130);
     };
     if (opts.signal?.aborted) {
@@ -1136,7 +1156,7 @@ function defaultAsyncSpawnRunner(
 
     const timer = setTimeout(() => {
       timedOut = true;
-      child.kill('SIGTERM');
+      terminateChild(child);
       finish(124);
     }, opts.timeoutMs);
 
@@ -1251,7 +1271,7 @@ export async function runStepAsync(
       throw new Error(`No enabled panel members with configured CLI for "${stepId}"`);
     }
     const start = Date.now();
-    const panelResults = await Promise.all(
+    const settled = await Promise.allSettled(
       activeMembers.map(async (member) => {
         const cfg = roster?.get(member);
         if (!cfg?.cli) throw new Error(`Missing CLI for panelist "${member}"`);
@@ -1279,6 +1299,11 @@ export async function runStepAsync(
         return { member, cli: cfg.cli, out, extracted };
       }),
     );
+    // Wait for every panelist before failing, so no child process is left running.
+    const panelResults = settled.map((r) => {
+      if (r.status === 'rejected') throw r.reason;
+      return r.value;
+    });
     const durationMs = Date.now() - start;
     const combinedSections: string[] = [`# ${stepId} Panel Review\n`];
     let allOk = true;

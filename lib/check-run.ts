@@ -166,6 +166,7 @@ export function isSafeRelativeArtifact(artifact: unknown): artifact is string {
     artifact.trim().length > 0 &&
     !artifact.startsWith('/') &&
     !artifact.startsWith('\\') &&
+    !/^[A-Za-z]:/.test(artifact) &&
     !artifact.split(/[\\/]/).includes('..')
   );
 }

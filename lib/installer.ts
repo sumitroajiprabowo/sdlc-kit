@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { writeFileAtomic } from './fs-utils.js';
 import {
   AGENT_FILES,
   ANTIGRAVITY_SKILLS_DIR,
@@ -813,7 +814,7 @@ function applyClaudeOptimize(ctx: Context): void {
   ctx.manifest.settings = rec;
   if (!dryRun) {
     fs.mkdirSync(claudeDir, { recursive: true });
-    fs.writeFileSync(settingsPath, `${JSON.stringify(settings, null, 2)}\n`, 'utf8');
+    writeFileAtomic(settingsPath, `${JSON.stringify(settings, null, 2)}\n`);
   }
   actions.push(`${dryRun ? '[dry-run] ' : ''}optimize ${settingsPath}`);
 }
@@ -846,7 +847,7 @@ function revertClaudeOptimize(ctx: Context): void {
       delete settings.statusLine;
     }
     if (!ctx.dryRun) {
-      fs.writeFileSync(settingsPath, `${JSON.stringify(settings, null, 2)}\n`, 'utf8');
+      writeFileAtomic(settingsPath, `${JSON.stringify(settings, null, 2)}\n`);
     }
     ctx.actions.push(`${ctx.dryRun ? '[dry-run] ' : ''}revert optimize ${settingsPath}`);
     for (const suffix of ['sdlc-kit', 'agent-sdlc']) {
