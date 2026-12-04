@@ -29,7 +29,7 @@ Interactive SDLC App CLI (`sdlc`), workflow skills, 13 slash commands, existing-
 Long sessions, bloated global instructions, full test logs, and whole chat histories passed between subagents all burn tokens. This package keeps the always-loaded part small and moves the detail into files that load only when needed:
 
 - **Small baseline**: each skill loads only its YAML frontmatter up front; the full playbook and its 9 `references/` load when the task calls for them. Slash commands load their one-line description until you invoke them.
-- **2 subagents** (Claude Code): `sdlc-reviewer` and `sdlc-tester`, independent read-only review and QA used by size M/L tasks.
+- **2 subagents** (Claude Code): `sdlc-reviewer` (independent read-only review) and `sdlc-tester` (independent QA that may edit and write files), used by size M/L tasks.
 - **13 slash commands**: `/sdlc-audit`, `/sdlc-issues`, `/sdlc-spec`, `/sdlc-start`, `/sdlc-handoff`, `/sdlc-pickup`, `/sdlc-handoff-pr`, `/sdlc-adr`, `/sdlc-qa`, `/sdlc-review`, `/sdlc-ship`, `/sdlc-start-orchestration`, `/sdlc-refresh`.
 - **Existing-project & multi-repo root readiness**: `sdlc-kit audit` (`/sdlc-audit`) scores brownfield repos or multi-repo root folders (`0–100`, `P0`/`P1`/`P2` across secrets/`.env`, CI/CD, tests, lockfiles, SQL migrations, and `>4 KB` instruction bloat), while `sdlc-kit issues` (`/sdlc-issues`) reads & triages GitHub (`gh`), GitLab (`glab`), and local `.claude/tasks/` issues across single or multi-repo workspaces.
 - **Covers repo setup to production**: milestone slicing, 5-state frontend checklist, QA pyramid, bugfix vs production hotfix, CI/CD, and Expand & Contract database migrations.
@@ -306,6 +306,8 @@ Expose all 11 structured orchestration & workspace tools (`sdlc_inspect`, `sdlc_
   }
 }
 ```
+
+Path arguments (`cwd`, `taskDir`) must stay inside the directory the server was started in, or in a git worktree of a repository inside it. Paths elsewhere are rejected, so start the server from the workspace you want it to act on.
 
 See [team-protocol.md](skills/sdlc-orchestrator/references/team-protocol.md) for the board format, routing rules, and workflow schema.
 

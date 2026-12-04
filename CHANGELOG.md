@@ -19,6 +19,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - One failing worktree removal or panel member no longer abandons the others.
 - Statusline no longer abbreviates sibling directories of `$HOME`; Windows drive paths are rejected as artifact paths.
 
+### Documentation
+- `SECURITY.md` describes headless agent permissions and the workflow script trust boundary accurately.
+- Fixed the module graph and test command in `AGENTS.md`, the subagent permissions and MCP path scope in `README.md`, the `/install` help text, and the CLI list in the package description. Tests now keep the test list and lockfile version in sync.
+
 ## [0.13.0] - 2026-12-02
 
 ### Added
