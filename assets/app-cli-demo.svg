@@ -18,7 +18,7 @@ text{font:13px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;fill:#c9d1d9
 <!-- Status Banner -->
 <g class="s1">
   <rect x="24" y="52" width="752" height="82" rx="8" fill="#11161d" stroke="#1f6feb" stroke-width="1.2"/>
-  <text x="40" y="75" xml:space="preserve"><tspan fill="#39c5cf" style="font-weight:700">sdlc-kit</tspan><tspan class="dim"> v0.15.1  ·  Interactive SDLC Cockpit</tspan></text>
+  <text x="40" y="75" xml:space="preserve"><tspan fill="#39c5cf" style="font-weight:700">sdlc-kit</tspan><tspan class="dim"> v0.15.2  ·  Interactive SDLC Cockpit</tspan></text>
   <text x="40" y="97" class="sm" xml:space="preserve"><tspan class="dim">Workspace: </tspan><tspan fill="#3fb950">multi-repo</tspan><tspan class="dim"> (2 repos)  ·  Team: </tspan><tspan fill="#c9d1d9">.sdlc/team.json (7 roles)</tspan></text>
   <text x="40" y="119" class="sm" xml:space="preserve"><tspan class="dim">Active runs: </tspan><tspan fill="#c9d1d9">invoice (feature · 6/9 done)  ·  </tspan><tspan class="dim">CLIs: </tspan><tspan fill="#c9d1d9">12 supported</tspan></text>
 </g>
