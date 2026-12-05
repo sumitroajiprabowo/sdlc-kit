@@ -7,6 +7,7 @@ import { after, test } from 'node:test';
 import { checkRun } from '../lib/check-run.js';
 import { parseArgs } from '../lib/installer.js';
 import { DEFAULT_PACKAGE_ROOT } from '../lib/manifest.js';
+import { runProcess } from '../lib/proc.js';
 import {
   approveGate,
   cleanRoleWorktrees,
@@ -21,7 +22,6 @@ import {
   resolveRoleRepoDir,
   routeMessagesToBoard,
   runScriptStep,
-  runStep,
   runStepAsync,
   runUntilGate,
   setupRoleWorktree,
@@ -536,7 +536,7 @@ test('prepareStep writes ## Scope and --check-paths resolves role.repo & cwd tea
   execFileSync('git', ['worktree', 'remove', '--force', wtApi], { cwd: apiRepo, stdio: 'pipe' });
 });
 
-test('extractWorkerOutput parses copilot/gemini JSON, and runStep + approveGate + budget + worktrees work end-to-end', () => {
+test('extractWorkerOutput parses copilot/gemini JSON, and runStepAsync + approveGate + budget + worktrees work end-to-end', async () => {
   const copilotOut = extractWorkerOutput(
     'copilot',
     JSON.stringify({
@@ -587,10 +587,10 @@ test('extractWorkerOutput parses copilot/gemini JSON, and runStep + approveGate 
   initRun(taskDir, 'feature', { homeDir: home, cwd: proj });
 
   // Run clarify step with mocked runner -> records session & cost
-  const stepRes = runStep(taskDir, 'clarify', {
+  const stepRes = await runStepAsync(taskDir, 'clarify', {
     homeDir: home,
     cwd: proj,
-    spawnRunner: () => ({
+    asyncRunner: async () => ({
       status: 0,
       stdout: JSON.stringify({
         session_id: 'lead-sess-1',
@@ -607,7 +607,7 @@ test('extractWorkerOutput parses copilot/gemini JSON, and runStep + approveGate 
   // Budget guardrail now blocks next step because 0.06 >= 0.05
   const status = getRunStatus(taskDir, { homeDir: home });
   assert.equal(status.budgetExceeded, true);
-  const blocked = runStep(taskDir, 'design', { homeDir: home, cwd: proj });
+  const blocked = await runStepAsync(taskDir, 'design', { homeDir: home, cwd: proj });
   assert.equal(blocked.ok, false);
   assert.equal(blocked.status, 'blocked-budget');
 
@@ -775,4 +775,21 @@ test('runStepAsync reports a refused panelist as a failed step', async () => {
   assert.equal(res.ok, false);
   assert.equal(res.status, 'failed');
   assert.match(res.output ?? '', /## security \(amp\)\nStatus: FAIL - .*read-only/i);
+});
+
+test('runProcess reports timeout as 124 and abort as 130, also when aborted before spawning', async () => {
+  const sleep = ['-e', 'setTimeout(()=>{},5000)'];
+
+  const timedOut = await runProcess(process.execPath, sleep, { timeoutMs: 200 });
+  assert.equal(timedOut.status, 124);
+  assert.equal(timedOut.timedOut, true);
+
+  const ac = new AbortController();
+  setTimeout(() => ac.abort(), 200);
+  const aborted = await runProcess(process.execPath, sleep, { timeoutMs: 5000, signal: ac.signal });
+  assert.equal(aborted.status, 130);
+  assert.equal(aborted.aborted, true);
+
+  const early = await runProcess(process.execPath, sleep, { timeoutMs: 5000, signal: ac.signal });
+  assert.equal(early.status, 130);
 });

@@ -1,4 +1,3 @@
-import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -10,7 +9,7 @@ import { runDoctor } from './doctor.js';
 import { parseArgs, runInstall } from './installer.js';
 import { formatIssuesReport, scanWorkspaceIssues } from './issues-scanner.js';
 import { DEFAULT_PACKAGE_ROOT, readPackageVersion } from './manifest.js';
-import { terminateChild } from './proc.js';
+import { runProcess } from './proc.js';
 import { auditWorkspace, formatAuditReport } from './project-audit.js';
 import {
   approveGate,
@@ -1207,41 +1206,19 @@ export async function executeShellCommand(rawLine: string, ctx: AppShellContext)
     try {
       const out = await withSpinner(
         `Asking ${lead.cli} (${lead.model ?? 'default'})`,
-        () =>
-          new Promise<{ status: number | null; text: string }>((resolve) => {
-            const resolved = resolveSpawnCommand(spec.command, spec.args, spec.env);
-            const child = spawn(resolved.command, resolved.args, {
-              cwd: ctx.cwd,
-              ...(spec.env ? { env: spec.env } : {}),
-              ...(resolved.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
-              stdio: ['ignore', 'pipe', 'pipe'],
-            });
-            const chunks: Buffer[] = [];
-            child.stdout?.on('data', (d: Buffer) => chunks.push(d));
-            child.stderr?.on('data', (d: Buffer) => chunks.push(d));
-            let settled = false;
-            const done = (code: number | null): void => {
-              if (settled) return;
-              settled = true;
-              clearTimeout(timer);
-              ac.signal.removeEventListener('abort', abortChild);
-              resolve({ status: code, text: Buffer.concat(chunks).toString('utf8').trim() });
-            };
-            const abortChild = (): void => {
-              terminateChild(child);
-              done(130);
-            };
-            ac.signal.addEventListener('abort', abortChild, { once: true });
-            const timer = setTimeout(() => {
-              terminateChild(child);
-              done(124);
-            }, 60_000);
-            child.on('error', () => done(1));
-            child.on('close', (code) => done(code));
-          }),
+        () => {
+          const resolved = resolveSpawnCommand(spec.command, spec.args, spec.env);
+          return runProcess(resolved.command, resolved.args, {
+            cwd: ctx.cwd,
+            ...(spec.env ? { env: spec.env } : {}),
+            ...(resolved.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
+            timeoutMs: 60_000,
+            signal: ac.signal,
+          });
+        },
         { ...(ctx.input ? { input: ctx.input } : {}), ...(ctx.output ? { output: ctx.output } : {}) },
       );
-      ctx.write(out.text || `(no output, exit=${out.status ?? 1})`);
+      ctx.write(out.output.trim() || `(no output, exit=${out.status ?? 1})`);
     } finally {
       process.removeListener('SIGINT', onSigint);
     }

@@ -1,8 +1,8 @@
-import { spawn, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { terminateChild } from './proc.js';
+import { runProcess } from './proc.js';
 
 export type CliId =
   | 'claude'
@@ -685,39 +685,19 @@ function runSubprocessText(
   return { status: res.status, text };
 }
 
-function runSubprocessTextAsync(
+async function runSubprocessTextAsync(
   command: string,
   args: string[],
   timeoutMs: number,
   env?: NodeJS.ProcessEnv,
 ): Promise<{ status: number | null; text: string }> {
-  return new Promise((resolve) => {
-    const resolved = resolveSpawnCommand(command, args, env);
-    const child = spawn(resolved.command, resolved.args, {
-      ...(env ? { env } : {}),
-      ...(resolved.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    const chunks: Buffer[] = [];
-    child.stdout?.on('data', (d: Buffer) => chunks.push(d));
-    child.stderr?.on('data', (d: Buffer) => chunks.push(d));
-
-    let settled = false;
-    const finish = (status: number | null): void => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      resolve({ status, text: Buffer.concat(chunks).toString('utf8').trim() });
-    };
-
-    const timer = setTimeout(() => {
-      terminateChild(child);
-      finish(124);
-    }, timeoutMs);
-
-    child.on('error', () => finish(1));
-    child.on('close', (code) => finish(code));
+  const resolved = resolveSpawnCommand(command, args, env);
+  const res = await runProcess(resolved.command, resolved.args, {
+    timeoutMs,
+    ...(env ? { env } : {}),
+    ...(resolved.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
   });
+  return { status: res.status, text: res.output.trim() };
 }
 
 /**

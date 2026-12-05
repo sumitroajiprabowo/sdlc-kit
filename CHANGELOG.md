@@ -11,6 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Script steps run through a shell again in `--run-step`, `--run-all` and the app shell; compound commands such as `npm run lint && npm test` failed with `ENOENT`. A timeout or abort now also stops the processes the command started.
 - A panelist that cannot be dispatched (for example Amp, which has no read-only mode) is reported as `Status: FAIL` and fails the step, instead of throwing after the other panelists ran.
 
+### Changed
+- Internal: one async step engine and one spawn-with-timeout helper (`runProcess`) replace the duplicated copies. Passing an already-aborted signal now returns exit code 130 instead of throwing.
+
 ## [0.15.0] - 2026-12-04
 
 ### Added

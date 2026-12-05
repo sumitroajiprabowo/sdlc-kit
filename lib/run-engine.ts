@@ -1,4 +1,4 @@
-import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -18,7 +18,7 @@ import { buildDispatchCommand, resolveSpawnCommand } from './cli-discovery.js';
 import { type ContextSummary, inspectContext } from './context-inspector.js';
 import { readJsonFile, writeFileAtomic } from './fs-utils.js';
 import { DEFAULT_PACKAGE_ROOT, sha256 } from './manifest.js';
-import { terminateChild } from './proc.js';
+import { runProcess } from './proc.js';
 
 export interface StepState {
   status: string;
@@ -682,7 +682,7 @@ export function getRunStatus(
   };
 }
 
-export interface RunStepOptions {
+export interface RunStepAsyncOptions {
   packageRoot?: string;
   homeDir?: string;
   rosterPath?: string;
@@ -691,11 +691,9 @@ export interface RunStepOptions {
   timeoutMs?: number;
   force?: boolean;
   prepare?: boolean;
-  spawnRunner?: (
-    command: string,
-    args: string[],
-    opts: { cwd: string; env?: NodeJS.ProcessEnv; timeoutMs: number },
-  ) => { status: number | null; stdout: string; stderr: string; timedOut?: boolean };
+  signal?: AbortSignal;
+  onData?: (chunk: string) => void;
+  asyncRunner?: AsyncSpawnRunner;
 }
 
 export interface RunStepResult {
@@ -709,171 +707,6 @@ export interface RunStepResult {
   durationMs: number;
   exitCode: number;
   output: string;
-}
-
-/**
- * Execute a single workflow step (script or agent) deterministically, updating `run.json` and `<step>-report.md`.
- * Enforces the 2-strike circuit breaker and optional `budget.maxCostUsd` guardrail.
- */
-export function runStep(taskDir: string, stepId: string, opts: RunStepOptions = {}): RunStepResult {
-  const packageRoot = opts.packageRoot ?? DEFAULT_PACKAGE_ROOT;
-  const homeDir = opts.homeDir ?? os.homedir();
-  const state = readRunState(taskDir);
-  const byId = loadValidatedWorkflow(packageRoot, taskDir, state.workflow);
-  const step = byId.get(stepId);
-  if (!step) throw new Error(`Unknown step "${stepId}" in workflow "${state.workflow}"`);
-
-  if (step.type === 'gate') {
-    throw new Error(`Gate step "${stepId}" requires human approval via --approve-gate <dir> ${stepId}`);
-  }
-
-  const maxCost = state.budget?.maxCostUsd;
-  if (typeof maxCost === 'number' && Number.isFinite(maxCost)) {
-    const spent = Object.values(state.steps).reduce((sum, s) => sum + (s.tokens?.costUsd ?? 0), 0);
-    if (spent >= maxCost) {
-      return {
-        ok: false,
-        stepId,
-        status: 'blocked-budget',
-        durationMs: 0,
-        exitCode: 1,
-        output: `Budget limit reached ($${spent.toFixed(4)} >= maxCostUsd $${maxCost.toFixed(4)})`,
-      };
-    }
-  }
-
-  if (step.type === 'script') {
-    const sres = runScriptStep(taskDir, stepId, {
-      packageRoot,
-      ...(opts.cwd ? { cwd: opts.cwd } : {}),
-      ...(opts.timeoutMs !== undefined ? { timeoutMs: opts.timeoutMs } : {}),
-    });
-    return {
-      ok: sres.ok,
-      stepId,
-      status: sres.status,
-      durationMs: sres.durationMs,
-      exitCode: sres.exitCode,
-      reportPath: sres.logPath,
-      output: fs.existsSync(sres.logPath) ? fs.readFileSync(sres.logPath, 'utf8').slice(-1000) : '',
-    };
-  }
-
-  const prev = state.steps[stepId] ?? { status: 'pending', attempts: 0 };
-  if (!opts.force && prev.status === 'failed' && prev.attempts >= 2) {
-    throw new Error(
-      `Circuit breaker: step "${stepId}" already failed ${prev.attempts} times (pass --force or --rerun-from to retry)`,
-    );
-  }
-
-  const briefPath = path.join(taskDir, `${stepId}-brief.md`);
-  if (opts.prepare !== false && !fs.existsSync(briefPath)) {
-    prepareStep(taskDir, stepId, {
-      packageRoot,
-      homeDir,
-      ...(opts.rosterPath ? { rosterPath: opts.rosterPath } : {}),
-    });
-  }
-  const latestState = readRunState(taskDir);
-
-  const rosterErrors: string[] = [];
-  const roster = loadRoster(taskDir, homeDir, rosterErrors, opts.rosterPath, opts.cwd ?? process.cwd());
-  if (rosterErrors.length > 0) throw new Error(rosterErrors.join('; '));
-  const roleName = opts.role ?? step.role ?? 'tech-lead';
-  const roleCfg = roster?.get(roleName);
-  const cli = roleCfg?.cli;
-  if (!cli) {
-    throw new Error(`No CLI configured for role "${roleName}" in team.json`);
-  }
-
-  const prompt = fs.existsSync(briefPath)
-    ? fs.readFileSync(briefPath, 'utf8')
-    : `Execute workflow step "${stepId}" for role "${roleName}".`;
-  const existingSession = latestState.sessions?.[roleName]?.id;
-  const spec = buildDispatchCommand({
-    cli,
-    ...(roleCfg.model ? { model: roleCfg.model } : {}),
-    ...(roleCfg.effort ? { effort: roleCfg.effort } : {}),
-    mode: isReadOnlyRole(roleName) ? 'read-only' : 'write',
-    prompt,
-    ...(existingSession && (roleCfg as RosterRole & { resume?: boolean }).resume !== false
-      ? { sessionId: existingSession }
-      : {}),
-  });
-
-  const baseDir = opts.cwd ?? process.cwd();
-  const workDir = resolveRoleRepoDir(baseDir, roleCfg.repo);
-  const timeoutMs = opts.timeoutMs ?? 300_000;
-  const start = Date.now();
-  const runner =
-    opts.spawnRunner ??
-    ((command: string, args: string[], runOpts: { cwd: string; env?: NodeJS.ProcessEnv; timeoutMs: number }) => {
-      const resolved = resolveSpawnCommand(command, args, runOpts.env);
-      const res = spawnSync(resolved.command, resolved.args, {
-        cwd: runOpts.cwd,
-        ...(runOpts.env ? { env: runOpts.env } : {}),
-        ...(resolved.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
-        encoding: 'utf8',
-        timeout: runOpts.timeoutMs,
-        stdio: ['ignore', 'pipe', 'pipe'],
-      });
-      const timedOut = Boolean(res.error && (res.error as NodeJS.ErrnoException).code === 'ETIMEDOUT');
-      return {
-        status: res.status ?? (timedOut ? 124 : 1),
-        stdout: res.stdout ?? '',
-        stderr: res.stderr ?? '',
-        timedOut,
-      };
-    });
-
-  const runOut = runner(spec.command, spec.args, { cwd: workDir, ...(spec.env ? { env: spec.env } : {}), timeoutMs });
-  const durationMs = Date.now() - start;
-  const extracted = extractWorkerOutput(cli, runOut.stdout, { stderr: runOut.stderr });
-  const exitCode = runOut.status ?? (runOut.timedOut ? 124 : 1);
-
-  const reportBody = extracted.reportText || runOut.stderr.trim() || 'Status: FAIL\n- No output produced.\n';
-  const reportPath = path.join(taskDir, `${stepId}-report.md`);
-  fs.writeFileSync(reportPath, `${reportBody}\n`, 'utf8');
-
-  const blocked = /\bStatus:\s*BLOCKED\b/i.test(reportBody);
-  const failed =
-    exitCode !== 0 || runOut.timedOut || !extracted.hasStatusLine || /\bStatus:\s*FAIL\b/i.test(reportBody);
-  const nextStatus = blocked ? 'blocked' : failed ? 'failed' : 'done';
-
-  latestState.steps[stepId] = {
-    ...prev,
-    status: nextStatus,
-    attempts: (prev.attempts ?? 0) + 1,
-    durationMs,
-    exitCode,
-    ...(extracted.tokens || extracted.costDeltaUsd !== undefined
-      ? {
-          tokens: {
-            ...(extracted.tokens?.input !== undefined ? { input: extracted.tokens.input } : {}),
-            ...(extracted.tokens?.output !== undefined ? { output: extracted.tokens.output } : {}),
-            ...(extracted.costDeltaUsd !== undefined ? { costUsd: extracted.costDeltaUsd } : {}),
-          },
-        }
-      : {}),
-  };
-  if (extracted.sessionId) {
-    latestState.sessions ??= {};
-    latestState.sessions[roleName] = { cli, id: extracted.sessionId };
-  }
-  writeRunState(taskDir, latestState);
-
-  return {
-    ok: nextStatus === 'done',
-    stepId,
-    status: nextStatus,
-    role: roleName,
-    cli,
-    reportPath,
-    sessionId: extracted.sessionId,
-    durationMs,
-    exitCode,
-    output: reportBody,
-  };
 }
 
 /**
@@ -1099,76 +932,14 @@ export type AsyncSpawnRunner = (
   },
 ) => Promise<AsyncRunnerResult>;
 
-export interface RunStepAsyncOptions extends Omit<RunStepOptions, 'spawnRunner'> {
-  signal?: AbortSignal;
-  onData?: (chunk: string) => void;
-  asyncRunner?: AsyncSpawnRunner;
-}
-
 function defaultAsyncSpawnRunner(...[command, args, opts]: Parameters<AsyncSpawnRunner>): Promise<AsyncRunnerResult> {
-  return new Promise((resolve) => {
-    const resolved: ReturnType<typeof resolveSpawnCommand> = opts.shell
-      ? { command, args }
-      : resolveSpawnCommand(command, args, opts.env);
-    const child = spawn(resolved.command, resolved.args, {
-      cwd: opts.cwd,
-      ...(opts.env ? { env: opts.env } : {}),
-      ...(opts.shell ? { shell: true } : {}),
-      ...(resolved.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    const outChunks: string[] = [];
-    const errChunks: string[] = [];
-    let timedOut = false;
-    let aborted = false;
-    let settled = false;
-
-    const finish = (status: number | null): void => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      opts.signal?.removeEventListener('abort', onAbort);
-      resolve({
-        status,
-        stdout: outChunks.join(''),
-        stderr: errChunks.join(''),
-        ...(timedOut ? { timedOut: true } : {}),
-        ...(aborted ? { aborted: true } : {}),
-      });
-    };
-
-    const onAbort = (): void => {
-      aborted = true;
-      terminateChild(child);
-      finish(130);
-    };
-    if (opts.signal?.aborted) {
-      onAbort();
-      return;
-    }
-    opts.signal?.addEventListener('abort', onAbort, { once: true });
-
-    const timer = setTimeout(() => {
-      timedOut = true;
-      terminateChild(child);
-      finish(124);
-    }, opts.timeoutMs);
-
-    child.stdout?.setEncoding('utf8');
-    child.stdout?.on('data', (chunk: string) => {
-      outChunks.push(chunk);
-      opts.onData?.(chunk);
-    });
-    child.stderr?.setEncoding('utf8');
-    child.stderr?.on('data', (chunk: string) => {
-      errChunks.push(chunk);
-      opts.onData?.(chunk);
-    });
-    child.on('error', (err) => {
-      errChunks.push(err.message);
-      finish(1);
-    });
-    child.on('close', (code) => finish(code));
+  // A shell command line is passed through as is; only real executables need Windows shim resolution.
+  const resolved: ReturnType<typeof resolveSpawnCommand> = opts.shell
+    ? { command, args }
+    : resolveSpawnCommand(command, args, opts.env);
+  return runProcess(resolved.command, resolved.args, {
+    ...opts,
+    ...(resolved.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
   });
 }
 

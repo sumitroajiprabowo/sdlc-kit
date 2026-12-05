@@ -1,4 +1,4 @@
-import { type ChildProcess, spawnSync } from 'node:child_process';
+import { type ChildProcess, spawn, spawnSync } from 'node:child_process';
 
 /** Descendant pids of `pid` on POSIX. Empty when `pgrep` is not installed. */
 function descendantPids(pid: number): number[] {
@@ -37,4 +37,84 @@ export function terminateChild(child: ChildProcess, graceMs = 2000): void {
   }, graceMs);
   timer.unref();
   child.once('exit', () => clearTimeout(timer));
+}
+
+export interface RunProcessOptions {
+  cwd?: string;
+  env?: NodeJS.ProcessEnv;
+  timeoutMs: number;
+  signal?: AbortSignal;
+  onData?: (chunk: string) => void;
+  /** Run `command` as a shell command line. */
+  shell?: boolean;
+  windowsVerbatimArguments?: boolean;
+}
+
+export interface RunProcessResult {
+  /** Exit code; 124 on timeout, 130 on abort, 1 when the process could not be spawned. */
+  status: number | null;
+  stdout: string;
+  stderr: string;
+  /** stdout and stderr in arrival order. */
+  output: string;
+  timedOut?: boolean;
+  aborted?: boolean;
+}
+
+/**
+ * Spawn a process and collect its output, stopping its whole tree on timeout or abort. Never rejects.
+ * Windows `.cmd`/`.bat` shims must be resolved by the caller (`resolveSpawnCommand`).
+ */
+export function runProcess(command: string, args: string[], opts: RunProcessOptions): Promise<RunProcessResult> {
+  if (opts.signal?.aborted) {
+    return Promise.resolve({ status: 130, stdout: '', stderr: '', output: '', aborted: true });
+  }
+  return new Promise((resolve) => {
+    const child = spawn(command, args, {
+      ...(opts.cwd ? { cwd: opts.cwd } : {}),
+      ...(opts.env ? { env: opts.env } : {}),
+      ...(opts.shell ? { shell: true } : {}),
+      ...(opts.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    let output = '';
+    let settled = false;
+
+    const finish = (status: number | null, flags: { timedOut?: boolean; aborted?: boolean } = {}): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      opts.signal?.removeEventListener('abort', onAbort);
+      resolve({ status, stdout, stderr, output, ...flags });
+    };
+    const onAbort = (): void => {
+      terminateChild(child);
+      finish(130, { aborted: true });
+    };
+    const timer = setTimeout(() => {
+      terminateChild(child);
+      finish(124, { timedOut: true });
+    }, opts.timeoutMs);
+    opts.signal?.addEventListener('abort', onAbort, { once: true });
+
+    child.stdout?.setEncoding('utf8');
+    child.stdout?.on('data', (chunk: string) => {
+      stdout += chunk;
+      output += chunk;
+      opts.onData?.(chunk);
+    });
+    child.stderr?.setEncoding('utf8');
+    child.stderr?.on('data', (chunk: string) => {
+      stderr += chunk;
+      output += chunk;
+      opts.onData?.(chunk);
+    });
+    child.on('error', (err) => {
+      stderr += err.message;
+      finish(1);
+    });
+    child.on('close', (code) => finish(code));
+  });
 }
