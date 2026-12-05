@@ -150,6 +150,31 @@ export function findSeparationViolations(roster: Map<string, RosterRole>): strin
   return violations;
 }
 
+/** Owned paths the team presets suggest; they may not exist yet, so they are never reported as missing. */
+export const DEFAULT_ROLE_PATHS: Readonly<Record<string, readonly string[]>> = {
+  mobile: ['mobile/'],
+  qa: ['test/', 'tests/'],
+  devops: ['.github/', 'deploy/', 'infra/'],
+};
+
+/** Owned paths of enabled write roles that are neither presets nor present on disk (e.g. a mistyped entry). */
+export function findMissingRolePaths(roster: Map<string, RosterRole>, cwd: string): string[] {
+  const missing: string[] = [];
+  for (const [role, cfg] of roster.entries()) {
+    if (NON_WRITE_ROLES.has(role) || cfg.enabled === false || !Array.isArray(cfg.paths)) continue;
+    const repo = isSafeRelativeArtifact(cfg.repo) ? cfg.repo : undefined;
+    const base = path.join(cwd, repo ?? '');
+    // A bad or absent role repo is reported on its own.
+    if (cfg.repo !== undefined && (!repo || !fs.existsSync(base))) continue;
+    for (const entry of cfg.paths) {
+      if (DEFAULT_ROLE_PATHS[role]?.includes(entry)) continue;
+      if (isSafeRelativeArtifact(entry) && fs.existsSync(path.join(base, entry))) continue;
+      missing.push(`${role} path "${String(entry)}" does not exist${repo ? ` in ${repo}` : ''}`);
+    }
+  }
+  return missing;
+}
+
 export function computeRoleFingerprints(roster: Map<string, RosterRole>): Record<string, string> {
   const out: Record<string, string> = {};
   for (const role of [...roster.keys()].sort()) {

@@ -2,7 +2,15 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline/promises';
-import { findSeparationViolations, isReadOnlyRole, loadRoster, READ_ONLY_ROLES, type RosterRole } from './check-run.js';
+import {
+  DEFAULT_ROLE_PATHS,
+  findMissingRolePaths,
+  findSeparationViolations,
+  isReadOnlyRole,
+  loadRoster,
+  READ_ONLY_ROLES,
+  type RosterRole,
+} from './check-run.js';
 import {
   AGY_SUFFIX_RE,
   type CliId,
@@ -55,21 +63,21 @@ export const DEFAULT_ROLES: readonly RoleDefinition[] = [
     description: 'Mobile app (iOS/Android/cross-platform)',
     write: true,
     defaultEnabled: false,
-    defaultPaths: ['mobile/'],
+    defaultPaths: [...(DEFAULT_ROLE_PATHS.mobile ?? [])],
   },
   {
     name: 'qa',
     description: 'SDET, test pyramid, new tests',
     write: true,
     defaultEnabled: true,
-    defaultPaths: ['test/', 'tests/'],
+    defaultPaths: [...(DEFAULT_ROLE_PATHS.qa ?? [])],
   },
   {
     name: 'devops',
     description: 'CI/CD, IaC, release-plan',
     write: true,
     defaultEnabled: false,
-    defaultPaths: ['.github/', 'deploy/', 'infra/'],
+    defaultPaths: [...(DEFAULT_ROLE_PATHS.devops ?? [])],
   },
   {
     name: 'security',
@@ -722,6 +730,8 @@ export async function runTeamSetup(opts: TeamSetupOptions = {}): Promise<TeamSet
               .map((p) => p.trim())
               .filter(Boolean);
           }
+          const entry = new Map([[role.name, { repo: chosenRepo, paths: chosenPaths }]]);
+          for (const missing of findMissingRolePaths(entry, cwd)) write(`  [WARN] ${missing}`);
         } else {
           chosenPaths = [];
         }

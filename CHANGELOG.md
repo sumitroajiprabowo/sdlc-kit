@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- `audit` no longer reports `DROP`/`TRUNCATE` in rollback migrations (`*.down.sql|ts|js` or a `down/` folder) as P1.
+- `audit` no longer asks every child repo of a multi-repo workspace to ignore `.claude/tasks/` when the root `.gitignore` already does.
+- `--doctor` and the `team` wizard warn about owned paths that do not exist and are not role defaults.
+- The `--doctor` separation-of-duties warning now says that `--check-run` treats it as an error.
+
 ## [0.15.1] - 2026-12-05
 
 ### Fixed

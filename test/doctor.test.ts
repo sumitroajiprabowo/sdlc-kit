@@ -194,3 +194,26 @@ test('runDoctor reports team-clis missing binary warning and copilot/gemini comm
   const okRes = runDoctor({ homeDir: home, cwd: ws, envPath: binDir });
   assert.equal(okRes.checks.find((c) => c.area === 'team-clis')?.level, 'OK');
 });
+
+test('doctor warns about shared reviewer models and unknown owned paths', () => {
+  const home = makeTempDir('sdlc-kit-doc-team-');
+  const cwd = makeTempDir('sdlc-kit-doc-team-proj-');
+  fs.mkdirSync(path.join(cwd, '.sdlc'), { recursive: true });
+  fs.writeFileSync(
+    path.join(cwd, '.sdlc', 'team.json'),
+    JSON.stringify({
+      version: 1,
+      roles: {
+        backend: { cli: 'claude', model: 'm', paths: ['1-23'] },
+        reviewer: { cli: 'claude', model: 'm', paths: [] },
+      },
+    }),
+  );
+
+  const { checks } = runDoctor({ homeDir: home, cwd });
+  const byArea = (area: string) => checks.find((c) => c.area === area);
+  assert.equal(byArea('team-config')?.level, 'WARN');
+  assert.match(byArea('team-config')?.message ?? '', /--check-run treats this as an error/);
+  assert.equal(byArea('team-paths')?.level, 'WARN');
+  assert.match(byArea('team-paths')?.message ?? '', /backend path "1-23" does not exist/);
+});
