@@ -94,6 +94,8 @@ const SECRET_PATTERNS: ReadonlyArray<{ label: string; re: RegExp }> = [
 const TEST_FILE_RE = /(?:^|\/)(?:test|tests|__tests__|spec)\/|\.(?:test|spec)\.[a-z0-9]+$|_test\.go$|^test_.*\.py$/i;
 const MIGRATION_DIR_RE = /(?:^|\/)(?:migrations|prisma\/migrations|drizzle|db\/migrate)(?:\/|$)/i;
 const DESTRUCTIVE_SQL_RE = /\b(?:DROP\s+TABLE|DROP\s+COLUMN|TRUNCATE\s+TABLE)\b/i;
+// Rollback migrations drop what the forward migration added.
+const ROLLBACK_MIGRATION_RE = /\.down\.(?:sql|ts|js)$|(?:^|\/)down\//i;
 const SAFE_MIGRATION_COMMENT_RE = /sdlc-safe|expand-contract|backward-compatible/i;
 const UNPINNED_PIPE_SH_RE = /\b(?:curl|wget)\b[^\n|]*\|\s*(?:sudo\s+)?(?:ba)?sh\b/i;
 const LATEST_IMAGE_RE = /(?:^\s*FROM\s+[^\s:#]+:latest\b|image:\s*['"]?[^\s'":#]+:latest\b)/im;
@@ -166,6 +168,7 @@ function auditSingleRepo(
     hasE2e: boolean;
   },
   maxFiles: number,
+  stateIgnoredByRoot: boolean,
 ): RepoAuditReport {
   const findings: AuditFinding[] = [];
   const files = collectBoundedFiles(repoDir, maxFiles);
@@ -188,7 +191,7 @@ function auditSingleRepo(
       fix: 'Add `.env` and `.env.*` to `.gitignore` and remove any tracked `.env` from git history.',
     });
   }
-  if (isCodeRepo && (!hasGitignore || !gitignoreText.includes('.claude/tasks'))) {
+  if (isCodeRepo && !stateIgnoredByRoot && (!hasGitignore || !gitignoreText.includes('.claude/tasks'))) {
     findings.push({
       severity: 'P2',
       category: 'docs',
@@ -350,7 +353,7 @@ function auditSingleRepo(
     }
 
     // Migration destructive SQL check
-    if (MIGRATION_DIR_RE.test(rel) && /\.(?:sql|ts|js)$/i.test(rel)) {
+    if (MIGRATION_DIR_RE.test(rel) && /\.(?:sql|ts|js)$/i.test(rel) && !ROLLBACK_MIGRATION_RE.test(rel)) {
       if (DESTRUCTIVE_SQL_RE.test(content) && !SAFE_MIGRATION_COMMENT_RE.test(content)) {
         findings.push({
           severity: 'P1',
@@ -446,7 +449,13 @@ export function auditWorkspace(
     repoTargets.push({ name: repoName, dir: rootDir, meta: ctx });
   }
 
-  const reports = repoTargets.map((t) => auditSingleRepo(t.name, t.dir, t.meta, maxFiles));
+  // Multi-repo run state lives in the umbrella root, so its .gitignore covers the child repos.
+  const rootIgnore = path.join(rootDir, '.gitignore');
+  const stateIgnoredByRoot =
+    ctx.mode === 'multi-repo' &&
+    fs.existsSync(rootIgnore) &&
+    fs.readFileSync(rootIgnore, 'utf8').includes('.claude/tasks');
+  const reports = repoTargets.map((t) => auditSingleRepo(t.name, t.dir, t.meta, maxFiles, stateIgnoredByRoot));
   const totalScore =
     reports.length === 0 ? 100 : Math.round(reports.reduce((acc, r) => acc + r.score, 0) / reports.length);
 

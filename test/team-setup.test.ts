@@ -355,6 +355,8 @@ test('runTeamSetup configures 4-step role>CLI>model>effort across multi-repo wit
     '4',
     '1',
   ];
+  const lines: string[] = [];
+  fs.mkdirSync(path.join(proj, 'api-svc'), { recursive: true });
   let cursor = 0;
   const probedCalls: Array<{ cli: CliId; model: string; effort?: string }> = [];
 
@@ -407,12 +409,17 @@ test('runTeamSetup configures 4-step role>CLI>model>effort across multi-repo wit
       ],
     }),
     prompt: async () => answers[cursor++] ?? '',
-    write: () => {},
+    write: (line) => lines.push(line),
   });
 
   assert.equal(result.wrote, true);
   assert.equal(result.scope, 'project');
   assert.equal(result.violations.length, 0);
+  assert.ok(lines.some((l) => l.includes('backend path "internal/" does not exist in api-svc')));
+  assert.equal(
+    lines.some((l) => l.includes('qa path')),
+    false,
+  );
 
   const saved = JSON.parse(fs.readFileSync(result.targetPath, 'utf8'));
   assert.equal(saved.version, 1);

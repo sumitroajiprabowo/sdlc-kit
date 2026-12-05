@@ -6,6 +6,7 @@ import { after, test } from 'node:test';
 import {
   checkRun,
   computeRoleFingerprints,
+  findMissingRolePaths,
   isReadOnlyRole,
   isSafeRelativeArtifact,
   matchesWhenCondition,
@@ -644,4 +645,23 @@ test('isReadOnlyRole covers reviewer and security only', () => {
   assert.equal(isReadOnlyRole('security'), true);
   assert.equal(isReadOnlyRole('tech-lead'), false);
   assert.equal(isReadOnlyRole('backend'), false);
+});
+
+test('findMissingRolePaths flags unknown owned paths but not role defaults', () => {
+  const proj = makeTempDir('sdlc-cr-paths-');
+  fs.mkdirSync(path.join(proj, 'api-svc', 'internal'), { recursive: true });
+  const roster = new Map([
+    ['backend', { paths: ['1-23'] }],
+    ['frontend', { repo: 'api-svc', paths: ['internal/', 'web/'] }],
+    ['qa', { paths: ['test/', 'tests/'] }],
+    ['devops', { paths: ['deploy/', '../outside'] }],
+    ['mobile', { enabled: false, paths: ['nope/'] }],
+    ['reviewer', { paths: ['nope/'] }],
+    ['custom', { repo: 'missing-repo', paths: ['src/'] }],
+  ]);
+  assert.deepEqual(findMissingRolePaths(roster, proj), [
+    'backend path "1-23" does not exist',
+    'frontend path "web/" does not exist in api-svc',
+    'devops path "../outside" does not exist',
+  ]);
 });

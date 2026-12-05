@@ -85,6 +85,36 @@ test('auditWorkspace catches P0 secrets/.env, P1 CI/tests/migrations/pipe-sh, an
   assert.ok(formatted.includes(':latest'));
 });
 
+test('auditWorkspace ignores DROP statements in rollback migrations', () => {
+  const repo = makeTempDir('sdlc-audit-down-');
+  fs.mkdirSync(path.join(repo, 'migrations', 'down'), { recursive: true });
+  fs.writeFileSync(path.join(repo, 'migrations', '002_org.down.sql'), 'ALTER TABLE nas DROP COLUMN org_id;\n');
+  fs.writeFileSync(path.join(repo, 'migrations', 'down', '003.sql'), 'DROP TABLE nas;\n');
+  fs.writeFileSync(path.join(repo, 'migrations', '004_drop.up.sql'), 'DROP TABLE users;\n');
+
+  const flagged = auditWorkspace(repo)
+    .repos.flatMap((r) => r.findings)
+    .filter((f) => f.category === 'database')
+    .map((f) => f.path);
+  assert.deepEqual(flagged, ['migrations/004_drop.up.sql']);
+});
+
+test('auditWorkspace lets the umbrella .gitignore cover SDLC state for child repos', () => {
+  const umbrella = makeTempDir('sdlc-audit-ignore-');
+  fs.mkdirSync(path.join(umbrella, 'alpha-api', '.git'), { recursive: true });
+  fs.writeFileSync(path.join(umbrella, 'alpha-api', 'go.mod'), 'module example.com/alpha\n');
+  fs.mkdirSync(path.join(umbrella, 'beta-api', '.git'), { recursive: true });
+  fs.writeFileSync(path.join(umbrella, 'beta-api', 'go.mod'), 'module example.com/beta\n');
+  const stateFindings = () =>
+    auditWorkspace(umbrella)
+      .repos.flatMap((r) => r.findings)
+      .filter((f) => f.message.startsWith('Missing SDLC state exclusions'));
+
+  assert.equal(stateFindings().length, 2);
+  fs.writeFileSync(path.join(umbrella, '.gitignore'), '.claude/tasks/\n.claude/HANDOFF.md\n');
+  assert.equal(stateFindings().length, 0);
+});
+
 test('auditWorkspace supports multi-repo root folders, --repo filter, and CLI subprocess --json', () => {
   const umbrella = makeTempDir('sdlc-audit-multi-');
   const svcA = path.join(umbrella, 'alpha-api');

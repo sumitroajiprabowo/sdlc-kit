@@ -1,7 +1,13 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { findSeparationViolations, isSafeRelativeArtifact, READ_ONLY_ROLES, type RosterRole } from './check-run.js';
+import {
+  findMissingRolePaths,
+  findSeparationViolations,
+  isSafeRelativeArtifact,
+  READ_ONLY_ROLES,
+  type RosterRole,
+} from './check-run.js';
 import { detectSystemClis, findExecutableInPath, getCliSpec, isKnownCliId } from './cli-discovery.js';
 import { inspectContext } from './context-inspector.js';
 import {
@@ -274,9 +280,13 @@ export function runDoctor(
     if (!teamParseError) {
       const violations = findSeparationViolations(mergedRoster);
       if (violations.length > 0) {
-        add('WARN', 'team-config', violations.join('; '));
+        add('WARN', 'team-config', `${violations.join('; ')} (--check-run treats this as an error)`);
       } else {
         add('OK', 'team-config', 'Team roster passes separation-of-duties check');
+      }
+      const missingPaths = findMissingRolePaths(mergedRoster, cwd);
+      if (missingPaths.length > 0) {
+        add('WARN', 'team-paths', missingPaths.join('; '));
       }
       const ampReadOnly = READ_ONLY_ROLES.filter((role) => {
         const cfg = mergedRoster.get(role);
