@@ -716,3 +716,63 @@ test('runUntilGate executes parallel panel & routes messages until gate-design, 
   // Ensure runStepAsync also exports & executes cleanly
   assert.equal(typeof runStepAsync, 'function');
 });
+
+function writeTask(steps: unknown[], roles: Record<string, unknown> = {}): { proj: string; taskDir: string } {
+  const proj = makeTempDir('sdlc-async-');
+  fs.mkdirSync(path.join(proj, '.sdlc'), { recursive: true });
+  fs.writeFileSync(path.join(proj, '.sdlc', 'team.json'), JSON.stringify({ version: 1, roles }));
+  const taskDir = path.join(proj, '.claude', 'tasks', 't');
+  fs.mkdirSync(taskDir, { recursive: true });
+  fs.mkdirSync(path.join(proj, '.sdlc', 'workflows'));
+  const workflow = { name: 't', steps: [...steps, { id: 'gate-ship', type: 'gate' }] };
+  fs.writeFileSync(path.join(proj, '.sdlc', 'workflows', 't.json'), JSON.stringify(workflow));
+  fs.writeFileSync(path.join(taskDir, 'run.json'), JSON.stringify({ slug: 't', workflow: 't', steps: {} }));
+  return { proj, taskDir };
+}
+
+test('runStepAsync runs a compound script command through a shell', async () => {
+  const run = `node -e "console.log('one')" && node -e "console.log('two')"`;
+  const { proj, taskDir } = writeTask([{ id: 'checks', type: 'script', run }]);
+
+  const res = await runStepAsync(taskDir, 'checks', { cwd: proj });
+
+  assert.equal(res.status, 'done', res.output);
+  const log = fs.readFileSync(path.join(taskDir, 'checks.log'), 'utf8');
+  assert.match(log, /one[\s\S]*two/);
+});
+
+test('runStepAsync script timeout also stops the commands started by the shell', async () => {
+  const run = `node -e "setTimeout(()=>require('fs').writeFileSync('late','x'),2500)" && node -e ""`;
+  const { proj, taskDir } = writeTask([{ id: 'checks', type: 'script', run }]);
+
+  const res = await runStepAsync(taskDir, 'checks', { cwd: proj, timeoutMs: 1000 });
+  await new Promise((resolve) => setTimeout(resolve, 2500));
+
+  assert.equal(res.exitCode, 124);
+  assert.equal(fs.existsSync(path.join(proj, 'late')), false);
+});
+
+test('runStepAsync reports a refused panelist as a failed step', async () => {
+  const { proj, taskDir } = writeTask(
+    [{ id: 'review', type: 'agent', role: 'panel', panel: ['reviewer', 'security'] }],
+    {
+      reviewer: { cli: 'claude', model: 'opus', enabled: true },
+      security: { cli: 'amp', enabled: true },
+    },
+  );
+  let calls = 0;
+
+  const res = await runStepAsync(taskDir, 'review', {
+    cwd: proj,
+    homeDir: proj,
+    asyncRunner: async () => {
+      calls++;
+      return { status: 0, stdout: JSON.stringify({ result: 'Status: PASS' }), stderr: '' };
+    },
+  });
+
+  assert.equal(calls, 1);
+  assert.equal(res.ok, false);
+  assert.equal(res.status, 'failed');
+  assert.match(res.output ?? '', /## security \(amp\)\nStatus: FAIL - .*read-only/i);
+});

@@ -1094,6 +1094,8 @@ export type AsyncSpawnRunner = (
     timeoutMs: number;
     signal?: AbortSignal;
     onData?: (chunk: string) => void;
+    /** Run `command` as a shell command line (script steps). */
+    shell?: boolean;
   },
 ) => Promise<AsyncRunnerResult>;
 
@@ -1103,22 +1105,15 @@ export interface RunStepAsyncOptions extends Omit<RunStepOptions, 'spawnRunner'>
   asyncRunner?: AsyncSpawnRunner;
 }
 
-function defaultAsyncSpawnRunner(
-  command: string,
-  args: string[],
-  opts: {
-    cwd: string;
-    env?: NodeJS.ProcessEnv;
-    timeoutMs: number;
-    signal?: AbortSignal;
-    onData?: (chunk: string) => void;
-  },
-): Promise<AsyncRunnerResult> {
+function defaultAsyncSpawnRunner(...[command, args, opts]: Parameters<AsyncSpawnRunner>): Promise<AsyncRunnerResult> {
   return new Promise((resolve) => {
-    const resolved = resolveSpawnCommand(command, args, opts.env);
+    const resolved: ReturnType<typeof resolveSpawnCommand> = opts.shell
+      ? { command, args }
+      : resolveSpawnCommand(command, args, opts.env);
     const child = spawn(resolved.command, resolved.args, {
       cwd: opts.cwd,
       ...(opts.env ? { env: opts.env } : {}),
+      ...(opts.shell ? { shell: true } : {}),
       ...(resolved.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
       stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -1217,6 +1212,7 @@ export async function runStepAsync(
     if (!cmd) throw new Error(`Script step "${stepId}" has no command`);
     const start = Date.now();
     const res = await runner(cmd, [], {
+      shell: true,
       cwd: opts.cwd ?? process.cwd(),
       timeoutMs: opts.timeoutMs ?? 300_000,
       ...(opts.signal ? { signal: opts.signal } : {}),
@@ -1298,11 +1294,6 @@ export async function runStepAsync(
         return { member, cli: cfg.cli, out, extracted };
       }),
     );
-    // Wait for every panelist before failing, so no child process is left running.
-    const panelResults = settled.map((r) => {
-      if (r.status === 'rejected') throw r.reason;
-      return r.value;
-    });
     const durationMs = Date.now() - start;
     const combinedSections: string[] = [`# ${stepId} Panel Review\n`];
     let allOk = true;
@@ -1311,7 +1302,16 @@ export async function runStepAsync(
     let costSum = 0;
     const latest = readRunState(taskDir);
 
-    for (const pr of panelResults) {
+    // allSettled: every panelist finishes first, and one that cannot be dispatched fails only its own section.
+    for (const [index, result] of settled.entries()) {
+      if (result.status === 'rejected') {
+        const member = activeMembers[index] as string;
+        const reason = result.reason instanceof Error ? result.reason.message : String(result.reason);
+        allOk = false;
+        combinedSections.push(`## ${member} (${roster?.get(member)?.cli})\nStatus: FAIL - ${reason}\n`);
+        continue;
+      }
+      const pr = result.value;
       const code = pr.out.status ?? 1;
       const body = pr.extracted.reportText || pr.out.stderr.trim() || 'Status: FAIL';
       if (code !== 0 || pr.out.timedOut || pr.out.aborted || /\bStatus:\s*FAIL\b/i.test(body)) {
