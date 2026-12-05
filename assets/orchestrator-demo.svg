@@ -26,7 +26,7 @@
 <rect width="880" height="470" rx="12" fill="#0d1117" stroke="#30363d"/>
 <rect width="880" height="36" rx="12" fill="#161b22"/><rect y="24" width="880" height="12" fill="#161b22"/>
 <circle cx="22" cy="18" r="5" fill="#ff5f56"/><circle cx="40" cy="18" r="5" fill="#ffbd2e"/><circle cx="58" cy="18" r="5" fill="#27c93f"/>
-<text x="440" y="22" text-anchor="middle" style="font-size:11.5px;fill:#8b949e">sdlc-kit v0.15.0 - Multi-LLM Orchestrator (12 CLIs · /audit · /issues · MCP)</text>
+<text x="440" y="22" text-anchor="middle" style="font-size:11.5px;fill:#8b949e">sdlc-kit v0.15.1 - Multi-LLM Orchestrator (12 CLIs · /audit · /issues · MCP)</text>
 
 <!-- Row 1: Plan & Design Debate -->
 <text x="24" y="56" class="sub" style="font-weight:700;fill:#58a6ff">PHASE 1 · PLAN &amp; DESIGN REVIEW</text>
