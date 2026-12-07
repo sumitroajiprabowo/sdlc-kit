@@ -1245,3 +1245,49 @@ test('parseArgs accepts --repo with worktree and check-paths commands', () => {
   assert.equal(parseArgs(['--worktree-clean', 'd', '--repo', 'svc']).repo, 'svc');
   assert.equal(parseArgs(['--check-paths', 'd', '--role', 'backend', '--repo', 'svc']).repo, 'svc');
 });
+
+test('prepareStep adds ## Plan before ## Contracts and an owner step sees backend and owner board lines', () => {
+  const { proj, taskDir } = writeTask([{ id: 'fix', type: 'agent', role: 'owner' }], {
+    backend: { cli: 'codex', model: 'm1' },
+  });
+  const rosterPath = path.join(proj, '.sdlc', 'team.json');
+  fs.writeFileSync(path.join(taskDir, 'plan.md'), '# Plan\n- unique-plan-marker\n');
+  fs.mkdirSync(path.join(taskDir, 'contracts'));
+  fs.writeFileSync(path.join(taskDir, 'contracts', 'c.md'), 'contract body\n');
+  fs.writeFileSync(
+    path.join(taskDir, 'board.md'),
+    '[s] qa → backend: HANDOFF for-backend\n[s] qa → owner: HANDOFF for-owner\n[s] qa → frontend: HANDOFF for-frontend\n',
+  );
+
+  const brief = fs.readFileSync(prepareStep(taskDir, 'fix', { homeDir: proj, rosterPath }).briefPath, 'utf8');
+
+  assert.match(brief, /for-backend/);
+  assert.match(brief, /for-owner/);
+  assert.doesNotMatch(brief, /for-frontend/);
+  assert.ok(brief.indexOf('## Plan') > -1 && brief.indexOf('## Plan') < brief.indexOf('## Contracts'));
+  assert.match(brief, /unique-plan-marker/);
+});
+
+test('runStepAsync regenerates a stale brief after contracts change', async () => {
+  const { proj, taskDir } = writeTask([{ id: 'impl', type: 'agent', role: 'backend' }], {
+    backend: { cli: 'codex', model: 'm1' },
+  });
+  fs.mkdirSync(path.join(taskDir, 'contracts'));
+  fs.writeFileSync(path.join(taskDir, 'contracts', 'c.md'), 'old-contract\n');
+  prepareStep(taskDir, 'impl', { homeDir: proj });
+  fs.writeFileSync(path.join(taskDir, 'contracts', 'c.md'), 'new-contract\n');
+
+  let seen = '';
+  await runStepAsync(taskDir, 'impl', {
+    cwd: proj,
+    homeDir: proj,
+    force: true,
+    asyncRunner: async (_cmd, args) => {
+      seen = args[args.length - 1] ?? '';
+      return { status: 0, stdout: 'Status: DONE\n', stderr: '', timedOut: false };
+    },
+  });
+
+  assert.match(seen, /new-contract/);
+  assert.doesNotMatch(seen, /old-contract/);
+});

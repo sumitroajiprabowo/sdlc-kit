@@ -212,6 +212,9 @@ export function prepareStep(
   state.artifactBaselines[stepId] = baselines;
   writeRunState(taskDir, state);
 
+  const rosterErrors: string[] = [];
+  const roster = loadRoster(taskDir, homeDir, rosterErrors, opts.rosterPath);
+
   const targetRoles = new Set<string>(['all']);
   if (step.role === 'panel') {
     targetRoles.add('tech-lead');
@@ -222,6 +225,10 @@ export function prepareStep(
     targetRoles.add(step.role);
   } else {
     targetRoles.add('tech-lead');
+    if (step.role === 'owner') {
+      targetRoles.add('owner');
+      for (const r of resolveOwnerRoles(taskDir, roster)) targetRoles.add(r);
+    }
   }
   const boardPath = path.join(taskDir, 'board.md');
   const scopedLines: string[] = [];
@@ -247,8 +254,10 @@ export function prepareStep(
     }
   }
 
-  const rosterErrors: string[] = [];
-  const roster = loadRoster(taskDir, homeDir, rosterErrors, opts.rosterPath);
+  const planPath = path.join(taskDir, 'plan.md');
+  const planSection = fs.existsSync(planPath)
+    ? `\`\`\`markdown\n${fs.readFileSync(planPath, 'utf8').split(/\r?\n/).slice(0, 120).join('\n')}\n\`\`\``
+    : '';
   const roleCfg = step.role && roster ? roster.get(step.role) : undefined;
   const scopeLines: string[] = [];
   if (roleCfg?.repo) scopeLines.push(`- Repo: \`${roleCfg.repo}\``);
@@ -270,6 +279,7 @@ export function prepareStep(
     '## Scoped Board Messages',
     boardSection,
     '',
+    ...(planSection ? ['## Plan', planSection, ''] : []),
     '## Contracts',
     contractsSection,
     '',
@@ -1159,7 +1169,7 @@ export async function runStepAsync(
   }
 
   const briefPath = path.join(taskDir, `${stepId}-brief.md`);
-  if (opts.prepare !== false && !fs.existsSync(briefPath)) {
+  if (opts.prepare !== false) {
     prepareStep(taskDir, stepId, {
       packageRoot,
       homeDir,

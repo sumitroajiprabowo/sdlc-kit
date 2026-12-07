@@ -55,7 +55,7 @@ const ALLOWED_BOARD_TYPES = new Set([
   'DISSENT',
 ]);
 
-const BOARD_SPECIAL_PARTICIPANTS = new Set(['all', 'user']);
+const BOARD_SPECIAL_PARTICIPANTS = new Set(['all', 'user', 'owner']);
 const BOARD_LINE_RE = /^\[([^\]]+)\] (\S+) → (\S+): ([A-Z]+)\b/;
 
 function isRecord(value: unknown): value is Record<string, unknown> {

@@ -665,3 +665,24 @@ test('findMissingRolePaths flags unknown owned paths but not role defaults', () 
     'devops path "../outside" does not exist',
   ]);
 });
+
+test('checkRun accepts owner as a board recipient', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'sdlc-owner-rcpt-'));
+  after(() => fs.rmSync(home, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(home, '.sdlc'), { recursive: true });
+  fs.writeFileSync(
+    path.join(home, '.sdlc', 'team.json'),
+    JSON.stringify({ version: 1, roles: { backend: { cli: 'codex', model: 'm1' } } }),
+  );
+  const taskDir = path.join(home, '.claude', 'tasks', 't');
+  fs.mkdirSync(taskDir, { recursive: true });
+  fs.writeFileSync(path.join(taskDir, 'run.json'), JSON.stringify({ slug: 't', workflow: 'bugfix', steps: {} }));
+  fs.writeFileSync(path.join(taskDir, 'board.md'), '[review] backend → owner: HANDOFF done\n');
+
+  const res = checkRun(taskDir, { homeDir: home });
+
+  assert.equal(
+    res.errors.some((e) => e.includes('unknown recipient "owner"')),
+    false,
+  );
+});
