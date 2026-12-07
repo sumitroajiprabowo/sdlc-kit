@@ -18,7 +18,7 @@ text{font:13px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 <rect width="800" height="560" rx="12" fill="#0d1117" stroke="#30363d"/>
 <rect width="800" height="40" rx="12" fill="#161b22"/><rect y="28" width="800" height="12" fill="#161b22"/>
 <circle cx="24" cy="20" r="6" fill="#ff5f56"/><circle cx="44" cy="20" r="6" fill="#ffbd2e"/><circle cx="64" cy="20" r="6" fill="#27c93f"/>
-<text x="400" y="25" text-anchor="middle" fill="#8b949e" style="font-size:12px">sdlc-kit v0.15.3 - App CLI · 13 slash commands · /audit · /issues · MCP</text>
+<text x="400" y="25" text-anchor="middle" fill="#8b949e" style="font-size:12px">sdlc-kit v0.15.4 - App CLI · 13 slash commands · /audit · /issues · MCP</text>
 <text class="l0" x="28" y="74" xml:space="preserve"><tspan fill="#8b949e">$ </tspan><tspan fill="#c9d1d9">npm i -g sdlc-kit &amp;&amp; sdlc-kit --claude --copilot --optimize</tspan></text>
 <text class="l1" x="28" y="98" xml:space="preserve"><tspan fill="#3fb950">[OK] </tspan><tspan fill="#c9d1d9">2 skills · 13 slash commands (/sdlc-*) · 2 subagents</tspan></text>
 <text class="l2" x="28" y="122" xml:space="preserve"><tspan fill="#3fb950">[OK] </tspan><tspan fill="#c9d1d9">opusplan · 200k cap · statusline (ctx %, cost, tokens)</tspan></text>
