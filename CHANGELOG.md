@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Briefs now include a `## Plan` section (first 120 lines of `plan.md`) before `## Contracts`.
+
+### Fixed
+
+- `--run-step` and `--run-all` rebuild `<step>-brief.md` on every run, so a changed `contracts/`, board or `plan.md` reaches the next attempt instead of a stale brief.
+- Board lines addressed to `owner` or to the resolved owner role now reach an `owner` step's brief, and `--check-run` accepts `owner` as a board participant.
+
 ## [0.15.4] - 2026-12-07
 
 ### Added
