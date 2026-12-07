@@ -48,6 +48,8 @@ export interface InstallerOptions {
   workflow?: string;
   prepareStep?: { dir: string; step: string };
   runStep?: { dir: string; step: string };
+  timeout?: number;
+  skipRoles?: string[];
   runAll?: string;
   approveGate?: { dir: string; step: string };
   worktreeSetup?: string;
@@ -242,6 +244,8 @@ export function parseArgs(argv: string[]): InstallerOptions {
   let reason: string | undefined;
   let checkPaths: string | undefined;
   let role: string | undefined;
+  let timeout: number | undefined;
+  let skipRoles: string[] | undefined;
   let base: string | undefined;
   let runStatus: string | undefined;
   let setupTeam: boolean | undefined;
@@ -481,6 +485,23 @@ export function parseArgs(argv: string[]): InstallerOptions {
       case '--role':
         role = takeValue('--role');
         break;
+      case '--skip-role': {
+        const names = takeValue('--skip-role')
+          .split(',')
+          .map((r) => r.trim())
+          .filter(Boolean);
+        if (names.length === 0) throw new Error('--skip-role requires a comma-separated list of roles');
+        skipRoles = names;
+        break;
+      }
+      case '--timeout': {
+        const n = Number(takeValue('--timeout'));
+        if (!Number.isInteger(n) || n < 1 || n > 3600) {
+          throw new Error('--timeout must be an integer number of seconds between 1 and 3600');
+        }
+        timeout = n;
+        break;
+      }
       case '--base':
         base = takeValue('--base');
         break;
@@ -525,6 +546,12 @@ export function parseArgs(argv: string[]): InstallerOptions {
   ) {
     throw new Error('--role requires --check-paths, --worktree-setup, --worktree-clean, --run-step, or --setup-team');
   }
+  if (skipRoles !== undefined && initRun === undefined) {
+    throw new Error('--skip-role requires --init-run <dir>');
+  }
+  if (timeout !== undefined && runStep === undefined && runAll === undefined) {
+    throw new Error('--timeout requires --run-step <dir> <step> or --run-all <dir>');
+  }
   if (base !== undefined && checkPaths === undefined && worktreeSetup === undefined) {
     throw new Error('--base requires --check-paths <wt> or --worktree-setup <dir>');
   }
@@ -558,6 +585,8 @@ export function parseArgs(argv: string[]): InstallerOptions {
     ...(prepareStep !== undefined ? { prepareStep } : {}),
     ...(runStep !== undefined ? { runStep } : {}),
     ...(runAll !== undefined ? { runAll } : {}),
+    ...(timeout !== undefined ? { timeout } : {}),
+    ...(skipRoles !== undefined ? { skipRoles } : {}),
     ...(approveGate !== undefined ? { approveGate } : {}),
     ...(worktreeSetup !== undefined ? { worktreeSetup } : {}),
     ...(worktreeClean !== undefined ? { worktreeClean } : {}),

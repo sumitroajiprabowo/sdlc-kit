@@ -793,3 +793,373 @@ test('runProcess reports timeout as 124 and abort as 130, also when aborted befo
   const early = await runProcess(process.execPath, sleep, { timeoutMs: 5000, signal: ac.signal });
   assert.equal(early.status, 130);
 });
+
+test('extractWorkerOutput accepts a markdown-decorated Status line', () => {
+  for (const line of ['**Status: DONE.**', '> Status: DONE', '## Status: DONE']) {
+    const out = extractWorkerOutput('codex', `intro\n${line}\nbody`);
+    assert.equal(out.hasStatusLine, true, line);
+    assert.match(out.reportText, /^(\*\*|>|##)/, line);
+  }
+  assert.equal(extractWorkerOutput('codex', 'The Status: DONE flag').hasStatusLine, false);
+});
+
+function writeMultiRepoTask(): { proj: string; taskDir: string } {
+  const role = (repo: string) => ({ cli: 'claude', model: 'opus', enabled: true, repo, paths: [] });
+  const { proj, taskDir } = writeTask(
+    [
+      { id: 'be', type: 'agent', role: 'backend' },
+      { id: 'fe', type: 'agent', role: 'frontend' },
+      {
+        id: 'checks',
+        type: 'script',
+        needs: ['be', 'fe'],
+        run: `node -e "require('fs').writeFileSync('ran.txt','x');process.exit(require('fs').existsSync('fail')?3:0)"`,
+      },
+    ],
+    { backend: role('svc-a'), frontend: role('svc-b') },
+  );
+  for (const repo of ['svc-a', 'svc-b']) fs.mkdirSync(path.join(proj, repo, '.git'), { recursive: true });
+  fs.writeFileSync(
+    path.join(taskDir, 'run.json'),
+    JSON.stringify({
+      slug: 't',
+      workflow: 't',
+      steps: { be: { status: 'done', attempts: 1 }, fe: { status: 'done', attempts: 1 } },
+    }),
+  );
+  return { proj, taskDir };
+}
+
+async function inDir<T>(dir: string, fn: () => Promise<T>): Promise<T> {
+  const prev = process.cwd();
+  process.chdir(dir);
+  try {
+    return await fn();
+  } finally {
+    process.chdir(prev);
+  }
+}
+
+test('runStepAsync runs a script step in each finished role repo and fails if any repo fails', async () => {
+  const { proj, taskDir } = writeMultiRepoTask();
+
+  const ok = await inDir(proj, () => runStepAsync(taskDir, 'checks', { homeDir: proj }));
+  assert.equal(ok.status, 'done', ok.output);
+  assert.equal(fs.existsSync(path.join(proj, 'svc-a', 'ran.txt')), true);
+  assert.equal(fs.existsSync(path.join(proj, 'svc-b', 'ran.txt')), true);
+  assert.equal(fs.existsSync(path.join(proj, 'ran.txt')), false);
+  assert.match(fs.readFileSync(path.join(taskDir, 'checks.log'), 'utf8'), /== svc-a[\s\S]*== svc-b/);
+
+  fs.writeFileSync(path.join(proj, 'svc-b', 'fail'), '');
+  const bad = await inDir(proj, () => runStepAsync(taskDir, 'checks', { homeDir: proj, force: true }));
+  assert.equal(bad.status, 'failed');
+  assert.equal(bad.exitCode, 3);
+});
+
+test('runStepAsync keeps running a script step at the base dir when no role has a repo', async () => {
+  const { proj, taskDir } = writeTask([
+    { id: 'checks', type: 'script', run: `node -e "require('fs').writeFileSync('ran.txt','x')"` },
+  ]);
+  const res = await inDir(proj, () => runStepAsync(taskDir, 'checks', { homeDir: proj }));
+  assert.equal(res.status, 'done', res.output);
+  assert.equal(fs.existsSync(path.join(proj, 'ran.txt')), true);
+});
+
+test('runStepAsync records timedOut for a script step that exceeds its timeout', async () => {
+  const { proj, taskDir } = writeTask([{ id: 'checks', type: 'script', run: `node -e "setTimeout(()=>{},5000)"` }]);
+
+  const res = await runStepAsync(taskDir, 'checks', { cwd: proj, timeoutMs: 500 });
+
+  assert.equal(res.ok, false);
+  assert.equal(res.timedOut, true);
+  const state = JSON.parse(fs.readFileSync(path.join(taskDir, 'run.json'), 'utf8'));
+  assert.equal(state.steps.checks.timedOut, true);
+});
+
+test('runStepAsync records timedOut for an agent step and clears it on a clean rerun', async () => {
+  const { proj, taskDir } = writeTask([{ id: 'plan', type: 'agent', role: 'tech-lead' }], {
+    'tech-lead': { cli: 'claude', model: 'opus', enabled: true, paths: [] },
+  });
+  const timedOut = await runStepAsync(taskDir, 'plan', {
+    cwd: proj,
+    homeDir: proj,
+    asyncRunner: async () => ({ status: null, stdout: '', stderr: '', timedOut: true }),
+  });
+  assert.equal(timedOut.timedOut, true);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(taskDir, 'run.json'), 'utf8')).steps.plan.timedOut, true);
+
+  const clean = await runStepAsync(taskDir, 'plan', {
+    cwd: proj,
+    homeDir: proj,
+    force: true,
+    asyncRunner: async () => ({ status: 0, stdout: JSON.stringify({ result: 'Status: DONE' }), stderr: '' }),
+  });
+  assert.equal(clean.ok, true);
+  assert.equal(clean.timedOut, undefined);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(taskDir, 'run.json'), 'utf8')).steps.plan.timedOut, undefined);
+});
+
+test('checkRun reports drift and skip-while-enabled as warnings once every gate is approved', () => {
+  const { proj, taskDir } = writeTask([{ id: 'impl', type: 'agent', role: 'backend' }], {
+    backend: { cli: 'claude', model: 'opus', enabled: true, paths: [] },
+  });
+  const write = (gate: Record<string, unknown>) =>
+    fs.writeFileSync(
+      path.join(taskDir, 'run.json'),
+      JSON.stringify({
+        slug: 't',
+        workflow: 't',
+        roleFingerprints: { backend: 'stale' },
+        steps: { impl: { status: 'skipped', attempts: 0 }, 'gate-ship': gate },
+      }),
+    );
+
+  write({ status: 'pending', attempts: 0 });
+  const open = checkRun(taskDir, { homeDir: proj });
+  assert.ok(open.errors.some((e) => e.includes('drifted')));
+  assert.ok(open.errors.some((e) => e.includes('cannot be skipped while role')));
+  assert.deepEqual(open.warnings, []);
+
+  write({ status: 'done', attempts: 1, approvedBy: 'user' });
+  const closed = checkRun(taskDir, { homeDir: proj });
+  assert.deepEqual(closed.errors, []);
+  assert.ok(closed.warnings.some((w) => w.includes('drifted')));
+  assert.ok(closed.warnings.some((w) => w.includes('cannot be skipped while role')));
+});
+
+test('parseArgs validates --timeout', () => {
+  assert.equal(parseArgs(['--run-step', 'd', 's', '--timeout', '600']).timeout, 600);
+  assert.equal(parseArgs(['--run-all', 'd', '--timeout', '1']).timeout, 1);
+  for (const bad of ['0', 'abc', '1.5', '3601', '-5']) {
+    assert.throws(() => parseArgs(['--run-step', 'd', 's', '--timeout', bad]), /--timeout must be/);
+  }
+  assert.throws(() => parseArgs(['--timeout', '30']), /--timeout requires/);
+});
+
+const okRun = (text = 'Status: DONE') => ({ status: 0, stdout: JSON.stringify({ result: text }), stderr: '' });
+
+test('a panelist without a status line fails the panel and its raw log is kept', async () => {
+  const { proj, taskDir } = writeTask(
+    [{ id: 'review', type: 'agent', role: 'panel', panel: ['reviewer', 'security'] }],
+    {
+      reviewer: { cli: 'claude', model: 'opus', enabled: true },
+      security: { cli: 'claude', model: 'opus', enabled: true },
+    },
+  );
+  const res = await runStepAsync(taskDir, 'review', {
+    cwd: proj,
+    homeDir: proj,
+    asyncRunner: async (_c, args) =>
+      args.join(' ').includes('Panelist role: security')
+        ? { status: 0, stdout: JSON.stringify({ result: 'no output produced' }), stderr: 'permission auto-denied' }
+        : okRun('Status: PASS'),
+  });
+  assert.equal(res.ok, false);
+  assert.match(res.output ?? '', /## security \(claude\)\nStatus: FAIL - no status line \(see review-security\.log\)/);
+  assert.match(fs.readFileSync(path.join(taskDir, 'review-security.log'), 'utf8'), /permission auto-denied/);
+  assert.ok(fs.existsSync(path.join(taskDir, 'review-reviewer.log')));
+});
+
+test('a timed-out panelist records timedOut on the panel step', async () => {
+  const { proj, taskDir } = writeTask([{ id: 'review', type: 'agent', role: 'panel', panel: ['reviewer'] }], {
+    reviewer: { cli: 'claude', model: 'opus', enabled: true },
+  });
+  const res = await runStepAsync(taskDir, 'review', {
+    cwd: proj,
+    homeDir: proj,
+    asyncRunner: async () => ({ status: null, stdout: '', stderr: '', timedOut: true }),
+  });
+  assert.equal(res.timedOut, true);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(taskDir, 'run.json'), 'utf8')).steps.review.timedOut, true);
+});
+
+test('agent steps write <step>.log with raw stderr', async () => {
+  const { proj, taskDir } = writeTask([{ id: 'plan', type: 'agent', role: 'tech-lead' }], {
+    'tech-lead': { cli: 'claude', model: 'opus', enabled: true },
+  });
+  await runStepAsync(taskDir, 'plan', {
+    cwd: proj,
+    homeDir: proj,
+    asyncRunner: async () => ({ status: 1, stdout: '', stderr: 'You are not logged in' }),
+  });
+  assert.match(fs.readFileSync(path.join(taskDir, 'plan.log'), 'utf8'), /You are not logged in/);
+  assert.match(fs.readFileSync(path.join(taskDir, 'plan-report.md'), 'utf8'), /not logged in/);
+});
+
+test('a retry after a failed step starts a fresh session, but a first run resumes', async () => {
+  const { proj, taskDir } = writeTask([{ id: 'plan', type: 'agent', role: 'tech-lead' }], {
+    'tech-lead': { cli: 'claude', model: 'opus', enabled: true },
+  });
+  const runPath = path.join(taskDir, 'run.json');
+  const seen: string[][] = [];
+  const asyncRunner = async (_c: string, args: string[]) => {
+    seen.push(args);
+    return okRun('Status: FAIL');
+  };
+  fs.writeFileSync(
+    runPath,
+    JSON.stringify({ slug: 't', workflow: 't', steps: {}, sessions: { 'tech-lead': { cli: 'claude', id: 'old-1' } } }),
+  );
+  await runStepAsync(taskDir, 'plan', { cwd: proj, homeDir: proj, asyncRunner });
+  assert.ok(seen[0]?.includes('old-1'), 'first run resumes the existing session');
+
+  const state = JSON.parse(fs.readFileSync(runPath, 'utf8'));
+  state.sessions['tech-lead'] = { cli: 'claude', id: 'old-2' };
+  fs.writeFileSync(runPath, JSON.stringify(state));
+  await runStepAsync(taskDir, 'plan', { cwd: proj, homeDir: proj, asyncRunner });
+  assert.equal(seen[1]?.includes('old-2'), false, 'retry after failure must not resume');
+});
+
+function gitRepo(branch: string): string {
+  const dir = makeTempDir('sdlc-branch-');
+  execFileSync('git', ['init', '-q', '-b', branch], { cwd: dir });
+  execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'init'], {
+    cwd: dir,
+  });
+  return dir;
+}
+
+test('write steps refuse to run on a default branch unless forced', async () => {
+  const steps = [{ id: 'impl', type: 'agent', role: 'backend' }];
+  const roles = { backend: { cli: 'claude', model: 'opus', enabled: true } };
+  const { taskDir } = writeTask(steps, roles);
+  const main = gitRepo('main');
+  const asyncRunner = async () => okRun();
+
+  await assert.rejects(
+    runStepAsync(taskDir, 'impl', {
+      cwd: main,
+      homeDir: main,
+      asyncRunner,
+      rosterPath: path.join(taskDir, '..', '..', '..', '.sdlc', 'team.json'),
+    }),
+    /would run on branch "main".*create a feature branch/,
+  );
+  const forced = await runStepAsync(taskDir, 'impl', {
+    cwd: main,
+    homeDir: main,
+    asyncRunner,
+    force: true,
+    rosterPath: path.join(taskDir, '..', '..', '..', '.sdlc', 'team.json'),
+  });
+  assert.equal(forced.ok, true);
+
+  const feature = gitRepo('feat/x');
+  const ok = await runStepAsync(taskDir, 'impl', {
+    cwd: feature,
+    homeDir: feature,
+    asyncRunner,
+    force: false,
+    rosterPath: path.join(taskDir, '..', '..', '..', '.sdlc', 'team.json'),
+  });
+  assert.equal(ok.ok, true);
+});
+
+test('read-only roles may run on a default branch', async () => {
+  const { taskDir } = writeTask([{ id: 'plan', type: 'agent', role: 'tech-lead' }], {
+    'tech-lead': { cli: 'claude', model: 'opus', enabled: true },
+  });
+  const main = gitRepo('main');
+  const res = await runStepAsync(taskDir, 'plan', {
+    cwd: main,
+    homeDir: main,
+    asyncRunner: async () => okRun(),
+    rosterPath: path.join(taskDir, '..', '..', '..', '.sdlc', 'team.json'),
+  });
+  assert.equal(res.ok, true);
+});
+
+test('prepareStep brief has one-command rules, and the no-commit rule only for write roles', () => {
+  const { proj, taskDir } = writeTask(
+    [
+      { id: 'impl', type: 'agent', role: 'backend' },
+      { id: 'plan', type: 'agent', role: 'reviewer' },
+    ],
+    { backend: { cli: 'claude', enabled: true }, reviewer: { cli: 'claude', enabled: true } },
+  );
+  const opts = { homeDir: proj, rosterPath: path.join(proj, '.sdlc', 'team.json') };
+  const write = fs.readFileSync(prepareStep(taskDir, 'impl', opts).briefPath, 'utf8');
+  const read = fs.readFileSync(prepareStep(taskDir, 'plan', opts).briefPath, 'utf8');
+  assert.match(write, /one shell command per tool call/);
+  assert.match(write, /Do not commit, push, or switch branches/);
+  assert.match(read, /one shell command per tool call/);
+  assert.doesNotMatch(read, /Do not commit/);
+});
+
+test('initRun --skip-role skips roles for this run only, and checkRun accepts it', () => {
+  const role = (cli = 'claude') => ({ cli, model: 'm', enabled: true, paths: [] });
+  const { proj, taskDir } = writeTask(
+    [
+      { id: 'impl', type: 'agent', role: 'backend' },
+      { id: 'ui', type: 'agent', role: 'frontend' },
+      { id: 'review', type: 'agent', role: 'panel', panel: ['backend', 'frontend'] },
+    ],
+    { backend: role(), frontend: role() },
+  );
+  const rosterPath = path.join(proj, '.sdlc', 'team.json');
+  fs.rmSync(path.join(taskDir, 'run.json'));
+  const res = initRun(taskDir, 't', { homeDir: proj, rosterPath, skipRoles: ['frontend'] });
+  assert.equal(res.steps.ui?.status, 'skipped');
+  assert.equal(res.steps.impl?.status, 'pending');
+  assert.equal(res.steps.review?.status, 'pending');
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(taskDir, 'run.json'), 'utf8')).skipRoles, ['frontend']);
+
+  const check = checkRun(taskDir, { homeDir: proj, rosterPath });
+  assert.deepEqual(
+    check.errors.filter((e) => /skipped|skipRoles/.test(e)),
+    [],
+  );
+  fs.appendFileSync(
+    path.join(taskDir, 'board.md'),
+    '[s] impl → backend: for-backend\n[s] ui → frontend: for-frontend\n',
+  );
+  const brief = fs.readFileSync(prepareStep(taskDir, 'review', { homeDir: proj, rosterPath }).briefPath, 'utf8');
+  assert.match(brief, /for-backend/);
+  assert.doesNotMatch(brief, /for-frontend/);
+
+  assert.throws(
+    () => initRun(taskDir, 't', { homeDir: proj, rosterPath, force: true, skipRoles: ['qa'] }),
+    /protected/,
+  );
+  assert.throws(
+    () => initRun(taskDir, 't', { homeDir: proj, rosterPath, force: true, skipRoles: ['nope'] }),
+    /unknown role/,
+  );
+
+  const runPath = path.join(taskDir, 'run.json');
+  const state = JSON.parse(fs.readFileSync(runPath, 'utf8'));
+  state.skipRoles = ['qa'];
+  fs.writeFileSync(runPath, JSON.stringify(state));
+  assert.ok(checkRun(taskDir, { homeDir: proj, rosterPath }).errors.some((e) => /protected role "qa"/.test(e)));
+});
+
+test('a skipped panelist is excluded from the panel run', async () => {
+  const role = { cli: 'claude', model: 'm', enabled: true };
+  const { proj, taskDir } = writeTask(
+    [{ id: 'review', type: 'agent', role: 'panel', panel: ['backend', 'frontend'] }],
+    {
+      backend: role,
+      frontend: role,
+    },
+  );
+  const rosterPath = path.join(proj, '.sdlc', 'team.json');
+  fs.rmSync(path.join(taskDir, 'run.json'));
+  initRun(taskDir, 't', { homeDir: proj, rosterPath, skipRoles: ['frontend'] });
+  const prompts: string[] = [];
+  await runStepAsync(taskDir, 'review', {
+    cwd: proj,
+    homeDir: proj,
+    rosterPath,
+    asyncRunner: async (_c, args) => {
+      prompts.push(args.join(' '));
+      return okRun('Status: PASS');
+    },
+  });
+  assert.equal(prompts.length, 1);
+  assert.match(prompts[0] ?? '', /Panelist role: backend/);
+});
+
+test('parseArgs validates --skip-role', () => {
+  assert.deepEqual(parseArgs(['--init-run', 'd', '--skip-role', 'frontend, mobile']).skipRoles, ['frontend', 'mobile']);
+  assert.throws(() => parseArgs(['--skip-role', 'frontend']), /--skip-role requires --init-run/);
+});

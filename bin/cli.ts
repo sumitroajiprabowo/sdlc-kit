@@ -70,9 +70,9 @@ Orchestration CLI:
   doctor  | --doctor                Run read-only health & token-efficiency audit
   stats   | --stats                 Show cumulative tokens, cost & sendbacks (--json)
   mcp     | --mcp                   Start zero-dependency stdio MCP server (11 tools)
-  --init-run <dir>                  Initialize orchestration workspace (--workflow <name>)
+  --init-run <dir>                  Initialize orchestration workspace (--workflow <name>, --skip-role a,b)
   --prepare-step <dir> <step>       Record artifact baselines & build scoped step brief
-  --run-step <dir> <step>           Execute a script, owner, panel, or agent step (--role, --force)
+  --run-step <dir> <step>           Execute a script, owner, panel, or agent step (--role, --force, --timeout <sec>)
   --run-all <dir>                   Run ready DAG waves in parallel until gate/completion
   --approve-gate <dir> <step>       Validate run & record user approval (approvedBy: user)
   --worktree-setup <dir>            Create/reuse role git worktree (--role <role>, --base <ref>)
@@ -282,7 +282,10 @@ async function main(): Promise<void> {
 
   if (parsed.initRun) {
     try {
-      const res = initRun(path.resolve(parsed.initRun), parsed.workflow ?? 'feature', { force: parsed.force });
+      const res = initRun(path.resolve(parsed.initRun), parsed.workflow ?? 'feature', {
+        force: parsed.force,
+        ...(parsed.skipRoles ? { skipRoles: parsed.skipRoles } : {}),
+      });
       console.log(`Initialized ${res.workflow} run at ${res.runPath} (${Object.keys(res.steps).length} steps)`);
     } catch (err) {
       if (err instanceof SetupCancelledError) {
@@ -314,12 +317,13 @@ async function main(): Promise<void> {
     try {
       const res = await runStepAsync(path.resolve(parsed.runStep.dir), parsed.runStep.step, {
         ...(parsed.role ? { role: parsed.role } : {}),
+        ...(parsed.timeout ? { timeoutMs: parsed.timeout * 1000 } : {}),
         force: parsed.force,
       });
       if (parsed.json) {
         console.log(JSON.stringify(res, null, 2));
       } else {
-        console.log(`[${res.status.toUpperCase()}] ${res.stepId} (${res.durationMs}ms)`);
+        console.log(`[${res.timedOut ? 'TIMEOUT' : res.status.toUpperCase()}] ${res.stepId} (${res.durationMs}ms)`);
         if (res.reportPath) console.log(`Report: ${res.reportPath}`);
       }
       if (!res.ok) process.exitCode = 1;
@@ -333,6 +337,7 @@ async function main(): Promise<void> {
   if (parsed.runAll) {
     try {
       const res = await runUntilGate(path.resolve(parsed.runAll), {
+        ...(parsed.timeout ? { timeoutMs: parsed.timeout * 1000 } : {}),
         force: parsed.force,
       });
       if (parsed.json) {
@@ -524,6 +529,9 @@ async function main(): Promise<void> {
     for (const err of report.errors) {
       console.log(`  [ERROR] ${err}`);
     }
+    for (const warning of report.warnings) {
+      console.log(`  [WARN] ${warning}`);
+    }
     for (const strike of report.strikes) {
       console.log(`  [STRIKE] ${strike}`);
     }
@@ -531,7 +539,7 @@ async function main(): Promise<void> {
       console.log(`  [DISSENT] ${dissent}`);
     }
     console.log(
-      `Summary: ${report.errors.length} error(s), ${report.strikes.length} strike(s), ${report.dissents.length} dissent(s)`,
+      `Summary: ${report.errors.length} error(s), ${report.strikes.length} strike(s), ${report.dissents.length} dissent(s)${report.warnings.length > 0 ? `, ${report.warnings.length} warning(s)` : ''}`,
     );
     if (report.errors.length > 0) {
       process.exitCode = 1;

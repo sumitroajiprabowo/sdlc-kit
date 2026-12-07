@@ -6,6 +6,7 @@ import { DEFAULT_PACKAGE_ROOT, sha256 } from './manifest.js';
 
 export interface CheckRunResult {
   errors: string[];
+  warnings: string[];
   strikes: string[];
   dissents: string[];
 }
@@ -63,11 +64,19 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 export const READ_ONLY_ROLES: readonly string[] = ['reviewer', 'security'];
 
+/** Roles that gate quality and can never be skipped for a single run. */
+export const PROTECTED_SKIP_ROLES: readonly string[] = ['tech-lead', 'reviewer', 'qa'];
+
 export function isReadOnlyRole(role: string): boolean {
   return READ_ONLY_ROLES.includes(role);
 }
 
 const NON_WRITE_ROLES = new Set(['tech-lead', ...READ_ONLY_ROLES]);
+
+/** Roles that never edit repo code (tech-lead plans, reviewer and security only read). */
+export function isNonWriteRole(role: string): boolean {
+  return NON_WRITE_ROLES.has(role);
+}
 
 export function findSdlcFile(startDir: string, relSegments: string[]): string | null {
   let dir = path.resolve(startDir);
@@ -335,13 +344,16 @@ export function checkRun(
   const packageRoot = opts.packageRoot ?? DEFAULT_PACKAGE_ROOT;
   const homeDir = opts.homeDir ?? os.homedir();
   const errors: string[] = [];
+  const warnings: string[] = [];
+  // Config drift and skip-while-enabled only matter while the run is open; once every gate is approved they warn.
+  const closedRunSoftErrors: string[] = [];
   const strikes: string[] = [];
   const dissents: string[] = [];
 
   const runPath = path.join(taskDir, 'run.json');
   if (!fs.existsSync(runPath)) {
     errors.push('run.json: file not found');
-    return { errors, strikes, dissents };
+    return { errors, warnings, strikes, dissents };
   }
 
   let rawRun: unknown;
@@ -349,16 +361,32 @@ export function checkRun(
     rawRun = JSON.parse(fs.readFileSync(runPath, 'utf8'));
   } catch (err) {
     errors.push(`run.json: invalid JSON (${err instanceof Error ? err.message : String(err)})`);
-    return { errors, strikes, dissents };
+    return { errors, warnings, strikes, dissents };
   }
 
   if (!isRecord(rawRun)) {
     errors.push('run.json: root must be a JSON object');
-    return { errors, strikes, dissents };
+    return { errors, warnings, strikes, dissents };
   }
 
   const roster = loadRoster(taskDir, homeDir, errors, opts.rosterPath);
   const rosterRoles = roster ? new Set(roster.keys()) : null;
+  const skipRoles: string[] = [];
+  if (rawRun.skipRoles !== undefined) {
+    if (!Array.isArray(rawRun.skipRoles) || rawRun.skipRoles.some((r) => typeof r !== 'string')) {
+      errors.push('run.json: skipRoles must be an array of role names');
+    } else {
+      for (const role of rawRun.skipRoles as string[]) {
+        if (PROTECTED_SKIP_ROLES.includes(role)) {
+          errors.push(`run.json: skipRoles contains protected role "${role}"`);
+        } else if (rosterRoles && !rosterRoles.has(role)) {
+          errors.push(`run.json: skipRoles contains unknown role "${role}"`);
+        } else {
+          skipRoles.push(role);
+        }
+      }
+    }
+  }
   if (roster) {
     for (const [role, cfg] of roster.entries()) {
       if (cfg.repo !== undefined && !isSafeRelativeArtifact(cfg.repo)) {
@@ -374,7 +402,7 @@ export function checkRun(
       for (const role of [...allRoles].sort()) {
         const recordedHash = rawRun.roleFingerprints[role];
         if (typeof recordedHash !== 'string' || currentFp[role] !== recordedHash) {
-          errors.push(`team.json: role "${role}" config drifted since run init`);
+          closedRunSoftErrors.push(`team.json: role "${role}" config drifted since run init`);
         }
       }
     }
@@ -483,18 +511,21 @@ export function checkRun(
         } else if (wfStep.type === 'agent' && roster) {
           if (wfStep.role === 'panel') {
             const activePanelists = (wfStep.panel ?? []).filter(
-              (m) => roster.has(m) && roster.get(m)?.enabled !== false,
+              (m) => roster.has(m) && roster.get(m)?.enabled !== false && !skipRoles.includes(m),
             );
             if (activePanelists.length > 0) {
-              errors.push(`run.json: step "${stepId}" cannot be skipped while panelist(s) are enabled`);
+              closedRunSoftErrors.push(`run.json: step "${stepId}" cannot be skipped while panelist(s) are enabled`);
             }
           } else if (
             wfStep.role &&
             wfStep.role !== 'owner' &&
             roster.has(wfStep.role) &&
-            roster.get(wfStep.role)?.enabled !== false
+            roster.get(wfStep.role)?.enabled !== false &&
+            !skipRoles.includes(wfStep.role)
           ) {
-            errors.push(`run.json: step "${stepId}" cannot be skipped while role "${wfStep.role}" is enabled`);
+            closedRunSoftErrors.push(
+              `run.json: step "${stepId}" cannot be skipped while role "${wfStep.role}" is enabled`,
+            );
           }
         }
       }
@@ -610,5 +641,15 @@ export function checkRun(
     }
   }
 
-  return { errors, strikes, dissents };
+  const gateIds = workflowSteps ? [...workflowSteps.values()].filter((w) => w.type === 'gate').map((w) => w.id) : [];
+  const stepStates = isRecord(rawRun.steps) ? rawRun.steps : {};
+  const runClosed =
+    gateIds.length > 0 &&
+    gateIds.every((id) => {
+      const st = stepStates[id];
+      return isRecord(st) && st.status === 'done' && st.approvedBy === 'user';
+    });
+  (runClosed ? warnings : errors).push(...closedRunSoftErrors);
+
+  return { errors, warnings, strikes, dissents };
 }

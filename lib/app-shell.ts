@@ -1236,10 +1236,11 @@ export async function executeShellCommand(rawLine: string, ctx: AppShellContext)
       homeDir: ctx.homeDir,
     });
     for (const err of report.errors) ctx.write(`  [ERROR] ${err}`);
+    for (const warning of report.warnings) ctx.write(`  [WARN] ${warning}`);
     for (const strike of report.strikes) ctx.write(`  [STRIKE] ${strike}`);
     for (const dissent of report.dissents) ctx.write(`  [DISSENT] ${dissent}`);
     ctx.write(
-      `Summary: ${report.errors.length} error(s), ${report.strikes.length} strike(s), ${report.dissents.length} dissent(s)`,
+      `Summary: ${report.errors.length} error(s), ${report.strikes.length} strike(s), ${report.dissents.length} dissent(s)${report.warnings.length > 0 ? `, ${report.warnings.length} warning(s)` : ''}`,
     );
     return 'continue';
   }
