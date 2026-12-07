@@ -5,6 +5,25 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `--init-run --skip-role a,b` leaves roles out of one run (stored as `skipRoles` in `run.json`) without editing `team.json`. `tech-lead`, `reviewer` and `qa` are protected, and `--check-run` rejects a hand-edited protected or unknown entry.
+- Agent steps write `<step>.log` and panel steps `<step>-<role>.log` with the raw CLI stdout and stderr (tail-capped at 256 KiB).
+- Briefs now include a `## Rules` section: one shell command per tool call (no `&&`, `;`, `|`), and no commit, push or branch switch.
+- `--timeout <seconds>` (1-3600) for `--run-step` and `--run-all`, replacing the fixed 300s limit. A step that hits it records `timedOut: true` and the CLI prints `TIMEOUT`.
+
+### Fixed
+
+- A panelist that returns no `Status:` line now fails the panel instead of passing silently, and a timed-out panelist records `timedOut`.
+- A retry after a failed or blocked step starts a fresh CLI session instead of resuming the failed one.
+- Write steps refuse to run on `main`, `master` or the remote default branch unless `--force` is passed.
+- A worker report whose status line is decorated with markdown (`**Status: DONE.**`, `> Status: DONE`, `## Status: DONE`) is no longer treated as having no status.
+- The `feature` workflow declares `release-plan-report.md`, the file the engine actually writes, so `--check-run` no longer reports a missing `release-plan.md`.
+- Script steps (`checks`) in a multi-repo workspace run in each finished role's `repo` directory instead of the workspace root, and fail if any repo fails.
+- Once every gate is approved, `--check-run` reports `team.json` drift and "cannot be skipped while role is enabled" as warnings instead of errors, so restoring `team.json` after `gate-accept` does not reopen a finished run.
+
 ## [0.15.2] - 2026-12-05
 
 ### Fixed

@@ -338,7 +338,7 @@ test('orchestrator E2E: full feature lifecycle with real worktrees, debate, diss
 
   // 10. Release-plan + conditional knowledge (skipped with skipReason) + gate-accept
   runCli(['--prepare-step', taskDir, 'release-plan'], { cwd: proj, env });
-  fs.writeFileSync(path.join(taskDir, 'release-plan.md'), '# Release Plan\nFeature flag + rollback ready.\n');
+  fs.writeFileSync(path.join(taskDir, 'release-plan-report.md'), '# Release Plan\nFeature flag + rollback ready.\n');
   updateRunJson(taskDir, (d) => {
     const steps = d.steps as Record<string, unknown>;
     steps['release-plan'] = { status: 'done', attempts: 1 };

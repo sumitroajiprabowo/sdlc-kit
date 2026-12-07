@@ -5,11 +5,13 @@ import path from 'node:path';
 import {
   checkRun,
   computeRoleFingerprints,
+  isNonWriteRole,
   isReadOnlyRole,
   isSafeRelativeArtifact,
   loadRoster,
   loadWorkflow,
   matchesWhenCondition,
+  PROTECTED_SKIP_ROLES,
   type RosterRole,
   validateWorkflow,
   type WorkflowStep,
@@ -29,6 +31,7 @@ export interface StepState {
   stale?: boolean;
   durationMs?: number;
   exitCode?: number;
+  timedOut?: boolean;
   tokens?: { input?: number; output?: number; costUsd?: number };
 }
 
@@ -38,6 +41,8 @@ export interface RunState {
   context?: ContextSummary;
   budget?: { maxCostUsd?: number };
   roleFingerprints?: Record<string, string>;
+  /** Roles excluded from this run only (team.json is untouched). */
+  skipRoles?: string[];
   steps: Record<string, StepState>;
   sessions?: Record<string, { cli: string; id: string }>;
   sendbacks?: Array<{ from: string; to: string; reason: string }>;
@@ -50,16 +55,22 @@ const MESSAGE_ENUM_BLOCK = [
   'Line format: - to: <role|all> | <TYPE> | <text>',
 ].join('\n');
 
-function isRoleDisabled(step: WorkflowStep, roster: Map<string, RosterRole> | null): boolean {
+function isRoleDisabled(
+  step: WorkflowStep,
+  roster: Map<string, RosterRole> | null,
+  skipRoles: readonly string[] = [],
+): boolean {
   if (!roster || step.type !== 'agent' || step.conditional || step.when || !step.role || step.role === 'owner') {
     return false;
   }
   if (step.role === 'panel') {
-    const active = (step.panel ?? []).filter((m) => roster.has(m) && roster.get(m)?.enabled !== false);
+    const active = (step.panel ?? []).filter(
+      (m) => roster.has(m) && roster.get(m)?.enabled !== false && !skipRoles.includes(m),
+    );
     return active.length === 0;
   }
   const cfg = roster.get(step.role);
-  return !cfg || cfg.enabled === false;
+  return !cfg || cfg.enabled === false || skipRoles.includes(step.role);
 }
 
 function readRunState(taskDir: string): RunState {
@@ -87,7 +98,14 @@ function loadValidatedWorkflow(packageRoot: string, taskDir: string, workflowNam
 export function initRun(
   taskDir: string,
   workflowName: string = 'feature',
-  opts: { packageRoot?: string; homeDir?: string; cwd?: string; rosterPath?: string; force?: boolean } = {},
+  opts: {
+    packageRoot?: string;
+    homeDir?: string;
+    cwd?: string;
+    rosterPath?: string;
+    force?: boolean;
+    skipRoles?: string[];
+  } = {},
 ): { runPath: string; boardPath: string; workflow: string; steps: Record<string, StepState> } {
   const packageRoot = opts.packageRoot ?? DEFAULT_PACKAGE_ROOT;
   const homeDir = opts.homeDir ?? os.homedir();
@@ -96,6 +114,14 @@ export function initRun(
   const rosterErrors: string[] = [];
   const roster = loadRoster(taskDir, homeDir, rosterErrors, opts.rosterPath);
   if (rosterErrors.length > 0) throw new Error(rosterErrors.join('; '));
+
+  const skipRoles = [...new Set(opts.skipRoles ?? [])];
+  for (const role of skipRoles) {
+    if (PROTECTED_SKIP_ROLES.includes(role)) {
+      throw new Error(`--skip-role cannot skip "${role}" (protected: ${PROTECTED_SKIP_ROLES.join(', ')})`);
+    }
+    if (!roster?.has(role)) throw new Error(`--skip-role: unknown role "${role}" (not in team.json)`);
+  }
 
   const runPath = path.join(taskDir, 'run.json');
   if (!opts.force && fs.existsSync(runPath)) {
@@ -110,7 +136,7 @@ export function initRun(
 
   const steps: Record<string, StepState> = {};
   for (const [id, step] of byId.entries()) {
-    steps[id] = { status: isRoleDisabled(step, roster) ? 'skipped' : 'pending', attempts: 0 };
+    steps[id] = { status: isRoleDisabled(step, roster, skipRoles) ? 'skipped' : 'pending', attempts: 0 };
   }
 
   const state: RunState = {
@@ -121,6 +147,7 @@ export function initRun(
       ? { budget: readBudgetConfig(taskDir, homeDir, opts.rosterPath) }
       : {}),
     roleFingerprints: roster ? computeRoleFingerprints(roster) : {},
+    ...(skipRoles.length > 0 ? { skipRoles } : {}),
     steps,
     sessions: {},
     sendbacks: [],
@@ -181,7 +208,7 @@ export function prepareStep(
   if (step.role === 'panel') {
     targetRoles.add('tech-lead');
     for (const member of step.panel ?? []) {
-      targetRoles.add(member);
+      if (!(state.skipRoles ?? []).includes(member)) targetRoles.add(member);
     }
   } else if (step.role && step.role !== 'owner') {
     targetRoles.add(step.role);
@@ -243,6 +270,13 @@ export function prepareStep(
     MESSAGE_ENUM_BLOCK,
     '```',
     '',
+    '## Rules',
+    '- Run one shell command per tool call; do not chain commands with `&&`, `;` or `|`.',
+    ...(step.role && step.role !== 'panel' && !isReadOnlyRole(step.role)
+      ? ['- Do not commit, push, or switch branches.']
+      : []),
+    '- Stay inside the scope above.',
+    '',
     '## Report Format (<30 lines)',
     'Open the final report block with `Status: DONE | FAIL | BLOCKED` at line start.',
     '',
@@ -289,7 +323,7 @@ export function rerunFromStep(
     const wfStep = byId.get(id);
     if (!wfStep) continue;
     const prev = state.steps[id] ?? { status: 'pending', attempts: 0 };
-    if (isRoleDisabled(wfStep, roster)) {
+    if (isRoleDisabled(wfStep, roster, state.skipRoles ?? [])) {
       state.steps[id] = { status: 'skipped', attempts: prev.attempts ?? 0 };
       continue;
     }
@@ -540,7 +574,7 @@ export function extractWorkerOutput(
   const lines = normalized.split('\n');
   let statusIdx = -1;
   for (let i = lines.length - 1; i >= 0; i--) {
-    if (/^Status:\s*(DONE|FAIL|BLOCKED|PASS)\b/.test(lines[i] ?? '')) {
+    if (/^[\s>#*]*Status:\s*\**\s*(DONE|FAIL|BLOCKED|PASS)\b/.test(lines[i] ?? '')) {
       statusIdx = i;
       break;
     }
@@ -706,6 +740,7 @@ export interface RunStepResult {
   sessionId?: string | null;
   durationMs: number;
   exitCode: number;
+  timedOut?: boolean;
   output: string;
 }
 
@@ -826,6 +861,27 @@ export function cleanRoleWorktrees(
 }
 
 /**
+ * Repo dirs a script step should run in: the distinct `repo` dirs of roles whose agent steps are done.
+ * Falls back to `baseDir` when no role has a nested repo, so single-repo projects are unchanged.
+ */
+export function resolveScriptRepoDirs(
+  baseDir: string,
+  state: RunState,
+  byId: Map<string, WorkflowStep>,
+  roster: Map<string, RosterRole> | null,
+): string[] {
+  const dirs: string[] = [];
+  if (roster) {
+    for (const [id, wf] of byId) {
+      if (wf.type !== 'agent' || !wf.role || state.steps[id]?.status !== 'done') continue;
+      const dir = resolveRoleRepoDir(baseDir, roster.get(wf.role)?.repo);
+      if (dir !== baseDir && !dirs.includes(dir)) dirs.push(dir);
+    }
+  }
+  return dirs.length > 0 ? dirs : [baseDir];
+}
+
+/**
  * Synthesize a stack-aware `checks` command when `checks` uses the default npm script string on a non-Node repo.
  */
 export function resolveChecksCommand(step: WorkflowStep, state: RunState, cwd: string): string | undefined {
@@ -943,6 +999,50 @@ function defaultAsyncSpawnRunner(...[command, args, opts]: Parameters<AsyncSpawn
   });
 }
 
+const WORKER_LOG_CAP = 256 * 1024;
+
+/** Persist a worker CLI's raw output (tail-capped) so failures stay diagnosable from the task dir. */
+function writeWorkerLog(
+  taskDir: string,
+  name: string,
+  command: string,
+  cwd: string,
+  out: { status: number | null; timedOut?: boolean; aborted?: boolean; stdout: string; stderr: string },
+): string {
+  const tail = (t: string): string => (t.length > WORKER_LOG_CAP ? `[truncated]\n${t.slice(-WORKER_LOG_CAP)}` : t);
+  const body = [
+    `$ ${command} (cwd: ${cwd})`,
+    `exit: ${out.status ?? 'null'}${out.timedOut ? ' [TIMEOUT]' : ''}${out.aborted ? ' [ABORTED]' : ''}`,
+    '--- stdout ---',
+    tail(out.stdout),
+    '--- stderr ---',
+    tail(out.stderr),
+    '',
+  ].join('\n');
+  const logPath = path.join(taskDir, `${name}.log`);
+  fs.writeFileSync(logPath, body, 'utf8');
+  return logPath;
+}
+
+/** Refuse to run a write step directly on a default branch (main/master or origin/HEAD). */
+function assertNotDefaultBranch(stepId: string, workDir: string): void {
+  const git = (args: string[]): string | null => {
+    try {
+      return execFileSync('git', args, { cwd: workDir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    } catch {
+      return null;
+    }
+  };
+  const branch = git(['rev-parse', '--abbrev-ref', 'HEAD']);
+  if (!branch || branch === 'HEAD') return;
+  const remoteHead = git(['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'])?.replace(/^origin\//, '');
+  if (branch === 'main' || branch === 'master' || branch === remoteHead) {
+    throw new Error(
+      `write step "${stepId}" would run on branch "${branch}" of ${workDir}; create a feature branch first (or pass --force)`,
+    );
+  }
+}
+
 /**
  * Execute a workflow step asynchronously (supporting streaming, AbortSignal, `owner`, and parallel `panel` steps).
  */
@@ -979,31 +1079,58 @@ export async function runStepAsync(
   const runner = opts.asyncRunner ?? defaultAsyncSpawnRunner;
 
   if (step.type === 'script') {
-    const cmd = resolveChecksCommand(step, state, opts.cwd ?? process.cwd());
-    if (!cmd) throw new Error(`Script step "${stepId}" has no command`);
+    const baseDir = opts.cwd ?? process.cwd();
+    const dirs = opts.cwd
+      ? [baseDir]
+      : resolveScriptRepoDirs(baseDir, state, byId, loadRoster(taskDir, homeDir, [], opts.rosterPath, baseDir));
     const start = Date.now();
-    const res = await runner(cmd, [], {
-      shell: true,
-      cwd: opts.cwd ?? process.cwd(),
-      timeoutMs: opts.timeoutMs ?? 300_000,
-      ...(opts.signal ? { signal: opts.signal } : {}),
-      ...(opts.onData ? { onData: opts.onData } : {}),
-    });
+    let exitCode = 0;
+    let timedOut = false;
+    let aborted = false;
+    let stdout = '';
+    let stderr = '';
+    let logBody = '';
+    for (const dir of dirs) {
+      const cmd = resolveChecksCommand(step, state, dir);
+      if (!cmd) throw new Error(`Script step "${stepId}" has no command`);
+      const res = await runner(cmd, [], {
+        shell: true,
+        cwd: dir,
+        timeoutMs: opts.timeoutMs ?? 300_000,
+        ...(opts.signal ? { signal: opts.signal } : {}),
+        ...(opts.onData ? { onData: opts.onData } : {}),
+      });
+      const code = res.status ?? (res.timedOut ? 124 : 1);
+      if (dirs.length > 1) logBody += `== ${path.relative(baseDir, dir) || '.'}\n`;
+      logBody += `${res.stdout}${res.stderr}${res.timedOut ? '\n[TIMEOUT]\n' : ''}${res.aborted ? '\n[ABORTED]\n' : ''}`;
+      stdout += res.stdout;
+      stderr += res.stderr;
+      timedOut ||= Boolean(res.timedOut);
+      aborted ||= Boolean(res.aborted);
+      if (code !== 0 && exitCode === 0) exitCode = code;
+      if (res.aborted) break;
+    }
     const durationMs = Date.now() - start;
-    const exitCode = res.status ?? (res.timedOut ? 124 : 1);
-    const ok = !res.timedOut && !res.aborted && exitCode === 0;
+    const ok = !timedOut && !aborted && exitCode === 0;
     const status = ok ? 'done' : 'failed';
     const logPath = path.join(taskDir, `${stepId}.log`);
-    fs.writeFileSync(
-      logPath,
-      `${res.stdout}${res.stderr}${res.timedOut ? '\n[TIMEOUT]\n' : ''}${res.aborted ? '\n[ABORTED]\n' : ''}`,
-      'utf8',
-    );
+    fs.writeFileSync(logPath, logBody, 'utf8');
     const latest = readRunState(taskDir);
     const prev = latest.steps[stepId] ?? { status: 'pending', attempts: 0 };
     latest.steps[stepId] = { ...prev, status, attempts: (prev.attempts ?? 0) + 1, durationMs, exitCode };
+    if (timedOut) latest.steps[stepId].timedOut = true;
+    else delete latest.steps[stepId].timedOut;
     writeRunState(taskDir, latest);
-    return { ok, stepId, status, durationMs, exitCode, reportPath: logPath, output: res.stdout || res.stderr };
+    return {
+      ok,
+      stepId,
+      status,
+      durationMs,
+      exitCode,
+      ...(timedOut ? { timedOut } : {}),
+      reportPath: logPath,
+      output: stdout || stderr,
+    };
   }
 
   const prev = state.steps[stepId] ?? { status: 'pending', attempts: 0 };
@@ -1030,9 +1157,14 @@ export async function runStepAsync(
   const timeoutMs = opts.timeoutMs ?? 300_000;
   const baseDir = opts.cwd ?? process.cwd();
 
+  const retrying = prev.status === 'failed' || prev.status === 'blocked';
+
   // Parallel panel execution (e.g. design-review)
   if (step.role === 'panel') {
-    const activeMembers = (step.panel ?? []).filter((m) => roster?.get(m)?.enabled !== false && roster?.get(m)?.cli);
+    const skipRoles = state.skipRoles ?? [];
+    const activeMembers = (step.panel ?? []).filter(
+      (m) => roster?.get(m)?.enabled !== false && roster?.get(m)?.cli && !skipRoles.includes(m),
+    );
     if (activeMembers.length === 0) {
       throw new Error(`No enabled panel members with configured CLI for "${stepId}"`);
     }
@@ -1049,7 +1181,7 @@ export async function runStepAsync(
           ...(cfg.effort ? { effort: cfg.effort } : {}),
           mode: 'read-only',
           prompt: `${prompt}\n\nPanelist role: ${member}`,
-          ...(existingSession && (cfg as RosterRole & { resume?: boolean }).resume !== false
+          ...(!retrying && existingSession && (cfg as RosterRole & { resume?: boolean }).resume !== false
             ? { sessionId: existingSession }
             : {}),
         });
@@ -1062,7 +1194,8 @@ export async function runStepAsync(
           ...(opts.onData ? { onData: opts.onData } : {}),
         });
         const extracted = extractWorkerOutput(cfg.cli, out.stdout, { stderr: out.stderr });
-        return { member, cli: cfg.cli, out, extracted };
+        const logPath = writeWorkerLog(taskDir, `${stepId}-${member}`, spec.command, workDir, out);
+        return { member, cli: cfg.cli, out, extracted, logPath };
       }),
     );
     const durationMs = Date.now() - start;
@@ -1071,6 +1204,7 @@ export async function runStepAsync(
     let inSum = 0;
     let outSum = 0;
     let costSum = 0;
+    let anyTimedOut = false;
     const latest = readRunState(taskDir);
 
     // allSettled: every panelist finishes first, and one that cannot be dispatched fails only its own section.
@@ -1084,10 +1218,13 @@ export async function runStepAsync(
       }
       const pr = result.value;
       const code = pr.out.status ?? 1;
-      const body = pr.extracted.reportText || pr.out.stderr.trim() || 'Status: FAIL';
-      if (code !== 0 || pr.out.timedOut || pr.out.aborted || /\bStatus:\s*FAIL\b/i.test(body)) {
+      const rawBody = pr.extracted.reportText || pr.out.stderr.trim() || 'Status: FAIL';
+      const noStatus = !pr.extracted.hasStatusLine;
+      const body = noStatus ? `Status: FAIL - no status line (see ${path.basename(pr.logPath)})\n${rawBody}` : rawBody;
+      if (code !== 0 || pr.out.timedOut || pr.out.aborted || noStatus || /\bStatus:\s*FAIL\b/i.test(body)) {
         allOk = false;
       }
+      anyTimedOut ||= Boolean(pr.out.timedOut);
       combinedSections.push(`## ${pr.member} (${pr.cli})\n${body}\n`);
       routeMessagesToBoard(taskDir, stepId, pr.member, body);
       if (pr.extracted.sessionId) {
@@ -1116,12 +1253,15 @@ export async function runStepAsync(
         ? { tokens: { input: inSum, output: outSum, costUsd: Number(costSum.toFixed(6)) } }
         : {}),
     };
+    if (anyTimedOut) latest.steps[stepId].timedOut = true;
+    else delete latest.steps[stepId].timedOut;
     writeRunState(taskDir, latest);
     return {
       ok: allOk,
       stepId,
       status: nextStatus,
       role: 'panel',
+      ...(anyTimedOut ? { timedOut: true } : {}),
       reportPath,
       durationMs,
       exitCode: allOk ? 0 : 1,
@@ -1145,12 +1285,13 @@ export async function runStepAsync(
     ...(roleCfg.effort ? { effort: roleCfg.effort } : {}),
     mode: isReadOnlyRole(resolvedRole) ? 'read-only' : 'write',
     prompt,
-    ...(existingSession && (roleCfg as RosterRole & { resume?: boolean }).resume !== false
+    ...(!retrying && existingSession && (roleCfg as RosterRole & { resume?: boolean }).resume !== false
       ? { sessionId: existingSession }
       : {}),
   });
 
   const workDir = resolveRoleRepoDir(baseDir, roleCfg.repo);
+  if (!opts.force && !isNonWriteRole(resolvedRole)) assertNotDefaultBranch(stepId, workDir);
   const start = Date.now();
   const runOut = await runner(spec.command, spec.args, {
     cwd: workDir,
@@ -1162,8 +1303,12 @@ export async function runStepAsync(
   const durationMs = Date.now() - start;
   const extracted = extractWorkerOutput(cli, runOut.stdout, { stderr: runOut.stderr });
   const exitCode = runOut.status ?? (runOut.timedOut ? 124 : 1);
+  const workerLog = writeWorkerLog(taskDir, stepId, spec.command, workDir, runOut);
 
-  const reportBody = extracted.reportText || runOut.stderr.trim() || 'Status: FAIL\n- No output produced.\n';
+  const reportBody =
+    extracted.reportText ||
+    runOut.stderr.trim() ||
+    `Status: FAIL\n- No output produced (see ${path.basename(workerLog)}).\n`;
   const reportPath = path.join(taskDir, `${stepId}-report.md`);
   fs.writeFileSync(reportPath, `${reportBody}\n`, 'utf8');
   routeMessagesToBoard(taskDir, stepId, resolvedRole, reportBody);
@@ -1197,6 +1342,8 @@ export async function runStepAsync(
     latestState.sessions ??= {};
     latestState.sessions[resolvedRole] = { cli, id: extracted.sessionId };
   }
+  if (runOut.timedOut) latestState.steps[stepId].timedOut = true;
+  else delete latestState.steps[stepId].timedOut;
   writeRunState(taskDir, latestState);
 
   return {
@@ -1209,6 +1356,7 @@ export async function runStepAsync(
     sessionId: extracted.sessionId,
     durationMs,
     exitCode,
+    ...(runOut.timedOut ? { timedOut: true } : {}),
     output: reportBody,
   };
 }

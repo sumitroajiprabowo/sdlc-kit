@@ -92,7 +92,7 @@
       "type": "agent",
       "role": "devops",
       "needs": ["qa"],
-      "artifacts": ["release-plan.md"]
+      "artifacts": ["release-plan-report.md"]
     },
     {
       "id": "knowledge",

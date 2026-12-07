@@ -49,7 +49,7 @@ sdlc
 npx sdlc-kit --install
 ```
 
-> Bare `npx sdlc-kit` opens the interactive cockpit in a terminal (TTY) and auto-runs the installer in non-TTY / CI environments or whenever target flags (`--claude`, `--all`, etc.) are passed.
+> Bare `npx sdlc-kit` opens the interactive cockpit in a terminal (TTY) and auto-runs the installer in non-TTY / CI environments or whenever target flags (`--claude`, `--all`, etc.) are passed. Keep a copied command on one line: if it is split, the bare `node cli.js` half runs the installer and overwrites installed skills.
 
 The package is published on npm as [`sdlc-kit`](https://www.npmjs.com/package/sdlc-kit), with provenance, from this repository's CI. To run straight from GitHub instead: `npx github:sumitroajiprabowo/sdlc-kit`.
 
@@ -177,10 +177,10 @@ Run `sdlc` or `sdlc-kit` in any interactive terminal (or `sdlc-kit app` / `sdlc-
 | `refresh` / `/refresh` / `--refresh` | Refresh detected AI CLIs, live model caches & `team.json` with overwrite confirmation (`-p`\|`-g`, `--force`) |
 | `/` / `commands` / `/help` | Open interactive English slash command reference palette |
 | `--check-run <dir>` | Validate an orchestration run (`run.json` + `board.md`) including DAG, anti-cheat baselines/placeholders, role drift, `when`/`join`, and `[DISSENT]` |
-| `--init-run <dir>` | Initialize orchestration workspace (`--workflow <name>`, default `feature`) with `roleFingerprints` & repo `context` (refuses overwrite unless `--force` is passed) |
+| `--init-run <dir>` | Initialize orchestration workspace (`--workflow <name>`, default `feature`) with `roleFingerprints` & repo `context` (refuses overwrite unless `--force` is passed). `--skip-role a,b` leaves roles out of this run only (never edits `team.json`; `tech-lead`, `reviewer` and `qa` cannot be skipped) |
 | `--prepare-step <dir> <step>` | Record `artifactBaselines` (`sha256`) and generate a scoped `<step>-brief.md` with contracts & Message Enum |
-| `--run-step <dir> <step>` | Execute a script, `owner`, parallel `panel`, or agent step, extract session/tokens, enforce 2x circuit breaker & `budget.maxCostUsd` |
-| `--run-all <dir>` | Autonomously execute ready DAG waves in parallel until reaching a human gate or completion |
+| `--run-step <dir> <step>` | Execute a script, `owner`, parallel `panel`, or agent step, extract session/tokens, enforce 2x circuit breaker & `budget.maxCostUsd` (`--role`, `--force`, `--timeout <sec>`). Raw CLI output goes to `<step>.log` (`<step>-<role>.log` for panels); a panelist without a `Status:` line fails the panel; a retry after a failure starts a fresh session; write roles refuse to run on `main`/`master`/the default branch unless `--force` |
+| `--run-all <dir>` | Autonomously execute ready DAG waves in parallel until reaching a human gate or completion (`--timeout <sec>` per step) |
 | `--approve-gate <dir> <step>` | Validate via `--check-run` and record human approval (`approvedBy: "user"`) + board `DECISION` |
 | `stats` / `--stats` | Aggregate cumulative runs, tokens, cost & sendbacks across `.claude/tasks/` (`--json`) |
 | `mcp` / `--mcp` | Start zero-dependency stdio MCP server exposing 11 structured `sdlc_*` tools |
