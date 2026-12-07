@@ -177,17 +177,17 @@ Run `sdlc` or `sdlc-kit` in any interactive terminal (or `sdlc-kit app` / `sdlc-
 | `refresh` / `/refresh` / `--refresh` | Refresh detected AI CLIs, live model caches & `team.json` with overwrite confirmation (`-p`\|`-g`, `--force`) |
 | `/` / `commands` / `/help` | Open interactive English slash command reference palette |
 | `--check-run <dir>` | Validate an orchestration run (`run.json` + `board.md`) including DAG, anti-cheat baselines/placeholders, role drift, `when`/`join`, and `[DISSENT]` |
-| `--init-run <dir>` | Initialize orchestration workspace (`--workflow <name>`, default `feature`) with `roleFingerprints` & repo `context` (refuses overwrite unless `--force` is passed). `--skip-role a,b` leaves roles out of this run only (never edits `team.json`; `tech-lead`, `reviewer` and `qa` cannot be skipped) |
+| `--init-run <dir>` | Initialize orchestration workspace (`--workflow <name>`, default `feature`) with `roleFingerprints` & repo `context` (refuses overwrite unless `--force` is passed). `--skip-role a,b` leaves roles out of this run only (never edits `team.json`; `tech-lead`, `reviewer` and `qa` cannot be skipped). `--repo <dir>` sets a nested git repo as the run's default target for roles without their own `repo` (agent working dir, branch guard, `checks`) |
 | `--prepare-step <dir> <step>` | Record `artifactBaselines` (`sha256`) and generate a scoped `<step>-brief.md` with contracts & Message Enum |
 | `--run-step <dir> <step>` | Execute a script, `owner`, parallel `panel`, or agent step, extract session/tokens, enforce 2x circuit breaker & `budget.maxCostUsd` (`--role`, `--force`, `--timeout <sec>`). Raw CLI output goes to `<step>.log` (`<step>-<role>.log` for panels); a panelist without a `Status:` line fails the panel; a retry after a failure starts a fresh session; write roles refuse to run on `main`/`master`/the default branch unless `--force` |
 | `--run-all <dir>` | Autonomously execute ready DAG waves in parallel until reaching a human gate or completion (`--timeout <sec>` per step) |
 | `--approve-gate <dir> <step>` | Validate via `--check-run` and record human approval (`approvedBy: "user"`) + board `DECISION` |
 | `stats` / `--stats` | Aggregate cumulative runs, tokens, cost & sendbacks across `.claude/tasks/` (`--json`) |
 | `mcp` / `--mcp` | Start zero-dependency stdio MCP server exposing 11 structured `sdlc_*` tools |
-| `--worktree-setup <dir>` | Create or reuse a role git worktree (`--role <role>`, optional `--base <ref>`) |
-| `--worktree-clean <dir>` | Remove managed role git worktrees |
+| `--worktree-setup <dir>` | Create or reuse a role git worktree (`--role <role>`, optional `--base <ref>`, optional `--repo <dir>` for roles without their own `repo`) |
+| `--worktree-clean <dir>` | Remove managed role git worktrees (optional `--repo <dir>`) |
 | `--rerun-from <dir> <step>` | Reset a step and all transitive downstream dependents to `pending` (`--from <step>`, `--reason <text>`) |
-| `--check-paths <wt>` | Verify `git diff` in a worktree (or `role.repo` child repo) stays within owned `paths` (`--role <role>`, `--base <ref>`); enforces read-only (`0` changes) for `reviewer`/`security` with `paths: []` |
+| `--check-paths <wt>` | Verify `git diff` in a worktree (or `role.repo` child repo) stays within owned `paths` (`--role <role>`, `--base <ref>`, optional `--repo <dir>`); enforces read-only (`0` changes) for `reviewer`/`security` with `paths: []` |
 | `--run-status <dir>` | Show orchestration DAG status, ready steps, `[DISSENT]` lines, and duration/token/cost totals |
 | `--workflow <name>` | Modifier for `--init-run`: select workflow (`feature`, `bugfix`, `hotfix`, or `.sdlc/workflows/<name>.json`) |
 | `--from <step>` / `--reason <text>` | Modifiers for `--rerun-from`: record send-back source and reason in `run.json` |

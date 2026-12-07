@@ -29,6 +29,8 @@ export interface StepState {
   route?: string | string[];
   skipReason?: string;
   stale?: boolean;
+  /** Role the step actually ran as (resolved for `owner` steps). */
+  role?: string;
   durationMs?: number;
   exitCode?: number;
   timedOut?: boolean;
@@ -43,6 +45,8 @@ export interface RunState {
   roleFingerprints?: Record<string, string>;
   /** Roles excluded from this run only (team.json is untouched). */
   skipRoles?: string[];
+  /** Default nested repo for roles without their own `repo` (run-level target). */
+  repo?: string;
   steps: Record<string, StepState>;
   sessions?: Record<string, { cli: string; id: string }>;
   sendbacks?: Array<{ from: string; to: string; reason: string }>;
@@ -105,6 +109,7 @@ export function initRun(
     rosterPath?: string;
     force?: boolean;
     skipRoles?: string[];
+    repo?: string;
   } = {},
 ): { runPath: string; boardPath: string; workflow: string; steps: Record<string, StepState> } {
   const packageRoot = opts.packageRoot ?? DEFAULT_PACKAGE_ROOT;
@@ -122,6 +127,8 @@ export function initRun(
     }
     if (!roster?.has(role)) throw new Error(`--skip-role: unknown role "${role}" (not in team.json)`);
   }
+
+  if (opts.repo !== undefined) assertTargetRepo(opts.cwd ?? process.cwd(), opts.repo);
 
   const runPath = path.join(taskDir, 'run.json');
   if (!opts.force && fs.existsSync(runPath)) {
@@ -148,6 +155,7 @@ export function initRun(
       : {}),
     roleFingerprints: roster ? computeRoleFingerprints(roster) : {},
     ...(skipRoles.length > 0 ? { skipRoles } : {}),
+    ...(opts.repo !== undefined ? { repo: opts.repo } : {}),
     steps,
     sessions: {},
     sendbacks: [],
@@ -786,6 +794,13 @@ export function approveGate(
   return { ok: true, errors: [], dissents: report.dissents };
 }
 
+/** A run-level `--repo` must be a relative, existing git repository inside the workspace. */
+export function assertTargetRepo(baseDir: string, repo: string): void {
+  if (!isSafeRelativeArtifact(repo) || !fs.existsSync(path.join(baseDir, repo, '.git'))) {
+    throw new Error(`--repo: "${repo}" must be a relative git repository inside the workspace`);
+  }
+}
+
 /** Role names become branch and directory suffixes, so they must not contain path syntax. */
 function assertRoleName(roleName: string): void {
   if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(roleName)) {
@@ -800,7 +815,7 @@ export function setupRoleWorktree(
   targetDir: string,
   roleName: string,
   slugOrBranch: string,
-  opts: { baseRef?: string; homeDir?: string; cwd?: string } = {},
+  opts: { baseRef?: string; homeDir?: string; cwd?: string; repo?: string } = {},
 ): { worktreeDir: string; repoDir: string; branch: string; created: boolean } {
   if (opts.baseRef?.startsWith('-')) {
     throw new Error(`Invalid baseRef "${opts.baseRef}"`);
@@ -811,7 +826,8 @@ export function setupRoleWorktree(
   if (rosterErrors.length > 0) throw new Error(rosterErrors.join('; '));
   if (roster && !roster.has(roleName)) throw new Error(`Role "${roleName}" not found in team.json`);
   const roleCfg = roster?.get(roleName);
-  const repoDir = resolveRoleRepoDir(targetDir, roleCfg?.repo);
+  if (opts.repo !== undefined) assertTargetRepo(targetDir, opts.repo);
+  const repoDir = resolveRoleRepoDir(targetDir, roleCfg?.repo ?? opts.repo);
   const repoName = path.basename(repoDir);
   const safeSlug = slugOrBranch.replace(/[^a-zA-Z0-9._/-]+/g, '-').replace(/^-+|-+$/g, '') || 'work';
   const branch = `${safeSlug}-${roleName}`;
@@ -832,15 +848,16 @@ export function setupRoleWorktree(
 export function cleanRoleWorktrees(
   targetDir: string,
   roles: string[],
-  opts: { homeDir?: string; cwd?: string } = {},
+  opts: { homeDir?: string; cwd?: string; repo?: string } = {},
 ): { removed: string[] } {
   const roster = loadRoster(targetDir, opts.homeDir ?? os.homedir(), [], undefined, opts.cwd ?? targetDir);
+  if (opts.repo !== undefined) assertTargetRepo(targetDir, opts.repo);
   const removed: string[] = [];
   const failed: string[] = [];
   for (const roleName of roles) {
     assertRoleName(roleName);
     const roleCfg = roster?.get(roleName);
-    const repoDir = resolveRoleRepoDir(targetDir, roleCfg?.repo);
+    const repoDir = resolveRoleRepoDir(targetDir, roleCfg?.repo ?? opts.repo);
     const worktreeDir = path.resolve(repoDir, '..', `${path.basename(repoDir)}-${roleName}`);
     if (!fs.existsSync(worktreeDir)) continue;
     try {
@@ -874,7 +891,8 @@ export function resolveScriptRepoDirs(
   if (roster) {
     for (const [id, wf] of byId) {
       if (wf.type !== 'agent' || !wf.role || state.steps[id]?.status !== 'done') continue;
-      const dir = resolveRoleRepoDir(baseDir, roster.get(wf.role)?.repo);
+      const role = state.steps[id]?.role ?? wf.role;
+      const dir = resolveRoleRepoDir(baseDir, roster.get(role)?.repo ?? state.repo);
       if (dir !== baseDir && !dirs.includes(dir)) dirs.push(dir);
     }
   }
@@ -1081,7 +1099,7 @@ export async function runStepAsync(
   if (step.type === 'script') {
     const baseDir = opts.cwd ?? process.cwd();
     const dirs = opts.cwd
-      ? [baseDir]
+      ? [resolveRoleRepoDir(baseDir, state.repo)]
       : resolveScriptRepoDirs(baseDir, state, byId, loadRoster(taskDir, homeDir, [], opts.rosterPath, baseDir));
     const start = Date.now();
     let exitCode = 0;
@@ -1185,7 +1203,7 @@ export async function runStepAsync(
             ? { sessionId: existingSession }
             : {}),
         });
-        const workDir = resolveRoleRepoDir(baseDir, cfg.repo);
+        const workDir = resolveRoleRepoDir(baseDir, cfg.repo ?? state.repo);
         const out = await runner(spec.command, spec.args, {
           cwd: workDir,
           ...(spec.env ? { env: spec.env } : {}),
@@ -1290,7 +1308,7 @@ export async function runStepAsync(
       : {}),
   });
 
-  const workDir = resolveRoleRepoDir(baseDir, roleCfg.repo);
+  const workDir = resolveRoleRepoDir(baseDir, roleCfg.repo ?? latestState.repo);
   if (!opts.force && !isNonWriteRole(resolvedRole)) assertNotDefaultBranch(stepId, workDir);
   const start = Date.now();
   const runOut = await runner(spec.command, spec.args, {
@@ -1326,6 +1344,7 @@ export async function runStepAsync(
     ...prev,
     status: nextStatus,
     attempts: (prev.attempts ?? 0) + 1,
+    role: resolvedRole,
     durationMs,
     exitCode,
     ...(extracted.tokens || extracted.costDeltaUsd !== undefined

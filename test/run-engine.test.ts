@@ -10,6 +10,7 @@ import { DEFAULT_PACKAGE_ROOT } from '../lib/manifest.js';
 import { runProcess } from '../lib/proc.js';
 import {
   approveGate,
+  assertTargetRepo,
   cleanRoleWorktrees,
   collectRunStats,
   extractWorkerOutput,
@@ -20,6 +21,7 @@ import {
   resolveChecksCommand,
   resolveOwnerRoles,
   resolveRoleRepoDir,
+  resolveScriptRepoDirs,
   routeMessagesToBoard,
   runScriptStep,
   runStepAsync,
@@ -1162,4 +1164,84 @@ test('a skipped panelist is excluded from the panel run', async () => {
 test('parseArgs validates --skip-role', () => {
   assert.deepEqual(parseArgs(['--init-run', 'd', '--skip-role', 'frontend, mobile']).skipRoles, ['frontend', 'mobile']);
   assert.throws(() => parseArgs(['--skip-role', 'frontend']), /--skip-role requires --init-run/);
+});
+
+test('initRun --repo stores a run-level repo and rejects unsafe or non-git targets', () => {
+  const { proj, taskDir } = writeTask([{ id: 'impl', type: 'agent', role: 'backend' }], {
+    backend: { cli: 'claude', model: 'm', enabled: true, paths: [] },
+  });
+  const rosterPath = path.join(proj, '.sdlc', 'team.json');
+  fs.mkdirSync(path.join(proj, 'svc', '.git'), { recursive: true });
+  fs.mkdirSync(path.join(proj, 'plain'));
+  fs.rmSync(path.join(taskDir, 'run.json'));
+  initRun(taskDir, 't', { homeDir: proj, rosterPath, cwd: proj, repo: 'svc' });
+  assert.equal(JSON.parse(fs.readFileSync(path.join(taskDir, 'run.json'), 'utf8')).repo, 'svc');
+  for (const repo of ['plain', 'missing', '../svc']) {
+    assert.throws(
+      () => initRun(taskDir, 't', { homeDir: proj, rosterPath, cwd: proj, force: true, repo }),
+      /--repo/,
+      repo,
+    );
+  }
+});
+
+test('resolveScriptRepoDirs uses the role an owner step ran as, then the run-level repo', () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'sdlc-repo-dirs-'));
+  after(() => fs.rmSync(base, { recursive: true, force: true }));
+  for (const d of ['api', 'svc']) fs.mkdirSync(path.join(base, d, '.git'), { recursive: true });
+  const byId = new Map<string, { id: string; type: string; role?: string }>([
+    ['fix', { id: 'fix', type: 'agent', role: 'owner' }],
+  ]);
+  const roster = new Map([['backend', { cli: 'claude', enabled: true, paths: [], repo: 'api' }]]);
+  const run = (state: object) =>
+    resolveScriptRepoDirs(base, state as never, byId as never, roster as never).map((d) => path.basename(d));
+
+  assert.deepEqual(run({ steps: { fix: { status: 'done', attempts: 1, role: 'backend' } } }), ['api']);
+  assert.deepEqual(run({ steps: { fix: { status: 'done', attempts: 1 } } }), [path.basename(base)]);
+  assert.deepEqual(run({ repo: 'svc', steps: { fix: { status: 'done', attempts: 1, role: 'ghost' } } }), ['svc']);
+});
+
+test('parseArgs validates --repo', () => {
+  assert.equal(parseArgs(['--init-run', 'd', '--repo', 'svc']).repo, 'svc');
+  assert.throws(() => parseArgs(['--repo', 'svc']), /--repo requires/);
+});
+
+test('worktree setup/clean use --repo for roles without their own repo, and reject bad targets', () => {
+  const umbrella = fs.mkdtempSync(path.join(os.tmpdir(), 'sdlc-wt-repo-'));
+  after(() => fs.rmSync(umbrella, { recursive: true, force: true }));
+  const svc = path.join(umbrella, 'svc');
+  fs.mkdirSync(path.join(umbrella, '.sdlc'), { recursive: true });
+  fs.mkdirSync(svc);
+  fs.writeFileSync(
+    path.join(umbrella, '.sdlc', 'team.json'),
+    JSON.stringify({ roles: { backend: { cli: 'agy', model: 'm', paths: [] } } }),
+  );
+  execFileSync('git', ['init', '-b', 'main'], { cwd: svc, stdio: 'pipe' });
+  execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: svc, stdio: 'pipe' });
+  execFileSync('git', ['config', 'user.name', 'Test'], { cwd: svc, stdio: 'pipe' });
+  fs.writeFileSync(path.join(svc, 'a.txt'), 'a\n');
+  execFileSync('git', ['add', '.'], { cwd: svc, stdio: 'pipe' });
+  execFileSync('git', ['commit', '-m', 'init'], { cwd: svc, stdio: 'pipe' });
+
+  const res = setupRoleWorktree(umbrella, 'backend', 'x', { homeDir: umbrella, cwd: umbrella, repo: 'svc' });
+  assert.equal(res.repoDir, svc);
+  assert.equal(res.worktreeDir, path.join(umbrella, 'svc-backend'));
+  assert.ok(fs.existsSync(res.worktreeDir));
+
+  const cleaned = cleanRoleWorktrees(umbrella, ['backend'], { homeDir: umbrella, cwd: umbrella, repo: 'svc' });
+  assert.deepEqual(cleaned.removed, [res.worktreeDir]);
+
+  for (const repo of ['missing', '../svc']) {
+    assert.throws(() => assertTargetRepo(umbrella, repo), /--repo/);
+    assert.throws(
+      () => setupRoleWorktree(umbrella, 'backend', 'y', { homeDir: umbrella, cwd: umbrella, repo }),
+      /--repo/,
+    );
+  }
+});
+
+test('parseArgs accepts --repo with worktree and check-paths commands', () => {
+  assert.equal(parseArgs(['--worktree-setup', 'd', '--role', 'backend', '--repo', 'svc']).repo, 'svc');
+  assert.equal(parseArgs(['--worktree-clean', 'd', '--repo', 'svc']).repo, 'svc');
+  assert.equal(parseArgs(['--check-paths', 'd', '--role', 'backend', '--repo', 'svc']).repo, 'svc');
 });
