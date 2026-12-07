@@ -1,6 +1,6 @@
 {
   "name": "sdlc-kit",
-  "version": "0.15.4",
+  "version": "0.15.5",
   "description": "Interactive SDLC App CLI (sdlc), token-efficient workflow skills, 13 slash commands, project auditor, cross-repo issue scanner, and multi-CLI orchestrator protocol for Claude Code, Codex, Antigravity, GitHub Copilot CLI, OpenCode, Cursor, Gemini CLI, Aider, Goose, Cline, Roo Code, Plandex, Amp, and local LLMs.",
   "type": "module",
   "license": "MIT",
