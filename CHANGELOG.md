@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.15.3] - 2026-12-07
 
 ### Added
 
@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- E2E config (Playwright, Cypress) is detected inside `src/web/`, `frontend/` and `app/`, not only at the repo root.
 - A panelist that returns no `Status:` line now fails the panel instead of passing silently, and a timed-out panelist records `timedOut`.
 - A retry after a failed or blocked step starts a fresh CLI session instead of resuming the failed one.
 - Write steps refuse to run on `main`, `master` or the remote default branch unless `--force` is passed.
