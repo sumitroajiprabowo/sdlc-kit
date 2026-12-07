@@ -179,14 +179,20 @@ function inspectSingleDir(cwd: string): Omit<ContextSummary, 'mode' | 'repos'> {
     profiles.add('infra');
   }
 
-  const hasE2e = hasAny(cwd, [
+  const e2eNames = [
     'playwright.config.ts',
     'playwright.config.js',
     'playwright.config.mjs',
     'cypress.config.ts',
     'cypress.config.js',
     'e2e',
-  ]);
+  ];
+  const hasE2e = ['.', 'src/web', 'frontend', 'app'].some((dir) =>
+    hasAny(
+      cwd,
+      e2eNames.map((n) => path.join(dir, n)),
+    ),
+  );
 
   const docs = ['AGENTS.md', 'CLAUDE.md', 'docs/INDEX.md', 'README.md'].filter((d) => fs.existsSync(path.join(cwd, d)));
 
