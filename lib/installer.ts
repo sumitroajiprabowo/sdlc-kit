@@ -555,8 +555,16 @@ export function parseArgs(argv: string[]): InstallerOptions {
   if (base !== undefined && checkPaths === undefined && worktreeSetup === undefined) {
     throw new Error('--base requires --check-paths <wt> or --worktree-setup <dir>');
   }
-  if (repo !== undefined && audit === undefined && issues === undefined) {
-    throw new Error('--repo requires audit or issues');
+  if (
+    repo !== undefined &&
+    audit === undefined &&
+    issues === undefined &&
+    initRun === undefined &&
+    worktreeSetup === undefined &&
+    worktreeClean === undefined &&
+    checkPaths === undefined
+  ) {
+    throw new Error('--repo requires audit, issues, --init-run, --worktree-setup, --worktree-clean or --check-paths');
   }
   if (
     (label !== undefined ||

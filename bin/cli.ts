@@ -12,6 +12,7 @@ import { startMcpServer } from '../lib/mcp-server.js';
 import { auditWorkspace, formatAuditReport } from '../lib/project-audit.js';
 import {
   approveGate,
+  assertTargetRepo,
   cleanRoleWorktrees,
   collectRunStats,
   getRunStatus,
@@ -70,14 +71,14 @@ Orchestration CLI:
   doctor  | --doctor                Run read-only health & token-efficiency audit
   stats   | --stats                 Show cumulative tokens, cost & sendbacks (--json)
   mcp     | --mcp                   Start zero-dependency stdio MCP server (11 tools)
-  --init-run <dir>                  Initialize orchestration workspace (--workflow <name>, --skip-role a,b)
+  --init-run <dir>                  Initialize orchestration workspace (--workflow <name>, --skip-role a,b, --repo <dir>)
   --prepare-step <dir> <step>       Record artifact baselines & build scoped step brief
   --run-step <dir> <step>           Execute a script, owner, panel, or agent step (--role, --force, --timeout <sec>)
   --run-all <dir>                   Run ready DAG waves in parallel until gate/completion
   --approve-gate <dir> <step>       Validate run & record user approval (approvedBy: user)
-  --worktree-setup <dir>            Create/reuse role git worktree (--role <role>, --base <ref>)
-  --worktree-clean <dir>            Remove managed role git worktrees
-  --check-paths <wt> --role <role>  Verify git diff stays in role paths (--base <ref>)
+  --worktree-setup <dir>            Create/reuse role git worktree (--role <role>, --base <ref>, --repo <dir>)
+  --worktree-clean <dir>            Remove managed role git worktrees (--repo <dir>)
+  --check-paths <wt> --role <role>  Verify git diff stays in role paths (--base <ref>, --repo <dir>)
   --check-run <dir>                 Validate an orchestration run (run.json + board.md)
   --run-status <dir>                Print DAG status, ready steps, dissents & totals
   --rerun-from <dir> <step>         Reset step & downstream dependents (--from, --reason)
@@ -285,6 +286,7 @@ async function main(): Promise<void> {
       const res = initRun(path.resolve(parsed.initRun), parsed.workflow ?? 'feature', {
         force: parsed.force,
         ...(parsed.skipRoles ? { skipRoles: parsed.skipRoles } : {}),
+        ...(parsed.repo ? { repo: parsed.repo } : {}),
       });
       console.log(`Initialized ${res.workflow} run at ${res.runPath} (${Object.keys(res.steps).length} steps)`);
     } catch (err) {
@@ -390,6 +392,7 @@ async function main(): Promise<void> {
     try {
       const res = setupRoleWorktree(path.resolve(parsed.worktreeSetup), parsed.role, parsed.workflow ?? 'work', {
         ...(parsed.base ? { baseRef: parsed.base } : {}),
+        ...(parsed.repo ? { repo: parsed.repo } : {}),
       });
       console.log(`${res.created ? 'Created' : 'Reused'} worktree: ${res.worktreeDir} (branch: ${res.branch})`);
     } catch (err) {
@@ -404,7 +407,7 @@ async function main(): Promise<void> {
       const target = path.resolve(parsed.worktreeClean);
       const roster = loadRoster(target, os.homedir(), [], undefined, process.cwd());
       const roles = parsed.role ? [parsed.role] : [...(roster?.keys() ?? [])];
-      const res = cleanRoleWorktrees(target, roles);
+      const res = cleanRoleWorktrees(target, roles, parsed.repo ? { repo: parsed.repo } : {});
       console.log(
         res.removed.length > 0 ? `Removed worktrees:\n  ${res.removed.join('\n  ')}` : 'No managed worktrees removed.',
       );
@@ -456,8 +459,9 @@ async function main(): Promise<void> {
     const roleCfg = roster.get(parsed.role);
     const owned = roleCfg?.paths ?? [];
     const readOnly = READ_ONLY_ROLES.has(parsed.role) && owned.length === 0;
-    const gitDir = resolveRoleRepoDir(wt, roleCfg?.repo);
     try {
+      if (parsed.repo) assertTargetRepo(wt, parsed.repo);
+      const gitDir = resolveRoleRepoDir(wt, roleCfg?.repo ?? parsed.repo);
       const res = verifyOwnedPaths(gitDir, owned, {
         ...(parsed.base ? { baseRef: parsed.base } : {}),
         ...(readOnly ? { readOnly: true } : {}),

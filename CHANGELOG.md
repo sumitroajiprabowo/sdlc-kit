@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `--init-run --repo <dir>` sets a nested git repo as the run-level target for roles without their own `repo` in `team.json`, so agents, the default-branch guard and `checks` run in that repo instead of the umbrella root. `--worktree-setup`, `--worktree-clean` and `--check-paths` accept the same `--repo`.
+
+### Fixed
+
+- The role an `owner` step actually ran as is stored in `run.json`, and script steps (`checks`) use it to find the right repo instead of falling back to the workspace root.
+
 ## [0.15.3] - 2026-12-07
 
 ### Added
