@@ -124,3 +124,18 @@ test('inspectContext detects monorepo, Java, PHP, Flutter, Helm, and Makefile ta
   assert.ok(ctx.profiles.includes('infra'));
   assert.equal(ctx.commands.lint, 'make lint');
 });
+
+test('inspectContext detects E2E config inside a frontend subdirectory', () => {
+  const withE2e = makeTempDir('sdlc-ctx-fe-e2e-');
+  fs.mkdirSync(path.join(withE2e, 'frontend'));
+  fs.writeFileSync(path.join(withE2e, 'frontend', 'playwright.config.ts'), 'export default {};\n');
+  const ctx = inspectContext(withE2e);
+  assert.ok(ctx.profiles.includes('frontend'));
+  assert.equal(ctx.hasE2e, true);
+
+  const withoutE2e = makeTempDir('sdlc-ctx-fe-none-');
+  fs.mkdirSync(path.join(withoutE2e, 'frontend'));
+  const bare = inspectContext(withoutE2e);
+  assert.ok(bare.profiles.includes('frontend'));
+  assert.equal(bare.hasE2e, false);
+});
