@@ -26,6 +26,7 @@ import {
   verifyOwnedPaths,
 } from '../lib/run-engine.js';
 import { detectClisWithModels, runSlashPalette, runTeamSetup, SetupCancelledError } from '../lib/team-setup.js';
+import { formatTokenBaseline, measureTokenBaseline } from '../lib/token-baseline.js';
 import { isInteractiveTty, tuiSelect } from '../lib/tui.js';
 
 const HELP_TEXT = `sdlc-kit — SDLC skills, slash commands & multi-agent orchestrator protocol
@@ -51,7 +52,7 @@ Options:
   --install           Run installer directly (auto-runs in non-TTY or when target flags are passed)
   --optimize          (With --claude) Add opusplan, 200k cap, tool search & statusline (ctx %, cost, tokens) to ~/.claude/settings.json (keeps your existing values)
   --doctor            Run a read-only health & token-efficiency audit
-  --json              Output JSON for --doctor, audit, issues, stats, --check-run, or --run-status
+  --json              Output JSON for --doctor, audit, issues, stats, baseline, --check-run, or --run-status
   --no-orchestrator   Skip installing the multi-agent sdlc-orchestrator skill
   --dry-run           Preview planned changes without writing files
   --uninstall         Remove sdlc-kit managed files from selected targets (skips files you edited)
@@ -70,6 +71,7 @@ Orchestration CLI:
   /       | commands                Show interactive slash command reference palette (English)
   doctor  | --doctor                Run read-only health & token-efficiency audit
   stats   | --stats                 Show cumulative tokens, cost & sendbacks (--json)
+  baseline | --baseline              Measure always-loaded vs on-demand tokens of the kit (--json)
   mcp     | --mcp                   Start zero-dependency stdio MCP server (11 tools)
   --init-run <dir>                  Initialize orchestration workspace (--workflow <name>, --skip-role a,b, --repo <dir>)
   --prepare-step <dir> <step>       Record artifact baselines & build scoped step brief
@@ -150,6 +152,12 @@ async function main(): Promise<void> {
 
   if (parsed.mcp) {
     await startMcpServer({ cwd: process.cwd(), homeDir: os.homedir(), packageRoot: DEFAULT_PACKAGE_ROOT });
+    return;
+  }
+
+  if (parsed.baseline) {
+    const result = measureTokenBaseline();
+    console.log(parsed.json ? JSON.stringify(result, null, 2) : formatTokenBaseline(result));
     return;
   }
 

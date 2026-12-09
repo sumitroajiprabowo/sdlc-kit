@@ -55,6 +55,7 @@ export interface InstallerOptions {
   worktreeSetup?: string;
   worktreeClean?: string;
   stats?: boolean;
+  baseline?: boolean;
   mcp?: boolean;
   audit?: boolean | string;
   issues?: boolean | string;
@@ -228,6 +229,7 @@ export function parseArgs(argv: string[]): InstallerOptions {
   let worktreeSetup: string | undefined;
   let worktreeClean: string | undefined;
   let stats: boolean | undefined;
+  let baseline: boolean | undefined;
   let mcp: boolean | undefined;
   let audit: boolean | string | undefined;
   let issues: boolean | string | undefined;
@@ -404,6 +406,10 @@ export function parseArgs(argv: string[]): InstallerOptions {
       case '/stats':
       case '--stats':
         stats = true;
+        break;
+      case 'baseline':
+      case '--baseline':
+        baseline = true;
         break;
       case 'mcp':
       case '--mcp':
@@ -599,6 +605,7 @@ export function parseArgs(argv: string[]): InstallerOptions {
     ...(worktreeSetup !== undefined ? { worktreeSetup } : {}),
     ...(worktreeClean !== undefined ? { worktreeClean } : {}),
     ...(stats !== undefined ? { stats } : {}),
+    ...(baseline !== undefined ? { baseline } : {}),
     ...(mcp !== undefined ? { mcp } : {}),
     ...(audit !== undefined ? { audit } : {}),
     ...(issues !== undefined ? { issues } : {}),

@@ -372,6 +372,13 @@ test('CLI subprocess --doctor smoke test', () => {
   assert.ok(out.includes('Summary:'));
 });
 
+test('CLI subprocess baseline --json reports up-front vs full tokens', () => {
+  const cliPath = path.join(DEFAULT_PACKAGE_ROOT, 'dist/bin/cli.js');
+  const out = JSON.parse(execFileSync(process.execPath, [cliPath, 'baseline', '--json'], { encoding: 'utf8' }));
+  assert.deepEqual(Object.keys(out).sort(), ['alwaysTokens', 'files', 'fullTokens', 'ratio']);
+  assert.ok(out.alwaysTokens > 0 && out.alwaysTokens < out.fullTokens);
+});
+
 test('install never clobbers a user-owned command; --force overrides', () => {
   const home = makeTempDir('sdlc-kit-noclobber-');
   const review = path.join(home, '.claude/commands/sdlc-review.md');
