@@ -1305,8 +1305,8 @@ export async function runStepAsync(
     throw new Error(`No CLI configured for role "${resolvedRole}" in team.json`);
   }
 
-  const latestState = readRunState(taskDir);
-  const existingSession = latestState.sessions?.[resolvedRole]?.id;
+  const preRunState = readRunState(taskDir);
+  const existingSession = preRunState.sessions?.[resolvedRole]?.id;
   const spec = buildDispatchCommand({
     cli,
     ...(roleCfg.model ? { model: roleCfg.model } : {}),
@@ -1318,7 +1318,7 @@ export async function runStepAsync(
       : {}),
   });
 
-  const workDir = resolveRoleRepoDir(baseDir, roleCfg.repo ?? latestState.repo);
+  const workDir = resolveRoleRepoDir(baseDir, roleCfg.repo ?? preRunState.repo);
   if (!opts.force && !isNonWriteRole(resolvedRole)) assertNotDefaultBranch(stepId, workDir);
   const start = Date.now();
   const runOut = await runner(spec.command, spec.args, {
@@ -1350,6 +1350,8 @@ export async function runStepAsync(
     /\bStatus:\s*FAIL\b/i.test(reportBody);
   const nextStatus = blocked ? 'blocked' : failed ? 'failed' : 'done';
 
+  // Re-read after the await: sibling steps of the same parallel wave may have written run.json meanwhile.
+  const latestState = readRunState(taskDir);
   latestState.steps[stepId] = {
     ...prev,
     status: nextStatus,

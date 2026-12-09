@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- `--run-all` no longer loses a step result when steps of the same parallel wave finish at different times: an agent step re-reads `run.json` after its CLI returns, so a sibling's `failed` or `done` status is not overwritten by a stale copy.
+
+### Added
+
+- A scenario test drives `--run-all`, `--approve-gate`, `--run-step` retry, and `--rerun-from` through the real CLI against a fake agent CLI in a multi-repo workspace.
+
 ## [0.16.0] - 2026-12-09
 
 ### Added
