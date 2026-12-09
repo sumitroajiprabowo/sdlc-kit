@@ -380,7 +380,17 @@ Every installed file is recorded with a hash in `~/.sdlc-kit/manifest.json`. The
 
 ## Verifying the token savings yourself
 
-No benchmark numbers are published; measure on your own setup. In Claude Code run `/context` in a fresh session before and after `npx sdlc-kit --claude` and compare the "Skills" and "Slash commands" rows (only frontmatter loads up-front). Run `npx sdlc-kit --doctor` for a baseline audit.
+`npx sdlc-kit baseline` (`--json` for scripts) measures what the kit loads up-front versus on demand. Only the YAML frontmatter of each skill, command and subagent is always loaded; skill bodies, `references/` and command/agent bodies load only when invoked. Tokens are estimated as bytes / 4.
+
+| Part | Files | Up-front (~tokens) | Full (~tokens) |
+|------|------:|-------------------:|---------------:|
+| Skills | 2 | 175 | 2,715 |
+| Slash commands | 13 | 365 | 4,738 |
+| Subagents | 2 | 109 | 530 |
+| References | 12 | 0 | 9,900 |
+| **Total** | 29 | **648** | **17,883** |
+
+About 3.6% of the kit loads up-front. A test fails if the up-front total grows past its budget. This is a size estimate, not a measured model bill. To confirm in a real session, in Claude Code run `/context` in a fresh session before and after `npx sdlc-kit --claude` and compare the "Skills" and "Slash commands" rows (only frontmatter loads up-front). Run `npx sdlc-kit --doctor` for a baseline audit.
 
 ## Development & Tests
 

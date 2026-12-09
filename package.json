@@ -33,7 +33,7 @@
     "lint": "biome check bin lib test",
     "format": "biome check --write bin lib test",
     "prepare": "npm run build",
-    "test": "npm run build && node --test dist/test/cli.test.js dist/test/cli-discovery.test.js dist/test/project-audit.test.js dist/test/issues-scanner.test.js dist/test/mcp-server.test.js dist/test/check-run.test.js dist/test/doctor.test.js dist/test/context-inspector.test.js dist/test/run-engine.test.js dist/test/tui.test.js dist/test/team-setup.test.js dist/test/app-shell.test.js dist/test/orchestrator-e2e.test.js dist/test/robustness.test.js dist/test/schemas.test.js"
+    "test": "npm run build && node --test dist/test/cli.test.js dist/test/cli-discovery.test.js dist/test/project-audit.test.js dist/test/issues-scanner.test.js dist/test/mcp-server.test.js dist/test/check-run.test.js dist/test/doctor.test.js dist/test/context-inspector.test.js dist/test/run-engine.test.js dist/test/tui.test.js dist/test/team-setup.test.js dist/test/app-shell.test.js dist/test/orchestrator-e2e.test.js dist/test/robustness.test.js dist/test/schemas.test.js dist/test/token-baseline.test.js"
   },
   "keywords": [
     "claude-code",
