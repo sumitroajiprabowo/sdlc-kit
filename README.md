@@ -380,7 +380,7 @@ Every installed file is recorded with a hash in `~/.sdlc-kit/manifest.json`. The
 
 ## Verifying the token savings yourself
 
-`npx sdlc-kit baseline` (`--json` for scripts) measures what the kit loads up-front versus on demand. Only the YAML frontmatter of each skill, command and subagent is always loaded; skill bodies, `references/` and command/agent bodies load only when invoked. Tokens are estimated as bytes / 4.
+`npx sdlc-kit baseline` (`--json` for scripts) measures what the kit loads up-front versus on demand. Only the YAML frontmatter of each skill, command and subagent is always loaded; skill bodies, `references/` and command/agent bodies load only when invoked. Tokens are estimated as bytes / 4 (the total is rounded once, so it can differ by 1 from the sum of the rows).
 
 | Part | Files | Up-front (~tokens) | Full (~tokens) |
 |------|------:|-------------------:|---------------:|

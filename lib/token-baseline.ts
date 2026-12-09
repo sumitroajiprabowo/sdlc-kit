@@ -22,16 +22,16 @@ export interface BaselineResult {
 }
 
 /** Ceiling for `alwaysTokens` of the shipped package; the budget test fails above it. */
-export const TOKEN_BASELINE_BUDGET = 780;
+export const TOKEN_BASELINE_BUDGET = 700;
 
 const BYTES_PER_TOKEN = 4;
 
-function frontmatterBytes(content: string): number {
-  if (!content.startsWith('---\n')) return 0;
-  const close = content.indexOf('\n---', 4);
-  if (close === -1) return 0;
-  const end = content.indexOf('\n', close + 1);
-  return Buffer.byteLength(content.slice(0, end === -1 ? content.length : end + 1));
+// Opening fence, optional body lines, closing fence on its own line (LF or CRLF, or end of file).
+const FRONTMATTER = /^---[ \t]*\r?\n(?:[\s\S]*?\r?\n)?---[ \t]*(?:\r?\n|$)/;
+
+export function frontmatterBytes(content: string): number {
+  const match = FRONTMATTER.exec(content);
+  return match ? Buffer.byteLength(match[0]) : 0;
 }
 
 function measureFile(root: string, rel: string, kind: BaselineKind): BaselineFile {

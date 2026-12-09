@@ -4,7 +4,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
 import { AGENT_FILES, COMMAND_FILES, SKILL_NAMES } from '../lib/manifest.js';
-import { formatTokenBaseline, measureTokenBaseline, TOKEN_BASELINE_BUDGET } from '../lib/token-baseline.js';
+import {
+  formatTokenBaseline,
+  frontmatterBytes,
+  measureTokenBaseline,
+  TOKEN_BASELINE_BUDGET,
+} from '../lib/token-baseline.js';
 
 const tmpRoots: string[] = [];
 after(() => {
@@ -64,4 +69,18 @@ test('formatTokenBaseline reports each kind and the up-front summary', () => {
   const out = formatTokenBaseline(measureTokenBaseline(fakePackage()));
   for (const kind of ['skill', 'command', 'agent', 'reference']) assert.match(out, new RegExp(kind));
   assert.match(out, /tokens loaded up-front vs/);
+});
+
+test('frontmatterBytes handles edge cases', () => {
+  const bytes = Buffer.byteLength;
+  assert.equal(frontmatterBytes('no frontmatter\n'), 0);
+  assert.equal(frontmatterBytes('---\nname: x\nnever closed\n'), 0);
+  assert.equal(frontmatterBytes('---\n---\nbody'), bytes('---\n---\n'), 'empty frontmatter');
+  assert.equal(frontmatterBytes('---\nname: x\n---'), bytes('---\nname: x\n---'), 'closing fence at EOF');
+  assert.equal(frontmatterBytes('---\r\nname: x\r\n---\r\nbody'), bytes('---\r\nname: x\r\n---\r\n'), 'CRLF');
+  assert.equal(
+    frontmatterBytes('---\nname: x\n---foo\n----\n---\nbody'),
+    bytes('---\nname: x\n---foo\n----\n---\n'),
+    'fence-like lines',
+  );
 });
