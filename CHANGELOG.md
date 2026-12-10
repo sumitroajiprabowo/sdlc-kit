@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- `agy` write-role dispatch now passes `--dangerously-skip-permissions` with `--mode accept-edits`: headless `accept-edits` denied every shell command (including allowlisted ones such as `go test`), which failed fix steps. Read-only roles (`--mode plan`) are unchanged.
+
 ## [0.16.1] - 2026-12-09
 
 ### Fixed

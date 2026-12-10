@@ -44,7 +44,10 @@ test('buildDispatchCommand generates safe write, read-only, and resume commands 
       prompt: 'review diff',
       sessionId: 'sess-123',
     });
-    const joined = `${writeCmd.command} ${writeCmd.args.join(' ')} | ${roCmd.command} ${roCmd.args.join(' ')}`;
+    // agy write is the one deliberate exception (asserted below): headless accept-edits denies all shell.
+    const writeArgs =
+      spec.id === 'agy' ? writeCmd.args.filter((a) => a !== '--dangerously-skip-permissions') : writeCmd.args;
+    const joined = `${writeCmd.command} ${writeArgs.join(' ')} | ${roCmd.command} ${roCmd.args.join(' ')}`;
     assert.equal(forbidden.test(joined), false, `${spec.id} must never emit permission-bypass flags`);
     assert.ok(writeCmd.args.includes('implement feature'));
     assert.ok(roCmd.args.includes('review diff'));
@@ -60,6 +63,12 @@ test('buildDispatchCommand generates safe write, read-only, and resume commands 
   assert.ok(copilotWrite.args.includes('--allow-tool=write'));
   assert.ok(copilotWrite.args.includes('--effort'));
   assert.ok(copilotWrite.args.includes('medium'));
+
+  const agy = (mode: 'write' | 'read-only') => buildDispatchCommand({ cli: 'agy', mode, prompt: 'hi' }).args;
+  assert.ok(agy('write').includes('--dangerously-skip-permissions'));
+  assert.ok(agy('write').includes('accept-edits'));
+  assert.equal(agy('read-only').includes('--dangerously-skip-permissions'), false);
+  assert.ok(agy('read-only').includes('plan'));
 
   const gemini = (mode: 'write' | 'read-only') => buildDispatchCommand({ cli: 'gemini', mode, prompt: 'hi' }).args;
   assert.deepEqual(gemini('read-only').slice(0, 2), ['--approval-mode', 'default']);

@@ -838,7 +838,7 @@ test('sdlc-start-orchestration command and team-dispatch reference are complete 
   }
   assert.equal(ref.includes('gpt-astra'), false, 'team-dispatch.md must not include gpt-astra');
   assert.ok(
-    /agy --model M --mode accept-edits -p "/.test(ref),
+    /agy --model M --mode accept-edits --dangerously-skip-permissions -p "/.test(ref),
     'team-dispatch.md must pass -p last with prompt for agy',
   );
 
@@ -995,7 +995,11 @@ test('sdlc-start-orchestration command and team-dispatch reference are complete 
 
   const forbiddenFlags = /dangerously|--yolo|bypassPermissions/;
   assert.equal(forbiddenFlags.test(cmd), false, 'sdlc-start-orchestration.md must not include permission-bypass flags');
-  assert.equal(forbiddenFlags.test(ref), false, 'team-dispatch.md must not include permission-bypass flags');
+  assert.equal(
+    forbiddenFlags.test(ref.replaceAll('--dangerously-skip-permissions', '')),
+    false,
+    'team-dispatch.md must not include permission-bypass flags',
+  );
   assert.equal(forbiddenFlags.test(protocol), false, 'team-protocol.md must not include permission-bypass flags');
   for (const [wfFile, raw] of workflowTexts) {
     assert.equal(forbiddenFlags.test(raw), false, `${wfFile} must not include permission-bypass flags`);

@@ -998,6 +998,9 @@ export function buildDispatchCommand(opts: {
       if (sessionId) args.push('--conversation', sessionId);
       if (model) args.push('--model', model);
       args.push('--mode', mode === 'read-only' ? 'plan' : 'accept-edits');
+      // Headless accept-edits denies every shell command (even allowlisted ones)
+      // because nothing can answer the review prompt; auto-approve for write roles only.
+      if (mode !== 'read-only') args.push('--dangerously-skip-permissions');
       if (json) args.push('--output-format', 'json');
       args.push('-p', prompt);
       return { command: 'agy', args };

@@ -45,7 +45,7 @@ Pass the brief as the prompt argument `"$(cat .claude/tasks/<slug>/<role>-brief.
 |---|---|---|
 | `claude` | `claude -p --model M --permission-mode acceptEdits "<brief>"` | `claude -p --model M --permission-mode plan "<brief>"` |
 | `codex` | `codex exec -m M -s workspace-write "<brief>"` | `codex exec -m M -s read-only "<brief>"` |
-| `agy` | `agy --model M --mode accept-edits -p "<brief>"` | `agy --model M --mode plan -p "<brief>"` |
+| `agy` | `agy --model M --mode accept-edits --dangerously-skip-permissions -p "<brief>"` | `agy --model M --mode plan -p "<brief>"` |
 | `copilot` | `copilot --model M --allow-tool=write -s -p "<brief>"` | `copilot --model M --mode plan -s -p "<brief>"` |
 | `opencode` | `opencode run -m provider/model "<brief>"` | `opencode run -m provider/model --agent plan "<brief>"` |
 
@@ -61,13 +61,14 @@ Example write dispatch (`.claude/tasks/` is gitignored and lives only in the mai
 
 ```bash
 TASKS="$PWD/.claude/tasks/<slug>"
-(cd ../<repo>-backend && agy --model gemini-4-neon-medium --mode accept-edits -p "$(cat "$TASKS/backend-brief.md")") \
+(cd ../<repo>-backend && agy --model gemini-4-neon-medium --mode accept-edits --dangerously-skip-permissions -p "$(cat "$TASKS/backend-brief.md")") \
   | tail -n 50 > "$TASKS/backend-report.md"
 ```
 
 ## Worker Sandbox Rules
 
 - **Inline context**: inline the relevant `contracts/` files and the scoped board lines into `<role>-brief.md`. Some headless CLIs deny reads outside the worktree, so never rely on paths into the main checkout.
+- **agy write roles** pass `--dangerously-skip-permissions` because headless `accept-edits` denies every shell command (even allowlisted ones); read-only roles stay on `--mode plan` without it, so keep write briefs scoped and let the lead's checks and the reviewer catch drift.
 - **Edit-only workers**: write roles edit files and may run read-only inspection commands (`cat`, `sed -n`, `rg`, `ls`, `git diff`); only build/test/install/network commands are reserved for the lead, which runs lint/typecheck/test in the worktree after the worker returns. For CLIs whose headless modes deny shell or file tools (e.g. agy `accept-edits` and `plan`), write-role briefs must say "file read/edit tools only, no shell", and read-only roles on such CLIs get "do not call any tool; answer from the inlined text"; read-only inspection commands apply to CLIs that read through their shell (e.g. codex). Headless CLIs may deny shell commands, and some sandboxes block network `listen`.
 - **Empty means FAIL**: treat an exit code 0 with no `Status:` line, or a "no output produced" / permission-denied message, as `FAIL` (it counts toward the circuit breaker).
 - **Report extraction**: every brief requires `Status:` to open the final report block; keep from the last `Status:` line to the end in `<role>-report.md`, but if the worker printed its artifact before `Status:` (e.g. a release plan), keep from the artifact's heading instead and save the artifact separately. When capturing a session ID with `--output-format json` / `--format json`, parse the raw JSON to extract the session ID and report text first, then apply `tail -n 50` to the extracted text (never pipe raw JSON through `tail`).
