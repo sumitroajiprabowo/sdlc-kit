@@ -24,15 +24,7 @@ export { type DoctorCheck, type DoctorResult, runDoctor } from './doctor.js';
 export { AGENT_FILES, COMMAND_FILES, DEFAULT_PACKAGE_ROOT, SKILL_NAMES } from './manifest.js';
 
 export type Target =
-  | 'claude'
-  | 'codex'
-  | 'antigravity'
-  | 'cursor'
-  | 'opencode'
-  | 'copilot'
-  | 'gemini'
-  | 'local'
-  | 'project';
+  'claude' | 'codex' | 'antigravity' | 'cursor' | 'opencode' | 'copilot' | 'gemini' | 'local' | 'project';
 type CommandTarget = 'claude' | 'cursor' | 'opencode' | 'copilot' | 'gemini';
 
 export interface InstallerOptions {
