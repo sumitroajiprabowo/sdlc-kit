@@ -225,6 +225,14 @@ test('checkRun handles malformed inputs and error branches cleanly', () => {
   assert.ok(errRes.errors.some((e) => e.includes('unknown workflow')));
   assert.ok(errRes.errors.some((e) => e.includes('must be an object')));
   assert.ok(errRes.errors.some((e) => e.includes('invalid status')));
+
+  // The engine itself writes `blocked`; check-run must accept it.
+  fs.writeFileSync(
+    path.join(taskDir, 'run.json'),
+    JSON.stringify({ workflow: '../feature', steps: { clarify: { status: 'blocked', attempts: 1 } } }),
+  );
+  const blockedRes = checkRun(taskDir, { homeDir: home });
+  assert.ok(!blockedRes.errors.some((e) => e.includes('invalid status')));
   assert.ok(errRes.errors.some((e) => e.includes('attempts must be an integer >= 0')));
   assert.ok(errRes.errors.some((e) => e.includes('"sessions" must be an object')));
   assert.ok(errRes.errors.some((e) => e.includes('sendbacks[0] must be an object')));

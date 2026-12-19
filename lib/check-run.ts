@@ -42,7 +42,7 @@ export interface WorkflowDef {
 export const ALLOWED_STEP_TYPES: ReadonlySet<string> = new Set(['agent', 'script', 'gate']);
 export const JOIN_MODES: ReadonlySet<string> = new Set(['all_success', 'any_success']);
 
-const ALLOWED_STATUSES = new Set(['pending', 'running', 'done', 'failed', 'waiting-gate', 'skipped']);
+const ALLOWED_STATUSES = new Set(['pending', 'running', 'done', 'failed', 'blocked', 'waiting-gate', 'skipped']);
 
 const ALLOWED_BOARD_TYPES = new Set([
   'QUESTION',
