@@ -5,6 +5,7 @@ import path from 'node:path';
 import {
   checkRun,
   computeRoleFingerprints,
+  findSeparationViolations,
   isNonWriteRole,
   isReadOnlyRole,
   isSafeRelativeArtifact,
@@ -96,6 +97,13 @@ function loadValidatedWorkflow(packageRoot: string, taskDir: string, workflowNam
   return byId;
 }
 
+/** Refuse to start or continue a run whose roster breaks separation of duties, so the gate does not fail late. */
+function assertSeparationOfDuties(roster: Map<string, RosterRole> | null): void {
+  if (!roster) return;
+  const violations = findSeparationViolations(roster);
+  if (violations.length > 0) throw new Error(`team.json: ${violations.join('; team.json: ')}`);
+}
+
 /**
  * Initialize a new orchestration task workspace (run.json, board.md, contracts/).
  */
@@ -119,6 +127,7 @@ export function initRun(
   const rosterErrors: string[] = [];
   const roster = loadRoster(taskDir, homeDir, rosterErrors, opts.rosterPath);
   if (rosterErrors.length > 0) throw new Error(rosterErrors.join('; '));
+  assertSeparationOfDuties(roster);
 
   const skipRoles = [...new Set(opts.skipRoles ?? [])];
   for (const role of skipRoles) {
@@ -1180,6 +1189,7 @@ export async function runStepAsync(
   const rosterErrors: string[] = [];
   const roster = loadRoster(taskDir, homeDir, rosterErrors, opts.rosterPath, opts.cwd ?? process.cwd());
   if (rosterErrors.length > 0) throw new Error(rosterErrors.join('; '));
+  assertSeparationOfDuties(roster);
 
   const prompt = fs.existsSync(briefPath) ? fs.readFileSync(briefPath, 'utf8') : `Execute workflow step "${stepId}".`;
   const timeoutMs = opts.timeoutMs ?? 300_000;

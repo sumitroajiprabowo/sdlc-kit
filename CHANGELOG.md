@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Fixed
+
+- `--init-run` and `--run-step` / `--run-all` now refuse a `team.json` that breaks separation of duties (for example `qa` and `reviewer` on the same CLI+model), instead of failing only at `--approve-gate` after all the work is done. The error names the fix: give the reviewer a different CLI or model (`sdlc-kit team --role <role>`). `--force` does not bypass it.
+- `--run-status` now prints the text of each validation error as `[ERROR] ...`, not only the error count.
+
 ## [0.16.2] - 2026-12-10
 
 ### Fixed

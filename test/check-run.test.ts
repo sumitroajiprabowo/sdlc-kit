@@ -166,6 +166,7 @@ test('checkRun enforces separation of duties, CONTRACT routing, and session role
 
   const res = checkRun(taskDir, { homeDir: home });
   assert.ok(res.errors.some((e) => e.includes('separation of duties') && e.includes('backend')));
+  assert.ok(res.errors.some((e) => e.includes('sdlc-kit team --role reviewer')));
   assert.equal(
     res.errors.some((e) => e.includes('frontend')),
     false,
