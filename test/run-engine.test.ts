@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -238,6 +238,31 @@ test('runScriptStep captures logs, handles failures/timeouts, and getRunStatus c
   assert.equal(status.workflow, 'hotfix');
   assert.ok(status.readySteps.includes('reproduce'));
   assert.ok(status.totals.durationMs >= 0);
+});
+
+test('--run-status prints the text of each validation error', () => {
+  const cliPath = path.join(DEFAULT_PACKAGE_ROOT, 'dist/bin/cli.js');
+  const proj = makeTempDir('sdlc-re-status-err-');
+  const taskDir = path.join(proj, '.claude', 'tasks', 't');
+  const env = { ...process.env, HOME: proj, USERPROFILE: proj };
+  fs.mkdirSync(path.join(proj, '.sdlc'), { recursive: true });
+  fs.writeFileSync(
+    path.join(proj, '.sdlc', 'team.json'),
+    JSON.stringify({
+      roles: {
+        qa: { cli: 'codex', model: 'm1', paths: ['test/'] },
+        reviewer: { cli: 'codex', model: 'm1' },
+      },
+    }),
+  );
+  execFileSync(process.execPath, [cliPath, '--init-run', taskDir, '--workflow', 'hotfix'], {
+    encoding: 'utf8',
+    env,
+    cwd: proj,
+  });
+  const res = spawnSync(process.execPath, [cliPath, '--run-status', taskDir], { encoding: 'utf8', env, cwd: proj });
+  assert.equal(res.status, 1);
+  assert.ok(res.stdout.includes('[ERROR] team.json: separation of duties'), res.stdout);
 });
 
 test('CLI subprocess smoke for --inspect, --init-run, --prepare-step, --rerun-from, --run-status', () => {
