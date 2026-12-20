@@ -240,29 +240,63 @@ test('runScriptStep captures logs, handles failures/timeouts, and getRunStatus c
   assert.ok(status.totals.durationMs >= 0);
 });
 
+const SHARED_MODEL_ROLES = {
+  qa: { cli: 'codex', model: 'm1', paths: ['test/'] },
+  reviewer: { cli: 'codex', model: 'm1' },
+};
+
 test('--run-status prints the text of each validation error', () => {
   const cliPath = path.join(DEFAULT_PACKAGE_ROOT, 'dist/bin/cli.js');
   const proj = makeTempDir('sdlc-re-status-err-');
   const taskDir = path.join(proj, '.claude', 'tasks', 't');
   const env = { ...process.env, HOME: proj, USERPROFILE: proj };
   fs.mkdirSync(path.join(proj, '.sdlc'), { recursive: true });
-  fs.writeFileSync(
-    path.join(proj, '.sdlc', 'team.json'),
-    JSON.stringify({
-      roles: {
-        qa: { cli: 'codex', model: 'm1', paths: ['test/'] },
-        reviewer: { cli: 'codex', model: 'm1' },
-      },
-    }),
-  );
+  const teamPath = path.join(proj, '.sdlc', 'team.json');
+  fs.writeFileSync(teamPath, JSON.stringify({ roles: { qa: { cli: 'codex', model: 'm1', paths: ['test/'] } } }));
   execFileSync(process.execPath, [cliPath, '--init-run', taskDir, '--workflow', 'hotfix'], {
     encoding: 'utf8',
     env,
     cwd: proj,
   });
+  fs.writeFileSync(teamPath, JSON.stringify({ roles: SHARED_MODEL_ROLES }));
   const res = spawnSync(process.execPath, [cliPath, '--run-status', taskDir], { encoding: 'utf8', env, cwd: proj });
   assert.equal(res.status, 1);
   assert.ok(res.stdout.includes('[ERROR] team.json: separation of duties'), res.stdout);
+});
+
+test('--init-run refuses a roster that breaks separation of duties and writes no run.json', () => {
+  const cliPath = path.join(DEFAULT_PACKAGE_ROOT, 'dist/bin/cli.js');
+  const proj = makeTempDir('sdlc-re-init-sod-');
+  const taskDir = path.join(proj, '.claude', 'tasks', 't');
+  const env = { ...process.env, HOME: proj, USERPROFILE: proj };
+  fs.mkdirSync(path.join(proj, '.sdlc'), { recursive: true });
+  fs.writeFileSync(path.join(proj, '.sdlc', 'team.json'), JSON.stringify({ roles: SHARED_MODEL_ROLES }));
+  const res = spawnSync(process.execPath, [cliPath, '--init-run', taskDir, '--workflow', 'hotfix', '--force'], {
+    encoding: 'utf8',
+    env,
+    cwd: proj,
+  });
+  assert.equal(res.status, 1);
+  assert.match(res.stderr + res.stdout, /separation of duties: "reviewer" shares codex\/m1 with write role "qa"/);
+  assert.match(res.stderr + res.stdout, /sdlc-kit team --role reviewer/);
+  assert.equal(fs.existsSync(path.join(taskDir, 'run.json')), false);
+});
+
+test('runStepAsync refuses to dispatch when team.json later breaks separation of duties', async () => {
+  const { taskDir } = writeTask([{ id: 'impl', type: 'agent', role: 'qa' }], SHARED_MODEL_ROLES);
+  let dispatched = 0;
+  await assert.rejects(
+    runStepAsync(taskDir, 'impl', {
+      cwd: path.join(taskDir, '..', '..', '..'),
+      homeDir: path.join(taskDir, '..', '..', '..'),
+      asyncRunner: async () => {
+        dispatched += 1;
+        return okRun();
+      },
+    }),
+    /separation of duties/,
+  );
+  assert.equal(dispatched, 0);
 });
 
 test('CLI subprocess smoke for --inspect, --init-run, --prepare-step, --rerun-from, --run-status', () => {

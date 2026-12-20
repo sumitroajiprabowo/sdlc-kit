@@ -151,7 +151,7 @@ export function findSeparationViolations(roster: Map<string, RosterRole>): strin
     for (const writer of writeRoles) {
       if (writer.cli === cli && writer.model === model) {
         violations.push(
-          `separation of duties: "${reviewRole}" shares ${cli}/${model} with write role "${writer.role}"`,
+          `separation of duties: "${reviewRole}" shares ${cli}/${model} with write role "${writer.role}" (give "${reviewRole}" a different CLI or model in team.json, e.g. sdlc-kit team --role ${reviewRole})`,
         );
       }
     }
