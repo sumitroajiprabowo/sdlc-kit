@@ -1034,6 +1034,39 @@ test('a timed-out panelist records timedOut on the panel step', async () => {
   assert.equal(JSON.parse(fs.readFileSync(path.join(taskDir, 'run.json'), 'utf8')).steps.review.timedOut, true);
 });
 
+test('prepareStep hands read-only roles the log of the script step they need, and write roles nothing', () => {
+  const roles = {
+    reviewer: { cli: 'codex', model: 'gpt-6.2-astra', enabled: true },
+    frontend: { cli: 'agy', model: 'gemini-4-neon-high', enabled: true },
+  };
+  const { proj, taskDir } = writeTask(
+    [
+      { id: 'checks', type: 'script', run: 'node -e ""' },
+      { id: 'review', type: 'agent', role: 'reviewer', needs: ['checks'] },
+      { id: 'fix', type: 'agent', role: 'frontend', needs: ['checks'] },
+    ],
+    roles,
+  );
+  const lines = Array.from({ length: 60 }, (_, i) => `check line ${i}`);
+  fs.writeFileSync(path.join(taskDir, 'checks.log'), `${lines.join('\n')}\n`);
+  const run = JSON.parse(fs.readFileSync(path.join(taskDir, 'run.json'), 'utf8'));
+  run.steps = { checks: { status: 'done', attempts: 1 } };
+  fs.writeFileSync(path.join(taskDir, 'run.json'), JSON.stringify(run));
+
+  const review = fs.readFileSync(prepareStep(taskDir, 'review', { homeDir: proj }).briefPath, 'utf8');
+  assert.match(review, /## Check Results/);
+  assert.match(review, /### checks \(status: done, last 40 lines of checks\.log\)/);
+  assert.ok(review.includes('check line 59'));
+  assert.equal(review.includes('check line 5\n'), false);
+
+  const fix = fs.readFileSync(prepareStep(taskDir, 'fix', { homeDir: proj }).briefPath, 'utf8');
+  assert.equal(fix.includes('## Check Results'), false);
+
+  fs.rmSync(path.join(taskDir, 'checks.log'));
+  const noLog = fs.readFileSync(prepareStep(taskDir, 'review', { homeDir: proj }).briefPath, 'utf8');
+  assert.equal(noLog.includes('## Check Results'), false);
+});
+
 test('agent steps write <step>.log with raw stderr', async () => {
   const { proj, taskDir } = writeTask([{ id: 'plan', type: 'agent', role: 'tech-lead' }], {
     'tech-lead': { cli: 'claude', model: 'opus', enabled: true },
