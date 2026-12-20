@@ -506,6 +506,9 @@ async function main(): Promise<void> {
         console.log(`  - ${id}: ${st.status} [attempts=${st.attempts}]${dur}`);
       }
       console.log(`Ready: ${status.readySteps.length > 0 ? status.readySteps.join(', ') : '(none)'}`);
+      for (const err of status.errors) {
+        console.log(`  [ERROR] ${err}`);
+      }
       for (const dissent of status.dissents) {
         console.log(`  [DISSENT] ${dissent}`);
       }
