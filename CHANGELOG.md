@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Fixed
+
+- Briefs for read-only roles (`reviewer`, `security`) now include a `## Check Results` section with the status and the last 40 lines of the log of each script step they depend on (for example `checks.log`). These roles run in a read-only sandbox where build tools such as Nuxt and Vitest cannot write their cache, so they used to report `BLOCKED` instead of seeing the lead's results.
+
 ## [0.16.3] - 2026-12-20
 
 ### Fixed

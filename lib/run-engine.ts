@@ -196,6 +196,8 @@ function readBudgetConfig(taskDir: string, homeDir: string, rosterPath?: string)
   return maxCostUsd !== undefined ? { maxCostUsd } : undefined;
 }
 
+const CHECK_LOG_TAIL_LINES = 40;
+
 /**
  * Record artifact baselines and generate a scoped, fresh-context brief for a workflow step.
  */
@@ -278,6 +280,25 @@ export function prepareStep(
   const boardSection = scopedLines.length > 0 ? scopedLines.join('\n') : '(no scoped messages)';
   const contractsSection = contractBlocks.length > 0 ? contractBlocks.join('\n\n') : '(none)';
 
+  // Read-only roles run in a sandbox that cannot execute the project's own checks (build tools
+  // write caches and generated files). Hand them the result of the lead's script steps instead.
+  const checkSections: string[] = [];
+  if (step.role && step.role !== 'panel' && isReadOnlyRole(step.role)) {
+    for (const depId of step.needs ?? []) {
+      const dep = byId.get(depId);
+      if (dep?.type !== 'script') continue;
+      const logPath = path.join(taskDir, `${depId}.log`);
+      if (!fs.existsSync(logPath)) continue;
+      const tail = fs.readFileSync(logPath, 'utf8').split(/\r?\n/).slice(-CHECK_LOG_TAIL_LINES).join('\n');
+      checkSections.push(
+        `### ${depId} (status: ${state.steps[depId]?.status ?? 'unknown'}, last ${CHECK_LOG_TAIL_LINES} lines of ${depId}.log)`,
+        '```text',
+        tail.trim() || '(empty log)',
+        '```',
+      );
+    }
+  }
+
   const brief = [
     `# Brief: ${stepId} (role: ${step.role ?? step.type})`,
     '',
@@ -292,6 +313,14 @@ export function prepareStep(
     '## Contracts',
     contractsSection,
     '',
+    ...(checkSections.length > 0
+      ? [
+          '## Check Results',
+          'The lead already ran these steps with write access. Treat them as authoritative; do not re-run them, and do not report BLOCKED because your sandbox is read-only.',
+          ...checkSections,
+          '',
+        ]
+      : []),
     '## Message Enum (use verbatim)',
     '```text',
     MESSAGE_ENUM_BLOCK,
