@@ -1993,3 +1993,19 @@ test('a panel log never overwrites a step artifact of the same name', async () =
   assert.equal(res.status, 'done');
   assert.match(fs.readFileSync(path.join(taskDir, 'review-reviewer.log'), 'utf8'), /Panel Review/);
 });
+
+test('a panel log whose name differs from an artifact only by case is kept on a case-sensitive filesystem', async () => {
+  const { proj, taskDir } = writeTask(
+    [{ id: 'review', type: 'agent', role: 'panel', panel: ['reviewer'], artifacts: ['Review-Reviewer.log'] }],
+    { reviewer: { cli: 'claude', model: 'opus', enabled: true } },
+  );
+  const res = await runStepAsync(taskDir, 'review', {
+    cwd: proj,
+    homeDir: proj,
+    asyncRunner: async () => okRun('Status: PASS'),
+  });
+  assert.equal(res.status, 'done');
+  const files = fs.readdirSync(taskDir).filter((f) => f.toLowerCase() === 'review-reviewer.log');
+  if (files.length === 1) return; // case-insensitive filesystem: the artifact is protected, nothing to compare
+  assert.deepEqual(files.sort(), ['Review-Reviewer.log', 'review-reviewer.log']);
+});

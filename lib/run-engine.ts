@@ -98,6 +98,19 @@ function sleepSync(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
+/** Probe whether `dir` sits on a case-insensitive filesystem (e.g. default macOS APFS). */
+function isCaseInsensitiveDir(dir: string): boolean {
+  const probe = path.join(dir, `.case-probe-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
+  try {
+    fs.writeFileSync(probe, '');
+    return fs.existsSync(probe.replace(/case-probe/, 'CASE-PROBE'));
+  } catch {
+    return false;
+  } finally {
+    fs.rmSync(probe, { force: true });
+  }
+}
+
 /** Whether the `pid-random` owner token names a process that is still running (unparsable tokens count as dead). */
 function ownerAlive(token: string): boolean {
   const pid = Number.parseInt(token, 10);
@@ -1694,9 +1707,12 @@ async function runStepClaimed(
 
     // allSettled: every panelist finishes first, and one that cannot be dispatched fails only its own section.
     const ownFiles = [step.artifacts?.[0] ?? '', `${stepId}-report.md`, ...(step.artifacts ?? [])].map((f) =>
-      path.join(taskDir, f).toLowerCase(),
+      path.join(taskDir, f),
     );
-    const logCollides = (logPath: string): boolean => ownFiles.includes(logPath.toLowerCase());
+    // Names differing only by case collide only when this directory's filesystem ignores case.
+    const caseInsensitive = isCaseInsensitiveDir(taskDir);
+    const logCollides = (logPath: string): boolean =>
+      ownFiles.some((f) => f === logPath || (caseInsensitive && f.toLowerCase() === logPath.toLowerCase()));
     for (const [index, result] of settled.entries()) {
       if (result.status === 'rejected') {
         const member = activeMembers[index] as string;
