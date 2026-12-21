@@ -1321,3 +1321,12 @@ test('--optimize does not activate an unmanaged statusline script and ignores no
   runInstall({ targets: ['claude'], optimize: true, homeDir: home2 });
   assert.equal(fs.readFileSync(path.join(home2, '.claude', 'settings.json'), 'utf8'), '[]\n');
 });
+
+test('bare uninstall also removes a local-only install', () => {
+  const home = makeTempDir('sdlc-kit-local-bare-');
+  runInstall({ targets: ['local'], homeDir: home });
+  const prompt = path.join(home, '.sdlc-kit', 'LOCAL_PROMPT.md');
+  assert.ok(fs.existsSync(prompt));
+  runInstall({ uninstall: true, homeDir: home });
+  assert.equal(fs.existsSync(prompt), false);
+});

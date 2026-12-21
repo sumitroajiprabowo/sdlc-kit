@@ -1015,7 +1015,16 @@ export function runInstall(options: RunOptions = {}): RunResult {
   const optimize = Boolean(options.optimize);
   const includeOrchestrator = options.includeOrchestrator ?? true;
 
-  const targets = options.targets && options.targets.length > 0 ? options.targets : detectTargets(homeDir);
+  const targets: Target[] = options.targets && options.targets.length > 0 ? options.targets : detectTargets(homeDir);
+  // A bare uninstall must also remove a local-prompt install, which detection cannot see.
+  if (
+    uninstall &&
+    !(options.targets && options.targets.length > 0) &&
+    !targets.includes('local') &&
+    fs.existsSync(path.join(homeDir, LOCAL_PROMPT_NAME))
+  ) {
+    targets.push('local');
+  }
 
   const skillNames = includeOrchestrator ? SKILL_NAMES : ['sdlc-workflow'];
   const ctx: Context = {
