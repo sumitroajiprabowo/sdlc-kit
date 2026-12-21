@@ -513,7 +513,13 @@ test('parseArgs supports short subcommands and CLI --detect-clis reports 12 agen
   assert.equal(parseArgs(['inspect']).inspect, true);
 
   const cliPath = path.join(DEFAULT_PACKAGE_ROOT, 'dist', 'bin', 'cli.js');
-  const out = execFileSync(process.execPath, [cliPath, '--detect-clis'], { encoding: 'utf8' });
+  const isoHome = fs.mkdtempSync(path.join(os.tmpdir(), 'sdlc-kit-detect-home-'));
+  after(() => fs.rmSync(isoHome, { recursive: true, force: true }));
+  const out = execFileSync(process.execPath, [cliPath, '--detect-clis'], {
+    encoding: 'utf8',
+    cwd: isoHome,
+    env: { ...process.env, HOME: isoHome, USERPROFILE: isoHome },
+  });
   const json = JSON.parse(out) as { clis: Array<DetectedCli & { modelOptions?: unknown[] }> };
   assert.equal(json.clis.length, 12);
   for (const id of ['copilot', 'gemini', 'aider', 'goose', 'cline', 'roo', 'plandex', 'amp']) {

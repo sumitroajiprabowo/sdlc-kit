@@ -367,7 +367,12 @@ test('commands include size routing, spec approval gate, and stage resume state'
 
 test('CLI subprocess --doctor smoke test', () => {
   const cliPath = path.join(DEFAULT_PACKAGE_ROOT, 'dist/bin/cli.js');
-  const out = execFileSync(process.execPath, [cliPath, '--doctor'], { encoding: 'utf8' });
+  const home = makeTempDir('sdlc-kit-doctor-smoke-');
+  const out = execFileSync(process.execPath, [cliPath, '--doctor'], {
+    encoding: 'utf8',
+    cwd: home,
+    env: { ...process.env, HOME: home, USERPROFILE: home },
+  });
   assert.ok(out.includes('sdlc-kit --doctor'));
   assert.ok(out.includes('Summary:'));
 });
