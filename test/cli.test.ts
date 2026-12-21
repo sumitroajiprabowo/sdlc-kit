@@ -335,6 +335,8 @@ test('installed statusline runs with plain node (no bash or jq) and handles bad 
   assert.ok(out.includes('Sonnet'));
   assert.ok(out.includes('~'));
   assert.equal(out.includes('$'), false);
+  assert.doesNotThrow(() => run('null'));
+  assert.doesNotThrow(() => run('[1]'));
   assert.ok(run(JSON.stringify({ context_window: { used_percentage: 90 } })).includes('/sdlc-handoff & /clear!'));
 
   const withMetrics = run(

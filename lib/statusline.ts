@@ -32,7 +32,8 @@ function fmtTokens(n: number): string {
 function render(raw: string): string {
   let data: StatusInput = {};
   try {
-    data = JSON.parse(raw || '{}') as StatusInput;
+    const parsed: unknown = JSON.parse(raw || '{}');
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) data = parsed as StatusInput;
   } catch {
     // malformed input: fall through to an empty status line
   }
