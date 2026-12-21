@@ -927,6 +927,8 @@ export function getRunStatus(
   for (const [id, step] of byId.entries()) {
     const cur = state.steps[id];
     if (cur?.status !== 'pending') continue;
+    // A step another worker is already running must not be scheduled a second time.
+    if (cur.claim && Date.now() - cur.claim.at < cur.claim.ttlMs) continue;
     if (!matchesWhenCondition(step, state.steps as unknown as Record<string, unknown>)) continue;
     if (unmetPrerequisites(id, state, byId).length > 0) continue;
     readySteps.push(id);

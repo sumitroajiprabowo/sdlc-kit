@@ -1816,3 +1816,15 @@ test('a direct step retry keeps the spend of the failed attempt', async () => {
   assert.equal(run.carriedCostUsd, 0.5);
   assert.equal(getRunStatus(taskDir, { homeDir: proj }).totals.costUsd, 1);
 });
+
+test('a step holding a fresh claim is not offered as ready', () => {
+  const { taskDir } = writeTask([{ id: 'checks', type: 'script', run: 'node -e ""' }]);
+  const runPath = path.join(taskDir, 'run.json');
+  const state = JSON.parse(fs.readFileSync(runPath, 'utf8'));
+  state.steps.checks = { status: 'pending', attempts: 0, claim: { id: 'w1', at: Date.now(), ttlMs: 60_000 } };
+  fs.writeFileSync(runPath, JSON.stringify(state));
+  assert.deepEqual(getRunStatus(taskDir, {}).readySteps, []);
+  state.steps.checks.claim.at = Date.now() - 120_000;
+  fs.writeFileSync(runPath, JSON.stringify(state));
+  assert.deepEqual(getRunStatus(taskDir, {}).readySteps, ['checks']);
+});
