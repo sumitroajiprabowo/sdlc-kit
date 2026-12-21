@@ -56,7 +56,7 @@ export function runDoctor(
     ['antigravity', path.join(homeDir, '.agents/skills/sdlc-workflow/SKILL.md')],
     ['cursor', path.join(homeDir, '.cursor/skills/sdlc-workflow/SKILL.md')],
     ['antigravity', path.join(homeDir, '.gemini/config/skills/sdlc-start/SKILL.md')],
-    ['gemini', path.join(homeDir, '.gemini/commands/sdlc-start.md')],
+    ['gemini', path.join(homeDir, '.gemini/commands/sdlc-start.toml')],
     ['copilot', path.join(homeDir, '.copilot/commands/sdlc-start.md')],
     ['opencode', path.join(homeDir, '.config/opencode/commands/sdlc-start.md')],
     ['opencode', path.join(homeDir, '.config/opencode/skills/sdlc-workflow/SKILL.md')],
@@ -154,7 +154,9 @@ export function runDoctor(
   }
   const geminiCmdDir = path.join(homeDir, '.gemini', 'commands');
   if (fs.existsSync(geminiCmdDir)) {
-    const geminiCount = COMMAND_FILES.filter((f) => fs.existsSync(path.join(geminiCmdDir, f))).length;
+    const geminiCount = COMMAND_FILES.filter((f) =>
+      fs.existsSync(path.join(geminiCmdDir, f.replace(/\.md$/, '.toml'))),
+    ).length;
     add(
       geminiCount === COMMAND_FILES.length ? 'OK' : 'WARN',
       'gemini-commands',

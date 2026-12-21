@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - TUI truncation is code-point safe and non-ASCII input is accepted (#90 C-L3, C-L4).
 - MCP server rejects oversized and malformed frames (#91 C-L7).
 - Cockpit: quote-aware argument parsing, non-zero exit for failing piped sessions, piped answers for `/team` and `/refresh`, slash-only history merged on save with mode 0600 (#89 C-M9, C-M10, C-M16, C-L2).
+- Gemini CLI commands install as TOML (`description`, `prompt`, `{{args}}`) in `~/.gemini/commands/`, migrating old kit-owned `.md` files; doctor counts `.toml` (#86 E-M1).
 - Doctor honors gitignore negation order (#87 B-M16).
 - Bare `--uninstall` also removes a local-only install (#86 B-L1).
 - QA/ship guidance now says to use `set -o pipefail` so `| tail` does not mask a failing gate (#97 E-M4).

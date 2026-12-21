@@ -1302,13 +1302,13 @@ test('--copilot and --gemini install and uninstall skills & commands cleanly', (
   runInstall({ targets: ['copilot', 'gemini'], homeDir: home });
   assert.ok(fs.existsSync(path.join(home, '.agents/skills/sdlc-workflow/SKILL.md')));
   assert.ok(fs.existsSync(path.join(home, '.copilot/commands/sdlc-start.md')));
-  assert.ok(fs.existsSync(path.join(home, '.gemini/commands/sdlc-start.md')));
+  assert.ok(fs.existsSync(path.join(home, '.gemini/commands/sdlc-start.toml')));
   assert.equal(runDoctor({ homeDir: home, cwd: home }).checks.find((c) => c.area === 'copilot-commands')?.level, 'OK');
   assert.equal(runDoctor({ homeDir: home, cwd: home }).checks.find((c) => c.area === 'gemini-commands')?.level, 'OK');
 
   runInstall({ targets: ['copilot', 'gemini'], uninstall: true, homeDir: home });
   assert.equal(fs.existsSync(path.join(home, '.copilot/commands/sdlc-start.md')), false);
-  assert.equal(fs.existsSync(path.join(home, '.gemini/commands/sdlc-start.md')), false);
+  assert.equal(fs.existsSync(path.join(home, '.gemini/commands/sdlc-start.toml')), false);
 });
 
 test('--optimize does not activate an unmanaged statusline script and ignores non-object settings', () => {
@@ -1350,4 +1350,27 @@ test('manifest lists equal the shipped files on disk', () => {
   );
   const skills = listDir('skills').filter((d) => fs.existsSync(path.join(root, 'skills', d, 'SKILL.md')));
   assert.deepEqual(skills, [...SKILL_NAMES].sort());
+});
+
+test('gemini commands are TOML with {{args}} and old kit-owned markdown is migrated away', () => {
+  const home = makeTempDir('sdlc-kit-gem-toml-');
+  const dir = path.join(home, '.gemini/commands');
+  fs.mkdirSync(dir, { recursive: true });
+  runInstall({ targets: ['gemini'], homeDir: home });
+  const toml = fs.readFileSync(path.join(dir, 'sdlc-start.toml'), 'utf8');
+  assert.match(toml, /^description = ".+"\nprompt = """\n/);
+  assert.ok(toml.includes('{{args}}'));
+  assert.ok(!toml.includes('$ARGUMENTS'));
+  assert.ok(toml.trimEnd().endsWith('"""'));
+
+  // Simulate a 0.17.0 install: a recorded markdown command.
+  const legacy = path.join(dir, 'sdlc-start.md');
+  fs.writeFileSync(legacy, 'old');
+  const manifestPath = path.join(home, '.sdlc-kit', 'manifest.json');
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  manifest.files[legacy] = crypto.createHash('sha256').update('old').digest('hex');
+  fs.writeFileSync(manifestPath, JSON.stringify(manifest));
+  runInstall({ targets: ['gemini'], homeDir: home });
+  assert.equal(fs.existsSync(legacy), false);
+  assert.ok(fs.existsSync(path.join(dir, 'sdlc-start.toml')));
 });

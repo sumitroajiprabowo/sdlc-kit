@@ -180,6 +180,22 @@ export function antigravitySkillFromCommand(markdown: string, name: string): str
   return skillFromCommand(markdown, name, '/', 'disable-model-invocation: true\n');
 }
 
+/** Convert a slash-command markdown file into a Gemini CLI custom command (TOML, `{{args}}`). */
+export function geminiCommandFromCommand(markdown: string, name: string): string {
+  const text = markdown.replace(/\r\n/g, '\n');
+  const m = text.match(/^---\n([\s\S]*?)\n---\n?([\s\S]*)$/);
+  const front = m?.[1] ?? '';
+  const body = m?.[2] ?? text;
+  const raw = front.match(/^description:\s*(.+)$/m)?.[1]?.trim() ?? name;
+  const description = raw.replace(/^(["'])([\s\S]*)\1$/, '$2');
+  const prompt = body
+    .replace(/^\n+/, '')
+    .replace(/`\$ARGUMENTS`|\$ARGUMENTS/g, '{{args}}')
+    .replace(/\\/g, '\\\\')
+    .replace(/"""/g, '""\\"');
+  return `description = ${JSON.stringify(description)}\nprompt = """\n${prompt}"""\n`;
+}
+
 const CLAUDE_OPTIMIZE_ENV: Record<string, string> = {
   CLAUDE_CODE_SUBAGENT_MODEL: 'sonnet',
   CLAUDE_CODE_DISABLE_1M_CONTEXT: '1',
@@ -998,7 +1014,9 @@ function isSharedSkillTargetInstalled(homeDir: string, target: (typeof SHARED_SK
     return COMMAND_FILES.some((f) => fs.existsSync(path.join(homeDir, ...COMMAND_DIRS.copilot, f)));
   }
   if (target === 'gemini') {
-    return COMMAND_FILES.some((f) => fs.existsSync(path.join(homeDir, ...COMMAND_DIRS.gemini, f)));
+    return COMMAND_FILES.some((f) =>
+      fs.existsSync(path.join(homeDir, ...COMMAND_DIRS.gemini, f.replace(/\.md$/, '.toml'))),
+    );
   }
   return COMMAND_FILES.some((f) => fs.existsSync(path.join(homeDir, ...COMMAND_DIRS.opencode, f)));
 }
@@ -1081,6 +1099,22 @@ export function runInstall(options: RunOptions = {}): RunResult {
         uninstallManagedFile(ctx, src, dst);
       } else {
         installManagedFile(ctx, src, dst);
+      }
+    }
+  };
+
+  const syncGeminiCommands = (): void => {
+    const cmdDir = path.join(homeDir, ...COMMAND_DIRS.gemini);
+    for (const cmd of COMMAND_FILES) {
+      // 0.17.0 and earlier wrote markdown, which Gemini CLI never loads; migrate it away.
+      removeLegacyManagedFile(ctx, path.join(cmdDir, cmd));
+      const name = cmd.replace(/\.md$/, '');
+      const dst = path.join(cmdDir, `${name}.toml`);
+      if (uninstall) {
+        uninstallManagedFile(ctx, null, dst);
+      } else {
+        const src = fs.readFileSync(path.join(packageRoot, 'commands', cmd), 'utf8');
+        installManagedContent(ctx, geminiCommandFromCommand(src, name), dst);
       }
     }
   };
@@ -1170,7 +1204,7 @@ export function runInstall(options: RunOptions = {}): RunResult {
       syncCommands('copilot');
     } else if (target === 'gemini') {
       addSkillsOnce(path.join(homeDir, '.agents', 'skills'));
-      syncCommands('gemini');
+      syncGeminiCommands();
     } else if (target === 'local') {
       const src = path.join(packageRoot, 'templates', 'local', 'LOCAL_PROMPT.md');
       const dst = path.join(homeDir, LOCAL_PROMPT_NAME);
