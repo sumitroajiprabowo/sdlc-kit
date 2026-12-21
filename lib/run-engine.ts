@@ -1639,15 +1639,9 @@ async function runStepClaimed(
           ...(opts.onData ? { onData: opts.onData } : {}),
         });
         const extracted = extractWorkerOutput(cfg.cli, out.stdout, { stderr: out.stderr });
-        // A superseded worker must not leave artifacts behind; the claim check below discards its result.
-        let logPath = '';
-        withRunLock(taskDir, () => {
-          // Claim check and write happen under the lock, so a reset cannot slip in between them.
-          if (claimIsCurrent(taskDir, stepId, token)) {
-            logPath = writeWorkerLog(taskDir, `${stepId}-${member}`, spec.command, workDir, out);
-          }
-        });
-        return { member, cli: cfg.cli, out, extracted, logPath };
+        // The log is written later, inside commitStep, once the claim is verified, so a reset leaves nothing behind.
+        const logPath = path.join(taskDir, `${stepId}-${member}.log`);
+        return { member, cli: cfg.cli, out, extracted, logPath, command: spec.command, workDir };
       }),
     );
     const durationMs = Date.now() - start;
@@ -1661,6 +1655,7 @@ async function runStepClaimed(
     let anyTimedOut = false;
     const sessionUpdates: Record<string, { cli: string; id: string }> = {};
     const boardEntries: Array<{ member: string; body: string }> = [];
+    const fulfilled = settled.flatMap((r) => (r.status === 'fulfilled' ? [r.value] : []));
     if (!claimIsCurrent(taskDir, stepId, token)) {
       throw new Error(`Step "${stepId}" was reset or superseded while running; its result was discarded`);
     }
@@ -1712,6 +1707,7 @@ async function runStepClaimed(
     commitStep(taskDir, stepId, token, (latest) => {
       // Written under the run lock, after the claim is verified, so a superseded worker leaves nothing behind.
       fs.writeFileSync(reportPath, `${reportBody}\n`, 'utf8');
+      for (const pr of fulfilled) writeWorkerLog(taskDir, `${stepId}-${pr.member}`, pr.command, pr.workDir, pr.out);
       for (const entry of boardEntries) routeMessagesToBoard(taskDir, stepId, entry.member, entry.body);
       carryPriorCost(latest, stepId);
       latest.steps[stepId] = {

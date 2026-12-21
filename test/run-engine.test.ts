@@ -1917,3 +1917,23 @@ test('a superseded panel step leaves no member logs behind', async () => {
   assert.equal(fs.existsSync(path.join(taskDir, 'review-reviewer.log')), false);
   assert.equal(fs.existsSync(path.join(taskDir, 'review-report.md')), false);
 });
+
+test('a fast panelist finishing before a reset leaves no member log behind', async () => {
+  const { proj, taskDir } = writeTask([{ id: 'review', type: 'agent', role: 'panel', panel: ['reviewer', 'qa'] }], {
+    reviewer: { cli: 'claude', model: 'opus', enabled: true },
+    qa: { cli: 'claude', model: 'sonnet', enabled: true },
+  });
+  let calls = 0;
+  const asyncRunner = async () => {
+    calls += 1;
+    if (calls === 1) return okRun('Status: PASS');
+    await new Promise((r) => setTimeout(r, 50));
+    rerunFromStep(taskDir, 'review', { homeDir: proj });
+    return okRun('Status: PASS');
+  };
+  await assert.rejects(runStepAsync(taskDir, 'review', { cwd: proj, homeDir: proj, asyncRunner }), /superseded/);
+  assert.deepEqual(
+    fs.readdirSync(taskDir).filter((f) => f.endsWith('.log')),
+    [],
+  );
+});
