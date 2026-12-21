@@ -16,6 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A step or gate is only ready when its prerequisites are done (or skipped), so `gate-accept` can no longer be approved or `--run-step` run before the work it depends on. Behaviour change: such calls now fail with "not ready: waiting for ..." (#74).
 - `--approve-gate` validates the run before recording approval and reverts it on any error, and `--run-all` stops with the validation errors instead of continuing on an invalid board. A run only completes when every step is settled and each gate is approved by the user (#74).
 - `--check-run` rejects `__proto__`, `constructor` and `prototype` as step ids and rejects a skipped gate, including a conditional one (#74).
+- Run mutations are serialized with a per-run `run.lock`, and each step takes a claim before a worker starts. A second worker for the same step is rejected ("already running"), and a result from a step that was reset or superseded while running is discarded instead of overwriting the new state (#76).
+- A wave now waits for every sibling step and aborts them when one fails, instead of leaving workers running after the error is reported. `--init-run --force` archives the previous `board.md` as `board.<ts>.prev.md` so old messages cannot fail validation of the new run (#76).
 
 ## [0.16.5] - 2026-12-21
 

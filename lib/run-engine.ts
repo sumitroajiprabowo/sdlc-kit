@@ -36,6 +36,8 @@ export interface StepState {
   exitCode?: number;
   timedOut?: boolean;
   tokens?: { input?: number; output?: number; costUsd?: number };
+  /** In-flight worker claim; a result is only accepted while its claim is still current. */
+  claim?: { id: string; at: number; ttlMs: number };
 }
 
 export interface RunState {
@@ -86,6 +88,113 @@ function readRunState(taskDir: string): RunState {
 
 function writeRunState(taskDir: string, state: RunState): void {
   writeFileAtomic(path.join(taskDir, 'run.json'), `${JSON.stringify(state, null, 2)}\n`);
+}
+
+const heldRunLocks = new Set<string>();
+
+function sleepSync(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+/** Take the per-run mutation lock (`run.lock`, O_EXCL). Only ever held across short synchronous sections. */
+function lockRun(taskDir: string): () => void {
+  const lockPath = path.join(taskDir, 'run.lock');
+  if (heldRunLocks.has(lockPath)) return () => {};
+  const owner = `${process.pid}-${Math.random().toString(36).slice(2, 10)}`;
+  const deadline = Date.now() + 10_000;
+  for (;;) {
+    try {
+      fs.writeFileSync(lockPath, owner, { flag: 'wx' });
+      break;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+    }
+    if (Date.now() > deadline) throw new Error(`Timed out waiting for run lock ${lockPath}`);
+    try {
+      // Stale takeover: rename is atomic, so only one contender can move the dead lock aside.
+      if (Date.now() - fs.statSync(lockPath).mtimeMs > 30_000) {
+        const aside = `${lockPath}.stale-${owner}`;
+        fs.renameSync(lockPath, aside);
+        fs.rmSync(aside, { force: true });
+        continue;
+      }
+    } catch {
+      // lock vanished or was taken over meanwhile; retry
+    }
+    sleepSync(20);
+  }
+  heldRunLocks.add(lockPath);
+  return () => {
+    heldRunLocks.delete(lockPath);
+    try {
+      if (fs.readFileSync(lockPath, 'utf8') === owner) fs.rmSync(lockPath, { force: true });
+    } catch {
+      // already gone
+    }
+  };
+}
+
+function withRunLock<T>(taskDir: string, fn: () => T): T {
+  const unlock = lockRun(taskDir);
+  try {
+    return fn();
+  } finally {
+    unlock();
+  }
+}
+
+/** Atomic read-modify-write of run.json. */
+function updateRunState(taskDir: string, fn: (state: RunState) => void): void {
+  withRunLock(taskDir, () => {
+    const state = readRunState(taskDir);
+    fn(state);
+    writeRunState(taskDir, state);
+  });
+}
+
+/** Claim a step for one worker. Throws when another worker holds a fresh claim. */
+function claimStep(taskDir: string, stepId: string, ttlMs: number): string {
+  const token = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  let claimed = false;
+  updateRunState(taskDir, (state) => {
+    state.steps[stepId] ??= { status: 'pending', attempts: 0 };
+    const cur = state.steps[stepId];
+    if (cur.claim && Date.now() - cur.claim.at < (cur.claim.ttlMs ?? ttlMs)) {
+      throw new Error(`Step "${stepId}" is already running (claimed by another worker)`);
+    }
+    cur.claim = { id: token, at: Date.now(), ttlMs };
+    claimed = true;
+  });
+  return claimed ? token : '';
+}
+
+function releaseClaim(taskDir: string, stepId: string, token: string): void {
+  if (!token) return;
+  try {
+    updateRunState(taskDir, (state) => {
+      if (state.steps[stepId]?.claim?.id === token) delete state.steps[stepId]?.claim;
+    });
+  } catch {
+    // run.json may be gone; nothing to release
+  }
+}
+
+function claimIsCurrent(taskDir: string, stepId: string, token: string): boolean {
+  if (!token) return true;
+  return readRunState(taskDir).steps[stepId]?.claim?.id === token;
+}
+
+/** Apply a worker result only if its claim is still current; a reset or superseded attempt is discarded. */
+function commitStep(taskDir: string, stepId: string, token: string, mutate: (state: RunState) => void): void {
+  withRunLock(taskDir, () => {
+    const state = readRunState(taskDir);
+    if (token && state.steps[stepId]?.claim?.id !== token) {
+      throw new Error(`Step "${stepId}" was reset or superseded while running; its result was discarded`);
+    }
+    mutate(state);
+    delete state.steps[stepId]?.claim;
+    writeRunState(taskDir, state);
+  });
 }
 
 function loadValidatedWorkflow(packageRoot: string, taskDir: string, workflowName: string): Map<string, WorkflowStep> {
@@ -146,6 +255,9 @@ export function initRun(
 
   fs.mkdirSync(path.join(taskDir, 'contracts'), { recursive: true });
   const boardPath = path.join(taskDir, 'board.md');
+  if (opts.force && fs.existsSync(boardPath) && fs.existsSync(runPath)) {
+    fs.renameSync(boardPath, path.join(taskDir, `board.${Date.now()}.prev.md`));
+  }
   if (!fs.existsSync(boardPath)) {
     fs.writeFileSync(boardPath, '# Task Board\n', 'utf8');
   }
@@ -170,7 +282,7 @@ export function initRun(
     sendbacks: [],
     artifactBaselines: {},
   };
-  writeRunState(taskDir, state);
+  withRunLock(taskDir, () => writeRunState(taskDir, state));
   return { runPath: path.join(taskDir, 'run.json'), boardPath, workflow: workflowName, steps };
 }
 
@@ -232,9 +344,10 @@ export function prepareStep(
     const artPath = path.join(taskDir, art);
     baselines[art] = fs.existsSync(artPath) ? sha256(artPath) : '__missing__';
   }
-  state.artifactBaselines ??= {};
-  state.artifactBaselines[stepId] = baselines;
-  writeRunState(taskDir, state);
+  updateRunState(taskDir, (latest) => {
+    latest.artifactBaselines ??= {};
+    latest.artifactBaselines[stepId] = baselines;
+  });
 
   const rosterErrors: string[] = [];
   const roster = loadRoster(taskDir, homeDir, rosterErrors, opts.rosterPath);
@@ -360,6 +473,14 @@ export function rerunFromStep(
   taskDir: string,
   stepId: string,
   opts: { packageRoot?: string; homeDir?: string; rosterPath?: string; from?: string; reason?: string } = {},
+): { resetSteps: string[] } {
+  return withRunLock(taskDir, () => rerunFromStepLocked(taskDir, stepId, opts));
+}
+
+function rerunFromStepLocked(
+  taskDir: string,
+  stepId: string,
+  opts: { packageRoot?: string; homeDir?: string; rosterPath?: string; from?: string; reason?: string },
 ): { resetSteps: string[] } {
   const packageRoot = opts.packageRoot ?? DEFAULT_PACKAGE_ROOT;
   const homeDir = opts.homeDir ?? os.homedir();
@@ -689,33 +810,33 @@ export function runScriptStep(
   const cmd = opts.command ?? resolveChecksCommand(step, state, opts.cwd ?? process.cwd());
   if (!cmd) throw new Error(`Script step "${stepId}" has no command`);
 
-  const start = Date.now();
-  const res = spawnSync(cmd, {
-    shell: true,
-    cwd: opts.cwd ?? process.cwd(),
-    encoding: 'utf8',
-    timeout: opts.timeoutMs ?? 300_000,
-  });
-  const durationMs = Date.now() - start;
-  const timedOut = Boolean(res.error && (res.error as NodeJS.ErrnoException).code === 'ETIMEDOUT');
-  const exitCode = res.status ?? (timedOut ? 124 : 1);
-  const ok = !timedOut && exitCode === 0;
-  const status = ok ? 'done' : 'failed';
+  const token = claimStep(taskDir, stepId, (opts.timeoutMs ?? 300_000) + 60_000);
+  try {
+    const start = Date.now();
+    const res = spawnSync(cmd, {
+      shell: true,
+      cwd: opts.cwd ?? process.cwd(),
+      encoding: 'utf8',
+      timeout: opts.timeoutMs ?? 300_000,
+    });
+    const durationMs = Date.now() - start;
+    const timedOut = Boolean(res.error && (res.error as NodeJS.ErrnoException).code === 'ETIMEDOUT');
+    const exitCode = res.status ?? (timedOut ? 124 : 1);
+    const ok = !timedOut && exitCode === 0;
+    const status = ok ? 'done' : 'failed';
 
-  const logPath = path.join(taskDir, `${stepId}.log`);
-  const logBody = [res.stdout ?? '', res.stderr ?? '', timedOut ? '\n[TIMEOUT]\n' : ''].join('');
-  fs.writeFileSync(logPath, logBody, 'utf8');
+    const logPath = path.join(taskDir, `${stepId}.log`);
+    const logBody = [res.stdout ?? '', res.stderr ?? '', timedOut ? '\n[TIMEOUT]\n' : ''].join('');
+    fs.writeFileSync(logPath, logBody, 'utf8');
 
-  const prev = state.steps[stepId] ?? { status: 'pending', attempts: 0 };
-  state.steps[stepId] = {
-    ...prev,
-    status,
-    attempts: (prev.attempts ?? 0) + 1,
-    durationMs,
-    exitCode,
-  };
-  writeRunState(taskDir, state);
-  return { ok, status, exitCode, timedOut, durationMs, logPath };
+    commitStep(taskDir, stepId, token, (latest) => {
+      const prev = latest.steps[stepId] ?? { status: 'pending', attempts: 0 };
+      latest.steps[stepId] = { ...prev, status, attempts: (prev.attempts ?? 0) + 1, durationMs, exitCode };
+    });
+    return { ok, status, exitCode, timedOut, durationMs, logPath };
+  } finally {
+    releaseClaim(taskDir, stepId, token);
+  }
 }
 
 /**
@@ -849,6 +970,14 @@ export function approveGate(
   taskDir: string,
   stepId: string,
   opts: { packageRoot?: string; homeDir?: string; rosterPath?: string; note?: string } = {},
+): { ok: boolean; errors: string[]; dissents: string[] } {
+  return withRunLock(taskDir, () => approveGateLocked(taskDir, stepId, opts));
+}
+
+function approveGateLocked(
+  taskDir: string,
+  stepId: string,
+  opts: { packageRoot?: string; homeDir?: string; rosterPath?: string; note?: string },
 ): { ok: boolean; errors: string[]; dissents: string[] } {
   const packageRoot = opts.packageRoot ?? DEFAULT_PACKAGE_ROOT;
   const state = readRunState(taskDir);
@@ -1181,6 +1310,24 @@ export async function runStepAsync(
   opts: RunStepAsyncOptions = {},
 ): Promise<RunStepResult> {
   const packageRoot = opts.packageRoot ?? DEFAULT_PACKAGE_ROOT;
+  const state = readRunState(taskDir);
+  const known = loadValidatedWorkflow(packageRoot, taskDir, state.workflow).get(stepId);
+  // Gates and unknown steps are rejected by the inner checks; only runnable steps take a claim.
+  const token = known && known.type !== 'gate' ? claimStep(taskDir, stepId, (opts.timeoutMs ?? 300_000) + 60_000) : '';
+  try {
+    return await runStepClaimed(taskDir, stepId, opts, token);
+  } finally {
+    releaseClaim(taskDir, stepId, token);
+  }
+}
+
+async function runStepClaimed(
+  taskDir: string,
+  stepId: string,
+  opts: RunStepAsyncOptions,
+  token: string,
+): Promise<RunStepResult> {
+  const packageRoot = opts.packageRoot ?? DEFAULT_PACKAGE_ROOT;
   const homeDir = opts.homeDir ?? os.homedir();
   const state = readRunState(taskDir);
   const byId = loadValidatedWorkflow(packageRoot, taskDir, state.workflow);
@@ -1250,13 +1397,16 @@ export async function runStepAsync(
     const ok = !timedOut && !aborted && exitCode === 0;
     const status = ok ? 'done' : 'failed';
     const logPath = path.join(taskDir, `${stepId}.log`);
+    if (!claimIsCurrent(taskDir, stepId, token)) {
+      throw new Error(`Step "${stepId}" was reset or superseded while running; its result was discarded`);
+    }
     fs.writeFileSync(logPath, logBody, 'utf8');
-    const latest = readRunState(taskDir);
-    const prev = latest.steps[stepId] ?? { status: 'pending', attempts: 0 };
-    latest.steps[stepId] = { ...prev, status, attempts: (prev.attempts ?? 0) + 1, durationMs, exitCode };
-    if (timedOut) latest.steps[stepId].timedOut = true;
-    else delete latest.steps[stepId].timedOut;
-    writeRunState(taskDir, latest);
+    commitStep(taskDir, stepId, token, (latest) => {
+      const cur = latest.steps[stepId] ?? { status: 'pending', attempts: 0 };
+      latest.steps[stepId] = { ...cur, status, attempts: (cur.attempts ?? 0) + 1, durationMs, exitCode };
+      if (timedOut) latest.steps[stepId].timedOut = true;
+      else delete latest.steps[stepId].timedOut;
+    });
     return {
       ok,
       stepId,
@@ -1349,7 +1499,10 @@ export async function runStepAsync(
     let outSum = 0;
     let costSum = 0;
     let anyTimedOut = false;
-    const latest = readRunState(taskDir);
+    const sessionUpdates: Record<string, { cli: string; id: string }> = {};
+    if (!claimIsCurrent(taskDir, stepId, token)) {
+      throw new Error(`Step "${stepId}" was reset or superseded while running; its result was discarded`);
+    }
 
     // allSettled: every panelist finishes first, and one that cannot be dispatched fails only its own section.
     for (const [index, result] of settled.entries()) {
@@ -1383,10 +1536,7 @@ export async function runStepAsync(
       anyTimedOut ||= Boolean(pr.out.timedOut);
       combinedSections.push(`## ${pr.member} (${pr.cli})\n${body}\n`);
       routeMessagesToBoard(taskDir, stepId, pr.member, body);
-      if (pr.extracted.sessionId) {
-        latest.sessions ??= {};
-        latest.sessions[pr.member] = { cli: pr.cli, id: pr.extracted.sessionId };
-      }
+      if (pr.extracted.sessionId) sessionUpdates[pr.member] = { cli: pr.cli, id: pr.extracted.sessionId };
       inSum += pr.extracted.tokens?.input ?? 0;
       outSum += pr.extracted.tokens?.output ?? 0;
       costSum += pr.extracted.costDeltaUsd ?? 0;
@@ -1399,19 +1549,21 @@ export async function runStepAsync(
     fs.writeFileSync(reportPath, `${reportBody}\n`, 'utf8');
 
     const nextStatus = allOk ? 'done' : anyBlocked && !anyHardFail ? 'blocked' : 'failed';
-    latest.steps[stepId] = {
-      ...prev,
-      status: nextStatus,
-      attempts: (prev.attempts ?? 0) + 1,
-      durationMs,
-      exitCode: allOk ? 0 : 1,
-      ...(inSum > 0 || outSum > 0 || costSum > 0
-        ? { tokens: { input: inSum, output: outSum, costUsd: Number(costSum.toFixed(6)) } }
-        : {}),
-    };
-    if (anyTimedOut) latest.steps[stepId].timedOut = true;
-    else delete latest.steps[stepId].timedOut;
-    writeRunState(taskDir, latest);
+    commitStep(taskDir, stepId, token, (latest) => {
+      latest.steps[stepId] = {
+        ...prev,
+        status: nextStatus,
+        attempts: (prev.attempts ?? 0) + 1,
+        durationMs,
+        exitCode: allOk ? 0 : 1,
+        ...(inSum > 0 || outSum > 0 || costSum > 0
+          ? { tokens: { input: inSum, output: outSum, costUsd: Number(costSum.toFixed(6)) } }
+          : {}),
+      };
+      if (anyTimedOut) latest.steps[stepId].timedOut = true;
+      else delete latest.steps[stepId].timedOut;
+      if (Object.keys(sessionUpdates).length > 0) latest.sessions = { ...(latest.sessions ?? {}), ...sessionUpdates };
+    });
     return {
       ok: allOk,
       stepId,
@@ -1457,6 +1609,9 @@ export async function runStepAsync(
     ...(opts.onData ? { onData: opts.onData } : {}),
   });
   const durationMs = Date.now() - start;
+  if (!claimIsCurrent(taskDir, stepId, token)) {
+    throw new Error(`Step "${stepId}" was reset or superseded while running; its result was discarded`);
+  }
   const extracted = extractWorkerOutput(cli, runOut.stdout, { stderr: runOut.stderr });
   const exitCode = runOut.status ?? (runOut.timedOut ? 124 : 1);
   const workerLog = writeWorkerLog(taskDir, stepId, spec.command, workDir, runOut);
@@ -1475,31 +1630,31 @@ export async function runStepAsync(
   const nextStatus = blocked ? 'blocked' : failed ? 'failed' : 'done';
 
   // Re-read after the await: sibling steps of the same parallel wave may have written run.json meanwhile.
-  const latestState = readRunState(taskDir);
-  latestState.steps[stepId] = {
-    ...prev,
-    status: nextStatus,
-    attempts: (prev.attempts ?? 0) + 1,
-    role: resolvedRole,
-    durationMs,
-    exitCode,
-    ...(extracted.tokens || extracted.costDeltaUsd !== undefined
-      ? {
-          tokens: {
-            ...(extracted.tokens?.input !== undefined ? { input: extracted.tokens.input } : {}),
-            ...(extracted.tokens?.output !== undefined ? { output: extracted.tokens.output } : {}),
-            ...(extracted.costDeltaUsd !== undefined ? { costUsd: extracted.costDeltaUsd } : {}),
-          },
-        }
-      : {}),
-  };
-  if (extracted.sessionId) {
-    latestState.sessions ??= {};
-    latestState.sessions[resolvedRole] = { cli, id: extracted.sessionId };
-  }
-  if (runOut.timedOut) latestState.steps[stepId].timedOut = true;
-  else delete latestState.steps[stepId].timedOut;
-  writeRunState(taskDir, latestState);
+  commitStep(taskDir, stepId, token, (latestState) => {
+    latestState.steps[stepId] = {
+      ...prev,
+      status: nextStatus,
+      attempts: (prev.attempts ?? 0) + 1,
+      role: resolvedRole,
+      durationMs,
+      exitCode,
+      ...(extracted.tokens || extracted.costDeltaUsd !== undefined
+        ? {
+            tokens: {
+              ...(extracted.tokens?.input !== undefined ? { input: extracted.tokens.input } : {}),
+              ...(extracted.tokens?.output !== undefined ? { output: extracted.tokens.output } : {}),
+              ...(extracted.costDeltaUsd !== undefined ? { costUsd: extracted.costDeltaUsd } : {}),
+            },
+          }
+        : {}),
+    };
+    if (extracted.sessionId) {
+      latestState.sessions ??= {};
+      latestState.sessions[resolvedRole] = { cli, id: extracted.sessionId };
+    }
+    if (runOut.timedOut) latestState.steps[stepId].timedOut = true;
+    else delete latestState.steps[stepId].timedOut;
+  });
 
   return {
     ok: nextStatus === 'done',
@@ -1580,7 +1735,22 @@ export async function runNextWave(taskDir: string, opts: RunStepAsyncOptions = {
     return { status: 'waiting-gate', readySteps: st.readySteps, gateSteps, results: [], dissents: st.dissents };
   }
 
-  const results = await Promise.all(runnableSteps.map((id) => runStepAsync(taskDir, id, opts)));
+  const ac = new AbortController();
+  const forwardAbort = (): void => ac.abort();
+  if (opts.signal?.aborted) ac.abort();
+  else opts.signal?.addEventListener('abort', forwardAbort, { once: true });
+  const settled = await Promise.allSettled(
+    runnableSteps.map((id) =>
+      runStepAsync(taskDir, id, { ...opts, signal: ac.signal }).catch((err) => {
+        ac.abort();
+        throw err;
+      }),
+    ),
+  );
+  opts.signal?.removeEventListener('abort', forwardAbort);
+  const rejected = settled.find((r): r is PromiseRejectedResult => r.status === 'rejected');
+  if (rejected) throw rejected.reason;
+  const results = settled.map((r) => (r as PromiseFulfilledResult<RunStepResult>).value);
   const allOk = results.every((r) => r.ok);
   return {
     status: allOk ? 'progressed' : 'failed',
