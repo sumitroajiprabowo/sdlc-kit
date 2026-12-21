@@ -1211,14 +1211,16 @@ export function resolveScriptRepoDirs(
 /**
  * Synthesize a stack-aware `checks` command when `checks` uses the default npm script string on a non-Node repo.
  */
-export function resolveChecksCommand(step: WorkflowStep, state: RunState, cwd: string): string | undefined {
+export function resolveChecksCommand(step: WorkflowStep, _state: RunState, cwd: string): string | undefined {
   if (!step.run) return undefined;
   const isDefaultNpmChecks =
     step.id === 'checks' && step.run.trim() === 'npm run lint && npm run typecheck && npm test';
   if (!isDefaultNpmChecks) return step.run;
   if (fs.existsSync(path.join(cwd, 'package.json'))) return step.run;
 
-  const ctx = state.context ?? inspectContext(cwd);
+  // Inspect the execution directory itself: a persisted run-level context may describe another repo
+  // or contain outdated commands.
+  const ctx = inspectContext(cwd);
   const parts: string[] = [];
   for (const key of ['lint', 'typecheck', 'build', 'test'] as const) {
     const val = ctx.commands[key];
@@ -1243,7 +1245,8 @@ export function resolveOwnerRoles(taskDir: string, roster: Map<string, RosterRol
       }
     }
   }
-  const combined = snippets.join('\n');
+  // Windows tools print backslash paths; normalize separators before matching owned prefixes.
+  const combined = snippets.join('\n').replace(/([A-Za-z0-9._-])\\(?=[A-Za-z0-9._-])/g, '$1/');
   const fileMatches = combined.match(/[a-zA-Z0-9._-]+(?:\/[a-zA-Z0-9._-]+)+/g) ?? [];
   const scores = new Map<string, number>();
 
@@ -1442,13 +1445,16 @@ async function runStepClaimed(
     let stdout = '';
     let stderr = '';
     let logBody = '';
+    const totalTimeoutMs = opts.timeoutMs ?? 300_000;
     for (const dir of dirs) {
       const cmd = resolveChecksCommand(step, state, dir);
       if (!cmd) throw new Error(`Script step "${stepId}" has no command`);
+      // One deadline for the whole step, shared across repositories.
+      const remainingMs = Math.max(1, totalTimeoutMs - (Date.now() - start));
       const res = await runner(cmd, [], {
         shell: true,
         cwd: dir,
-        timeoutMs: opts.timeoutMs ?? 300_000,
+        timeoutMs: remainingMs,
         ...(opts.signal ? { signal: opts.signal } : {}),
         ...(opts.onData ? { onData: opts.onData } : {}),
       });

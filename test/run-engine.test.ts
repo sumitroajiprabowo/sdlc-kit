@@ -1749,3 +1749,16 @@ test('parseArgs rejects conflicting actions, flag-like values, bad limits and dr
   assert.throws(() => parseArgs(['--worktree-clean', 'd', '--dry-run']), /--dry-run is not supported/);
   assert.throws(() => parseArgs(['--setup-team', '-g', '-p']), /either -g/);
 });
+
+test('resolveOwnerRoles matches backslash paths from Windows logs', () => {
+  const dir = makeTempDir('sdlc-owner-bs-');
+  fs.writeFileSync(path.join(dir, 'checks.log'), 'FAIL web\\src\\index.ts:3\n');
+  const owners = resolveOwnerRoles(
+    dir,
+    new Map([
+      ['backend', { paths: ['api/'], enabled: true }],
+      ['frontend', { paths: ['web/'], enabled: true }],
+    ]),
+  );
+  assert.deepEqual(owners, ['frontend']);
+});

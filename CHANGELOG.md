@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- Checks (#81): default checks are resolved from the execution directory itself (never a persisted/outdated run context), multi-repo script steps share one step deadline instead of one timeout per repo, and owner resolution understands Windows backslash paths.
 - Issue scanner (#95): remote URLs are redacted of credentials in warnings, `ssh://` URLs with a port parse correctly, provider detection no longer matches any host merely containing `github`/`gitlab` (so tokens are not sent to look-alike hosts), tracker JSON is schema-checked, and the child output buffer is raised to avoid `ENOBUFS`.
 - Provider dispatch (#92): Goose always pins `GOOSE_MODE` (read-only no longer inherits a permissive mode when no model is set) and resumes with `--resume --session-id`; custom CLIs given as relative paths are rejected. Deferred: agy `--dangerously-skip-permissions` for headless writes (needed for shell commands), model support per CLI, Windows prompt flattening.
 - CLI validation (#88): conflicting primary actions, flag-like values (`--init-run -h`), non-integer `--limit`, `-g` with `-p`, `--dry-run` on mutating commands and a bare `--json` are rejected instead of acting; `/install --help` no longer installs. **Behavior change:** combining several primary actions now errors.
