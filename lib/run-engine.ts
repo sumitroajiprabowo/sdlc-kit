@@ -114,22 +114,23 @@ function lockRun(taskDir: string): () => void {
     if (Date.now() > deadline) throw new Error(`Timed out waiting for run lock ${lockPath}`);
     try {
       // Stale takeover: rename is atomic, so only one contender can move the dead lock aside.
-      if (Date.now() - fs.statSync(lockPath).mtimeMs > 30_000) {
+      const seen = fs.statSync(lockPath);
+      if (Date.now() - seen.mtimeMs > 30_000) {
         const observed = fs.readFileSync(lockPath, 'utf8');
+        // Re-check right before the move: a live owner may have replaced the lock since the first stat.
+        if (fs.statSync(lockPath).mtimeMs !== seen.mtimeMs) continue;
         const aside = `${lockPath}.stale-${owner}`;
         fs.renameSync(lockPath, aside);
-        // Another contender may have replaced the stale lock between the check and the rename;
-        // only discard what we moved if it is still the lock we saw as stale.
-        if (fs.readFileSync(aside, 'utf8') === observed) {
-          fs.rmSync(aside, { force: true });
-        } else {
+        // Only discard what we moved if it is still the exact lock we saw as stale (content and mtime).
+        const moved = fs.statSync(aside);
+        if (fs.readFileSync(aside, 'utf8') !== observed || moved.mtimeMs !== seen.mtimeMs) {
           try {
-            fs.linkSync(aside, lockPath);
+            fs.linkSync(aside, lockPath); // atomic; fails when a newer lock already exists
           } catch {
-            // a newer lock already exists; the moved one is discarded
+            // a newer lock is already in place; the moved one is discarded
           }
-          fs.rmSync(aside, { force: true });
         }
+        fs.rmSync(aside, { force: true });
         continue;
       }
     } catch {

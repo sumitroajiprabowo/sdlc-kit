@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -1880,4 +1880,27 @@ test('the rerun marker starts on its own line even without a trailing newline', 
   fs.appendFileSync(path.join(taskDir, 'board.md'), '[x] a → b: NOTE no newline');
   rerunFromStep(taskDir, 'clarify', { homeDir: home });
   assert.match(fs.readFileSync(path.join(taskDir, 'board.md'), 'utf8'), /\n# rerun: .*clarify/);
+});
+
+test('a lock refreshed by a live owner is not taken over as stale', async () => {
+  const { proj, taskDir } = writeTask([{ id: 'checks', type: 'script', run: 'node -e ""' }]);
+  const lock = path.join(taskDir, 'run.lock');
+  fs.writeFileSync(lock, 'live-owner');
+  // Fresh mtime: the contender must wait, then time out, and must never delete the live lock.
+  // The wait is synchronous, so the live owner is simulated by a separate process releasing the lock.
+  spawn(
+    process.execPath,
+    ['-e', `setTimeout(() => require('fs').rmSync(${JSON.stringify(lock)}, { force: true }), 300)`],
+    {
+      stdio: 'ignore',
+    },
+  ).unref();
+  const started = Date.now();
+  const res = runStepAsync(taskDir, 'checks', {
+    cwd: proj,
+    asyncRunner: async () => ({ status: 0, stdout: 'ok', stderr: '' }),
+  });
+  assert.equal((await res).status, 'done');
+  assert.ok(Date.now() - started >= 250, 'waited for the live owner instead of taking over');
+  assert.equal(fs.readdirSync(taskDir).filter((f) => f.includes('.stale-')).length, 0);
 });
