@@ -469,10 +469,17 @@ export async function readInteractiveLine(opts: {
   return await new Promise<string | null>((resolve) => {
     const cleanup = (): void => {
       input.removeListener('keypress', onKeypress);
+      input.removeListener('end', onEnd);
+      input.removeListener('close', onEnd);
       if (typeof input.setRawMode === 'function') {
         input.setRawMode(Boolean(prevRaw));
       }
       input.pause();
+    };
+
+    // Input stream ended while prompting: restore the terminal and report EOF.
+    const onEnd = (): void => {
+      commit(null);
     };
 
     const commit = (line: string | null): void => {
@@ -644,6 +651,8 @@ export async function readInteractiveLine(opts: {
     };
 
     input.on('keypress', onKeypress);
+    input.on('end', onEnd);
+    input.on('close', onEnd);
   });
 }
 

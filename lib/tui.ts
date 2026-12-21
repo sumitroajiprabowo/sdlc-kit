@@ -318,11 +318,19 @@ export async function tuiSelect(opts: TuiSelectOptions): Promise<string> {
   return await new Promise<string>((resolve, reject) => {
     const cleanup = (): void => {
       input.removeListener('keypress', onKeypress);
+      input.removeListener('end', onEnd);
+      input.removeListener('close', onEnd);
       if (typeof input.setRawMode === 'function') {
         input.setRawMode(Boolean(prevRaw));
       }
       input.pause();
       output.write('\x1b[?25h');
+    };
+
+    const onEnd = (): void => {
+      clearRenderedLines(output, renderedCount);
+      cleanup();
+      reject(new SetupCancelledError());
     };
 
     const onKeypress = (str: string | undefined, key: readline.Key): void => {
@@ -377,6 +385,8 @@ export async function tuiSelect(opts: TuiSelectOptions): Promise<string> {
     };
 
     input.on('keypress', onKeypress);
+    input.on('end', onEnd);
+    input.on('close', onEnd);
   });
 }
 
@@ -408,10 +418,10 @@ export async function tuiConfirm(opts: TuiConfirmOptions): Promise<boolean> {
     const yesPart = value ? st.cyan(st.bold('● Yes')) : st.dim('○ Yes');
     const noPart = !value ? st.cyan(st.bold('● No')) : st.dim('○ No');
     const maxCols = Math.max(20, (output.columns ?? 80) - 1);
-    const line = truncateAnsi(
-      `${st.cyan('◆')} ${st.bold(opts.title)}  ${yesPart} ${st.dim('/')} ${noPart}  ${st.dim('(←/→, y/n, Enter)')}`,
-      maxCols,
-    );
+    const controls = `  ${yesPart} ${st.dim('/')} ${noPart}  ${st.dim('(←/→, y/n, Enter)')}`;
+    // Reserve room for the controls so a long title is cut instead of hiding them.
+    const titleRoom = Math.max(4, maxCols - [...stripAnsi(controls)].length - 2);
+    const line = truncateAnsi(`${st.cyan('◆')} ${st.bold(truncateAnsi(opts.title, titleRoom))}${controls}`, maxCols);
     output.write(`\r\x1b[2K${line}`);
   };
 
@@ -420,11 +430,19 @@ export async function tuiConfirm(opts: TuiConfirmOptions): Promise<boolean> {
   return await new Promise<boolean>((resolve, reject) => {
     const cleanup = (): void => {
       input.removeListener('keypress', onKeypress);
+      input.removeListener('end', onEnd);
+      input.removeListener('close', onEnd);
       if (typeof input.setRawMode === 'function') {
         input.setRawMode(Boolean(prevRaw));
       }
       input.pause();
       output.write('\x1b[?25h');
+    };
+
+    const onEnd = (): void => {
+      output.write('\n');
+      cleanup();
+      reject(new SetupCancelledError());
     };
 
     const finish = (chosen: boolean): void => {
@@ -461,6 +479,8 @@ export async function tuiConfirm(opts: TuiConfirmOptions): Promise<boolean> {
     };
 
     input.on('keypress', onKeypress);
+    input.on('end', onEnd);
+    input.on('close', onEnd);
   });
 }
 

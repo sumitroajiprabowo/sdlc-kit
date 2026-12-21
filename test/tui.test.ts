@@ -289,3 +289,20 @@ test('truncateAnsi never splits a surrogate pair', () => {
   assert.equal(out, '😀😀…');
   assert.ok(!/[\ud800-\udbff](?![\udc00-\udfff])/.test(out));
 });
+
+test('tuiConfirm restores raw mode and rejects when the input stream ends', async () => {
+  const tty = createMockTtyStreams();
+  const promise = tuiConfirm({ title: 'Go?', input: tty.input, output: tty.output });
+  setImmediate(() => tty.rawStream.end());
+  await assert.rejects(promise, SetupCancelledError);
+  assert.equal(tty.rawCalls[tty.rawCalls.length - 1], false);
+  assert.equal(tty.rawStream.listenerCount('keypress'), 0);
+});
+
+test('tuiConfirm keeps the Yes/No controls visible for a very long title', async () => {
+  const tty = createMockTtyStreams();
+  const promise = tuiConfirm({ title: 'x'.repeat(300), input: tty.input, output: tty.output });
+  setImmediate(() => tty.rawStream.write('\r'));
+  await promise;
+  assert.match(tty.getOutput(), /Yes.*No/);
+});
