@@ -1248,6 +1248,10 @@ export async function executeShellCommand(rawLine: string, ctx: AppShellContext)
   if (cmd === '/install') {
     try {
       const parsed = parseArgs(args);
+      if (parsed.help || parsed.version) {
+        ctx.write('Usage: /install [--claude|--codex|--antigravity|--all|--local|--project] [--dry-run] [--uninstall]');
+        return 'continue';
+      }
       const res = runInstall({
         homeDir: ctx.homeDir,
         cwd: ctx.cwd,

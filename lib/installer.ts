@@ -258,7 +258,7 @@ export function parseArgs(argv: string[]): InstallerOptions {
   let i = 0;
   const takeValue = (flag: string): string => {
     const val = argv[++i];
-    if (!val || val.startsWith('--')) {
+    if (!val || /^-[A-Za-z-]/.test(val)) {
       throw new Error(`${flag} requires a value`);
     }
     return val;
@@ -455,7 +455,8 @@ export function parseArgs(argv: string[]): InstallerOptions {
         break;
       }
       case '--limit': {
-        const n = Number.parseInt(takeValue('--limit'), 10);
+        const rawLimit = takeValue('--limit');
+        const n = /^\d+$/.test(rawLimit) ? Number.parseInt(rawLimit, 10) : Number.NaN;
         if (!Number.isFinite(n) || n <= 0) {
           throw new Error('--limit must be a positive integer');
         }
@@ -523,6 +524,42 @@ export function parseArgs(argv: string[]): InstallerOptions {
       default:
         throw new Error(`Unknown flag: ${arg}. Run with --help to see valid options.`);
     }
+  }
+
+  const primaries: Array<[string, boolean]> = [
+    ['--check-run', checkRun !== undefined],
+    ['--inspect', inspect !== undefined],
+    ['--init-run', initRun !== undefined],
+    ['--prepare-step', prepareStep !== undefined],
+    ['--run-step', runStep !== undefined],
+    ['--run-all', runAll !== undefined],
+    ['--approve-gate', approveGate !== undefined],
+    ['--worktree-setup', worktreeSetup !== undefined],
+    ['--worktree-clean', worktreeClean !== undefined],
+    ['--rerun-from', rerunFrom !== undefined],
+    ['--check-paths', checkPaths !== undefined],
+    ['--run-status', runStatus !== undefined],
+    ['--setup-team', setupTeam !== undefined],
+    ['--doctor', doctor],
+  ];
+  const chosen = primaries.filter(([, on]) => on).map(([name]) => name);
+  if (chosen.length > 1) {
+    throw new Error(`Conflicting actions: ${chosen.join(', ')}. Run one at a time.`);
+  }
+  const dryRunUnsupported = [
+    '--init-run',
+    '--run-step',
+    '--run-all',
+    '--approve-gate',
+    '--worktree-setup',
+    '--worktree-clean',
+    '--rerun-from',
+  ].find((f) => chosen[0] === f);
+  if (dryRun && dryRunUnsupported) {
+    throw new Error(`--dry-run is not supported with ${dryRunUnsupported}`);
+  }
+  if (global && targets.has('project') && setupTeam !== undefined) {
+    throw new Error('Choose either -g/--global or -p/--project, not both');
   }
 
   if (workflow !== undefined && initRun === undefined) {

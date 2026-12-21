@@ -1741,3 +1741,11 @@ test('initRun --force refuses to write through a symlinked run.json', () => {
   assert.throws(() => initRun(taskDir, 'bugfix', { homeDir: home, force: true }), /symlink/);
   assert.equal(fs.readFileSync(outside, 'utf8'), 'keep');
 });
+
+test('parseArgs rejects conflicting actions, flag-like values, bad limits and dry-run on mutations', () => {
+  assert.throws(() => parseArgs(['--check-run', 'x', '--inspect']), /Conflicting actions/);
+  assert.throws(() => parseArgs(['--init-run', '-h']), /requires a value/);
+  assert.throws(() => parseArgs(['issues', '--limit', '3abc']), /--limit must be/);
+  assert.throws(() => parseArgs(['--worktree-clean', 'd', '--dry-run']), /--dry-run is not supported/);
+  assert.throws(() => parseArgs(['--setup-team', '-g', '-p']), /either -g/);
+});

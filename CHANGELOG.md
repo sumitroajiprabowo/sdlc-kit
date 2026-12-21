@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- CLI validation (#88): conflicting primary actions, flag-like values (`--init-run -h`), non-integer `--limit`, `-g` with `-p`, `--dry-run` on mutating commands and a bare `--json` are rejected instead of acting; `/install --help` no longer installs. **Behavior change:** combining several primary actions now errors.
 - Identifier/containment (#82): step ids must match a portable grammar (no `..`/separators), `validateWorkflow` tolerates null steps, `initRun` refuses symlinked `run.json`/`board.md`/`contracts`, and the issues scanner ignores symlinked `run.json`/`plan.md`.
 - Role permissions (#78): dispatch refuses disabled/skipped roles and read-only↔write step role overrides; separation-of-duties treats an unspecified model as the CLI default; `/ask` honours a disabled tech-lead. Tech-lead default-branch guard is unchanged (deferred).
 - Worktree safety (#77): `--worktree-setup` only reuses a sibling directory that is a registered git worktree of the repo; `--worktree-clean` refuses foreign or dirty worktrees (no more `--force`) and surfaces roster errors; owned-path checks use NUL-delimited git output and flag renames whose source is outside the owned paths. **Behavior change:** cleanup of a worktree with uncommitted changes now fails until they are committed or discarded.
