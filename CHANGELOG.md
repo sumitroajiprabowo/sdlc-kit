@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.17.3] - 2026-12-22
+
 ### Fixed
 
 - **run-engine**: the takeover mutex is created atomically by hard link and a dead mutex is removed by verified rename, so it is never read empty or deleted while live (#130).
