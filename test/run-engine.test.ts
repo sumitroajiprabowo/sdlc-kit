@@ -23,6 +23,7 @@ import {
   resolveRoleRepoDir,
   resolveScriptRepoDirs,
   routeMessagesToBoard,
+  runNextWave,
   runScriptStep,
   runStepAsync,
   runUntilGate,
@@ -1584,4 +1585,76 @@ test('runUntilGate stops with the validation errors when the board is invalid', 
   assert.equal(res.status, 'failed');
   assert.ok(res.errors.length > 0);
   assert.equal(res.results.length, 0);
+});
+
+test('a second worker cannot claim a step that is already running', async () => {
+  const { proj, taskDir } = writeTask([{ id: 'checks', type: 'script', run: 'node -e ""' }]);
+  let calls = 0;
+  let release: () => void = () => {};
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const runner = async () => {
+    calls += 1;
+    await gate;
+    return { status: 0, stdout: 'ok', stderr: '' };
+  };
+  const first = runStepAsync(taskDir, 'checks', { cwd: proj, asyncRunner: runner });
+  await assert.rejects(runStepAsync(taskDir, 'checks', { cwd: proj, asyncRunner: runner }), /already running/);
+  release();
+  const res = await first;
+  assert.equal(res.status, 'done');
+  assert.equal(calls, 1);
+  const run = JSON.parse(fs.readFileSync(path.join(taskDir, 'run.json'), 'utf8'));
+  assert.equal(run.steps.checks.claim, undefined);
+  assert.equal(fs.existsSync(path.join(taskDir, 'run.lock')), false);
+});
+
+test('a result from a reset step is discarded instead of overwriting the reset state', async () => {
+  const { proj, taskDir } = writeTask([{ id: 'checks', type: 'script', run: 'node -e ""' }]);
+  const runner = async () => {
+    rerunFromStep(taskDir, 'checks', { homeDir: proj });
+    return { status: 0, stdout: 'late', stderr: '' };
+  };
+  await assert.rejects(runStepAsync(taskDir, 'checks', { cwd: proj, asyncRunner: runner }), /reset or superseded/);
+  const run = JSON.parse(fs.readFileSync(path.join(taskDir, 'run.json'), 'utf8'));
+  assert.equal(run.steps.checks.status, 'pending');
+  assert.equal(run.steps.checks.claim, undefined);
+});
+
+test('a wave waits for sibling steps before surfacing a rejection', async () => {
+  const roles = { 'tech-lead': { cli: 'claude', model: 'opus', enabled: true } };
+  const { proj, taskDir } = writeTask(
+    [
+      { id: 'a', type: 'agent', role: 'tech-lead' },
+      { id: 'b', type: 'agent', role: 'tech-lead' },
+    ],
+    roles,
+  );
+  const initial = JSON.parse(fs.readFileSync(path.join(taskDir, 'run.json'), 'utf8'));
+  initial.steps = { a: { status: 'pending', attempts: 0 }, b: { status: 'pending', attempts: 0 } };
+  fs.writeFileSync(path.join(taskDir, 'run.json'), JSON.stringify(initial));
+  let siblingFinished = false;
+  let started = 0;
+  const runner = async () => {
+    started += 1;
+    if (started === 1) throw new Error('boom');
+    await new Promise((r) => setTimeout(r, 50));
+    siblingFinished = true;
+    return okRun();
+  };
+  await assert.rejects(runNextWave(taskDir, { cwd: proj, homeDir: proj, asyncRunner: runner }), /boom/);
+  assert.equal(siblingFinished, true);
+});
+
+test('initRun --force archives the previous board instead of reusing its stale messages', () => {
+  const home = makeTempDir('sdlc-re-force-home-');
+  const proj = makeTempDir('sdlc-re-force-proj-');
+  const taskDir = path.join(proj, '.claude', 'tasks', 't');
+  initRun(taskDir, 'feature', { homeDir: home, cwd: proj });
+  fs.appendFileSync(path.join(taskDir, 'board.md'), '[design] backend → all: DECISION old\n');
+  initRun(taskDir, 'bugfix', { homeDir: home, cwd: proj, force: true });
+  assert.equal(fs.readFileSync(path.join(taskDir, 'board.md'), 'utf8').includes('DECISION old'), false);
+  assert.ok(fs.readdirSync(taskDir).some((f) => /^board\..*\.prev\.md$/.test(f)));
+  assert.deepEqual(checkRun(taskDir, { homeDir: home }).errors, []);
 });
