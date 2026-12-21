@@ -116,7 +116,10 @@ function ownerAlive(token: string): boolean {
  */
 function takeOverStaleLock(lockPath: string, takeoverPath: string, seen: fs.Stats, owner: string): void {
   try {
-    if (!ownerAlive(fs.readFileSync(takeoverPath, 'utf8'))) fs.rmSync(takeoverPath, { force: true }); // crashed taker
+    const held = fs.readFileSync(takeoverPath, 'utf8');
+    const age = Date.now() - fs.statSync(takeoverPath).mtimeMs;
+    // An empty file is a taker between create and write: give it time before judging it dead.
+    if (age > 10_000 || (held !== '' && !ownerAlive(held))) fs.rmSync(takeoverPath, { force: true }); // crashed taker
   } catch {
     // no mutex yet
   }
@@ -127,7 +130,8 @@ function takeOverStaleLock(lockPath: string, takeoverPath: string, seen: fs.Stat
   }
   try {
     const observed = fs.readFileSync(lockPath, 'utf8');
-    if (ownerAlive(observed)) return; // a live owner may just be slow; never take its lock
+    // A live pid may just be slow, but a lock held for 10 minutes is a reused pid, not a short section.
+    if (ownerAlive(observed) && Date.now() - seen.mtimeMs < 600_000) return;
     const now = fs.statSync(lockPath);
     if (now.mtimeMs === seen.mtimeMs && now.ino === seen.ino) {
       if (fs.readFileSync(lockPath, 'utf8') === observed) fs.rmSync(lockPath, { force: true });

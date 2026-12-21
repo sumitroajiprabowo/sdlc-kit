@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **run-engine**: an empty takeover mutex is not mistaken for a dead taker, and a lock held by a live-but-reused pid is recoverable after 10 minutes (#123).
 - **run-engine**: a stale lock is only taken over when its owner pid is dead; panel log collisions are checked case-insensitively and the log reference is omitted when no log is written (#122).
 - **run-engine**: panel member logs are best-effort and never overwrite the step's own report or artifacts (#121).
 - **run-engine**: stale-lock takeover is serialized by a `run.lock.takeover` mutex; takers re-verify the lock under it and unlink only the exact dead lock, with no move-and-restore step that could leave two owners (#118, #120).
