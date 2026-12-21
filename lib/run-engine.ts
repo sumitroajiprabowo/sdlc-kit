@@ -1640,9 +1640,13 @@ async function runStepClaimed(
         });
         const extracted = extractWorkerOutput(cfg.cli, out.stdout, { stderr: out.stderr });
         // A superseded worker must not leave artifacts behind; the claim check below discards its result.
-        const logPath = claimIsCurrent(taskDir, stepId, token)
-          ? writeWorkerLog(taskDir, `${stepId}-${member}`, spec.command, workDir, out)
-          : '';
+        let logPath = '';
+        withRunLock(taskDir, () => {
+          // Claim check and write happen under the lock, so a reset cannot slip in between them.
+          if (claimIsCurrent(taskDir, stepId, token)) {
+            logPath = writeWorkerLog(taskDir, `${stepId}-${member}`, spec.command, workDir, out);
+          }
+        });
         return { member, cli: cfg.cli, out, extracted, logPath };
       }),
     );

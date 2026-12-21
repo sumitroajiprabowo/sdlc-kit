@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `run-engine`: stale `run.lock` takeover fingerprints the lock (content and mtime), re-checks before the move and restores a live lock atomically.
+- `run-engine`: panel member logs are written under the run lock after the claim check.
+
 - `run-engine`: a stale `run.lock` takeover verifies the moved lock still matches what was seen stale, so a live owner's fresh lock is never discarded.
 - `run-engine`: a direct `--run-step` retry folds the failed attempt's spend into the run total instead of overwriting it.
 - `run-engine`: `--run-all` no longer schedules a step that already holds a fresh claim.

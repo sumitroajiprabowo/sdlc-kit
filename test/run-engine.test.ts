@@ -1904,3 +1904,16 @@ test('a lock refreshed by a live owner is not taken over as stale', async () => 
   assert.ok(Date.now() - started >= 250, 'waited for the live owner instead of taking over');
   assert.equal(fs.readdirSync(taskDir).filter((f) => f.includes('.stale-')).length, 0);
 });
+
+test('a superseded panel step leaves no member logs behind', async () => {
+  const { proj, taskDir } = writeTask([{ id: 'review', type: 'agent', role: 'panel', panel: ['reviewer'] }], {
+    reviewer: { cli: 'claude', model: 'opus', enabled: true },
+  });
+  const asyncRunner = async () => {
+    rerunFromStep(taskDir, 'review', { homeDir: proj });
+    return okRun('Status: PASS');
+  };
+  await assert.rejects(runStepAsync(taskDir, 'review', { cwd: proj, homeDir: proj, asyncRunner }), /superseded/);
+  assert.equal(fs.existsSync(path.join(taskDir, 'review-reviewer.log')), false);
+  assert.equal(fs.existsSync(path.join(taskDir, 'review-report.md')), false);
+});
