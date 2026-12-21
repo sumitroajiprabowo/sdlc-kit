@@ -1762,3 +1762,17 @@ test('resolveOwnerRoles matches backslash paths from Windows logs', () => {
   );
   assert.deepEqual(owners, ['frontend']);
 });
+
+test('rerunFromStep keeps spent budget and clears nothing it should carry', () => {
+  const home = makeTempDir('sdlc-carry-home-');
+  const proj = makeTempDir('sdlc-carry-proj-');
+  const taskDir = path.join(proj, '.claude', 'tasks', 'carry');
+  initRun(taskDir, 'feature', { homeDir: home, cwd: proj });
+  const state = JSON.parse(fs.readFileSync(path.join(taskDir, 'run.json'), 'utf8'));
+  state.steps.clarify = { status: 'done', attempts: 1, tokens: { costUsd: 1 } };
+  fs.writeFileSync(path.join(taskDir, 'run.json'), JSON.stringify(state));
+  rerunFromStep(taskDir, 'clarify', { homeDir: home });
+  const after = JSON.parse(fs.readFileSync(path.join(taskDir, 'run.json'), 'utf8'));
+  assert.equal(after.carriedCostUsd, 1);
+  assert.equal(getRunStatus(taskDir, { homeDir: home }).totals.costUsd, 1);
+});

@@ -45,6 +45,8 @@ export interface RunState {
   workflow: string;
   context?: ContextSummary;
   budget?: { maxCostUsd?: number };
+  /** Spend of step results discarded by reruns; keeps budget caps honest across retries. */
+  carriedCostUsd?: number;
   roleFingerprints?: Record<string, string>;
   /** Roles excluded from this run only (team.json is untouched). */
   skipRoles?: string[];
@@ -519,6 +521,9 @@ function rerunFromStepLocked(
     const wfStep = byId.get(id);
     if (!wfStep) continue;
     const prev = state.steps[id] ?? { status: 'pending', attempts: 0 };
+    if (typeof prev.tokens?.costUsd === 'number') {
+      state.carriedCostUsd = Number(((state.carriedCostUsd ?? 0) + prev.tokens.costUsd).toFixed(6));
+    }
     if (isRoleDisabled(wfStep, roster, state.skipRoles ?? [])) {
       state.steps[id] = { status: 'skipped', attempts: prev.attempts ?? 0 };
       continue;
@@ -909,7 +914,7 @@ export function getRunStatus(
   let durationMs = 0;
   let inputTokens = 0;
   let outputTokens = 0;
-  let costUsd = 0;
+  let costUsd = state.carriedCostUsd ?? 0;
   for (const s of Object.values(state.steps)) {
     if (typeof s.durationMs === 'number') durationMs += s.durationMs;
     if (typeof s.tokens?.input === 'number') inputTokens += s.tokens.input;
@@ -1418,7 +1423,10 @@ async function runStepClaimed(
 
   const maxCost = state.budget?.maxCostUsd;
   if (typeof maxCost === 'number' && Number.isFinite(maxCost)) {
-    const spent = Object.values(state.steps).reduce((sum, s) => sum + (s.tokens?.costUsd ?? 0), 0);
+    const spent = Object.values(state.steps).reduce(
+      (sum, s) => sum + (s.tokens?.costUsd ?? 0),
+      state.carriedCostUsd ?? 0,
+    );
     if (spent >= maxCost) {
       return {
         ok: false,
@@ -1434,6 +1442,12 @@ async function runStepClaimed(
   const runner = opts.asyncRunner ?? defaultAsyncSpawnRunner;
 
   if (step.type === 'script') {
+    const prevScript = state.steps[stepId];
+    if (!opts.force && prevScript?.status === 'failed' && (prevScript.attempts ?? 0) >= 2) {
+      throw new Error(
+        `Circuit breaker: step "${stepId}" already failed ${prevScript.attempts} times (pass --force or --rerun-from to retry)`,
+      );
+    }
     const baseDir = opts.cwd ?? process.cwd();
     const dirs = opts.cwd
       ? [resolveRoleRepoDir(baseDir, state.repo)]
@@ -1481,6 +1495,7 @@ async function runStepClaimed(
       latest.steps[stepId] = { ...cur, status, attempts: (cur.attempts ?? 0) + 1, durationMs, exitCode };
       if (timedOut) latest.steps[stepId].timedOut = true;
       else delete latest.steps[stepId].timedOut;
+      delete latest.steps[stepId].stale;
     });
     return {
       ok,
@@ -1637,6 +1652,7 @@ async function runStepClaimed(
       };
       if (anyTimedOut) latest.steps[stepId].timedOut = true;
       else delete latest.steps[stepId].timedOut;
+      delete latest.steps[stepId].stale;
       if (Object.keys(sessionUpdates).length > 0) latest.sessions = { ...(latest.sessions ?? {}), ...sessionUpdates };
     });
     return {
@@ -1952,6 +1968,7 @@ export function collectRunStats(cwd: string = process.cwd()): RunStatsSummary {
           totalOutputTokens += s.tokens?.output ?? 0;
           runCost += s.tokens?.costUsd ?? 0;
         }
+        runCost += typeof parsed.carriedCostUsd === 'number' ? parsed.carriedCostUsd : 0;
         totalCostUsd += runCost;
         const sb = Array.isArray(parsed.sendbacks) ? parsed.sendbacks.length : 0;
         totalSendbacks += sb;
