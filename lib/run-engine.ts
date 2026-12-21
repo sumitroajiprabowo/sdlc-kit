@@ -1599,7 +1599,10 @@ async function runStepClaimed(
           ...(opts.onData ? { onData: opts.onData } : {}),
         });
         const extracted = extractWorkerOutput(cfg.cli, out.stdout, { stderr: out.stderr });
-        const logPath = writeWorkerLog(taskDir, `${stepId}-${member}`, spec.command, workDir, out);
+        // A superseded worker must not leave artifacts behind; the claim check below discards its result.
+        const logPath = claimIsCurrent(taskDir, stepId, token)
+          ? writeWorkerLog(taskDir, `${stepId}-${member}`, spec.command, workDir, out)
+          : '';
         return { member, cli: cfg.cli, out, extracted, logPath };
       }),
     );
@@ -1613,6 +1616,7 @@ async function runStepClaimed(
     let costSum = 0;
     let anyTimedOut = false;
     const sessionUpdates: Record<string, { cli: string; id: string }> = {};
+    const boardEntries: Array<{ member: string; body: string }> = [];
     if (!claimIsCurrent(taskDir, stepId, token)) {
       throw new Error(`Step "${stepId}" was reset or superseded while running; its result was discarded`);
     }
@@ -1648,7 +1652,7 @@ async function runStepClaimed(
       }
       anyTimedOut ||= Boolean(pr.out.timedOut);
       combinedSections.push(`## ${pr.member} (${pr.cli})\n${body}\n`);
-      routeMessagesToBoard(taskDir, stepId, pr.member, body);
+      boardEntries.push({ member: pr.member, body });
       if (pr.extracted.sessionId) sessionUpdates[pr.member] = { cli: pr.cli, id: pr.extracted.sessionId };
       inSum += pr.extracted.tokens?.input ?? 0;
       outSum += pr.extracted.tokens?.output ?? 0;
@@ -1659,10 +1663,12 @@ async function runStepClaimed(
       step.artifacts?.[0] && isSafeRelativeArtifact(step.artifacts[0]) ? step.artifacts[0] : `${stepId}-report.md`;
     const reportPath = path.join(taskDir, artifactRel);
     const reportBody = combinedSections.join('\n');
-    fs.writeFileSync(reportPath, `${reportBody}\n`, 'utf8');
 
     const nextStatus = allOk ? 'done' : anyBlocked && !anyHardFail ? 'blocked' : 'failed';
     commitStep(taskDir, stepId, token, (latest) => {
+      // Written under the run lock, after the claim is verified, so a superseded worker leaves nothing behind.
+      fs.writeFileSync(reportPath, `${reportBody}\n`, 'utf8');
+      for (const entry of boardEntries) routeMessagesToBoard(taskDir, stepId, entry.member, entry.body);
       carryPriorCost(latest, stepId);
       latest.steps[stepId] = {
         ...prev,
@@ -1745,15 +1751,9 @@ async function runStepClaimed(
   }
   const extracted = extractWorkerOutput(cli, runOut.stdout, { stderr: runOut.stderr });
   const exitCode = runOut.status ?? (runOut.timedOut ? 124 : 1);
-  const workerLog = writeWorkerLog(taskDir, stepId, spec.command, workDir, runOut);
-
   const reportBody =
-    extracted.reportText ||
-    runOut.stderr.trim() ||
-    `Status: FAIL\n- No output produced (see ${path.basename(workerLog)}).\n`;
+    extracted.reportText || runOut.stderr.trim() || `Status: FAIL\n- No output produced (see ${stepId}.log).\n`;
   const reportPath = path.join(taskDir, `${stepId}-report.md`);
-  fs.writeFileSync(reportPath, `${reportBody}\n`, 'utf8');
-  routeMessagesToBoard(taskDir, stepId, resolvedRole, reportBody);
 
   const blocked = extracted.status === 'BLOCKED';
   const failed =
@@ -1762,6 +1762,10 @@ async function runStepClaimed(
 
   // Re-read after the await: sibling steps of the same parallel wave may have written run.json meanwhile.
   commitStep(taskDir, stepId, token, (latestState) => {
+    // Written under the run lock, after the claim is verified, so a superseded worker leaves nothing behind.
+    writeWorkerLog(taskDir, stepId, spec.command, workDir, runOut);
+    fs.writeFileSync(reportPath, `${reportBody}\n`, 'utf8');
+    routeMessagesToBoard(taskDir, stepId, resolvedRole, reportBody);
     carryPriorCost(latestState, stepId);
     latestState.steps[stepId] = {
       ...prev,

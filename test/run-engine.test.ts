@@ -1828,3 +1828,19 @@ test('a step holding a fresh claim is not offered as ready', () => {
   fs.writeFileSync(runPath, JSON.stringify(state));
   assert.deepEqual(getRunStatus(taskDir, {}).readySteps, ['checks']);
 });
+
+test('a superseded agent worker leaves no log, report or board entry behind', async () => {
+  const { proj, taskDir } = writeTask([{ id: 'plan', type: 'agent', role: 'tech-lead' }], {
+    'tech-lead': { cli: 'claude', model: 'opus', enabled: true },
+  });
+  const board = path.join(taskDir, 'board.md');
+  const before = fs.existsSync(board) ? fs.readFileSync(board, 'utf8') : '';
+  const asyncRunner = async () => {
+    rerunFromStep(taskDir, 'plan', { homeDir: proj });
+    return okRun('Status: DONE\nMESSAGE tech-lead -> backend: hello');
+  };
+  await assert.rejects(runStepAsync(taskDir, 'plan', { cwd: proj, homeDir: proj, asyncRunner }), /superseded/);
+  assert.equal(fs.existsSync(path.join(taskDir, 'plan-report.md')), false);
+  assert.equal(fs.existsSync(path.join(taskDir, 'plan.log')), false);
+  assert.equal(fs.existsSync(board) ? fs.readFileSync(board, 'utf8') : '', before);
+});
