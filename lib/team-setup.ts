@@ -142,7 +142,7 @@ function defaultCliForRole(role: RoleDefinition, available: DetectedCli[]): Dete
     security: ['agy', 'claude', 'copilot', 'codex', 'opencode'],
     reviewer: ['codex', 'copilot', 'claude', 'agy', 'opencode'],
   };
-  for (const id of preference[role.name] ?? []) {
+  for (const id of Object.hasOwn(preference, role.name) ? (preference[role.name] ?? []) : []) {
     const found = available.find((c) => c.id === id);
     if (found) return found;
   }
@@ -911,7 +911,15 @@ export async function runTeamSetup(opts: TeamSetupOptions = {}): Promise<TeamSet
 
     write(`\n${formatRosterTable(roles)}`);
 
-    const config: TeamConfig = { $schema: TEAM_SCHEMA_URL, version: 1, roles };
+    // Keep unrelated top-level keys (e.g. `budget`) of the file being rewritten.
+    let preserved: Record<string, unknown> = {};
+    try {
+      const prior = JSON.parse(fs.readFileSync(targetPath, 'utf8')) as unknown;
+      if (prior && typeof prior === 'object' && !Array.isArray(prior)) preserved = prior as Record<string, unknown>;
+    } catch {
+      // no readable prior config
+    }
+    const config: TeamConfig = { ...preserved, $schema: TEAM_SCHEMA_URL, version: 1, roles };
     let wrote = false;
     if (!opts.dryRun) {
       let shouldWrite = true;

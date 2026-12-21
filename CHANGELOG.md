@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- Team setup (#94): rewriting `team.json` preserves unrelated top-level keys such as `budget`, and a role literally named like an `Object` property (`constructor`) no longer crashes CLI selection. Deferred: scope-leak of project roles into global edits, concurrent-edit merging, and probe-failure model sharing.
 - Manifest (#85): a corrupt manifest is reported instead of silently reset (and deleted on uninstall), and ownership records that are not normalized absolute paths (e.g. `dir/../notes.md`) or have non-string hashes are ignored. Deferred: concurrent-install locking, legacy-command ordering, and project-only version bumps.
 - Installer settings (#84): `--optimize` no longer activates a statusline script it skipped as user-owned, ignores non-object `settings.json`, and uninstall keeps a statusLine carrying user-added keys. Deferred: manifest persistence/locking rework, case-insensitive Windows keys, shell-escaping of the home path.
 - Filesystem safety (#83): `writeFileAtomic` uses an unpredictable, exclusively created temp file with the final mode applied at creation, and `--setup-team` writes through it and treats a dangling symlink destination as existing. Deferred: symlink checks for project scaffolding paths in the installer.

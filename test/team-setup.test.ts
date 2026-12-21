@@ -800,3 +800,38 @@ test('auto preset never gives Amp a read-only role', () => {
   assert.equal(mixed.reviewer?.cli, 'claude');
   assert.equal(mixed.security?.cli, 'claude');
 });
+
+test('runTeamSetup keeps unrelated top-level keys such as budget when rewriting', async () => {
+  const proj = makeTempDir('sdlc-kit-keep-budget-');
+  fs.mkdirSync(path.join(proj, '.sdlc'), { recursive: true });
+  fs.writeFileSync(
+    path.join(proj, '.sdlc', 'team.json'),
+    JSON.stringify({ version: 1, budget: { maxCostUsd: 1 }, roles: {} }),
+  );
+  const detected: DetectedCli[] = [
+    { id: 'claude', label: 'Claude Code', binary: 'claude', available: true, binaryPath: '/usr/bin/claude' },
+  ];
+  const answers = ['y', '0', 'my-agent', 'my-model', 'n', 'n', 'n', 'n', 'n', 'n', 'n', '1'];
+  let i = 0;
+  const res = await runTeamSetup({
+    cwd: proj,
+    homeDir: proj,
+    force: true,
+    detectClis: () => detected,
+    inspect: () => ({
+      mode: 'single-repo',
+      stacks: ['node'],
+      packageManager: 'npm',
+      commands: {},
+      profiles: [],
+      hasCi: false,
+      hasE2e: false,
+      docs: [],
+    }),
+    prompt: async () => answers[i++] ?? '',
+    write: () => {},
+  });
+  assert.equal(res.wrote, true);
+  const saved = JSON.parse(fs.readFileSync(path.join(proj, '.sdlc', 'team.json'), 'utf8'));
+  assert.deepEqual(saved.budget, { maxCostUsd: 1 });
+});
