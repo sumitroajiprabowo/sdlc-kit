@@ -198,6 +198,12 @@ function claimIsCurrent(taskDir: string, stepId: string, token: string): boolean
   return readRunState(taskDir).steps[stepId]?.claim?.id === token;
 }
 
+/** Fold a finished attempt's spend into the run total before a retry overwrites the step's tokens. */
+function carryPriorCost(state: RunState, stepId: string): void {
+  const cost = state.steps[stepId]?.tokens?.costUsd;
+  if (typeof cost === 'number') state.carriedCostUsd = Number(((state.carriedCostUsd ?? 0) + cost).toFixed(6));
+}
+
 /** Apply a worker result only if its claim is still current; a reset or superseded attempt is discarded. */
 function commitStep(taskDir: string, stepId: string, token: string, mutate: (state: RunState) => void): void {
   withRunLock(taskDir, () => {
@@ -1655,8 +1661,10 @@ async function runStepClaimed(
 
     const nextStatus = allOk ? 'done' : anyBlocked && !anyHardFail ? 'blocked' : 'failed';
     commitStep(taskDir, stepId, token, (latest) => {
+      carryPriorCost(latest, stepId);
       latest.steps[stepId] = {
         ...prev,
+        tokens: undefined,
         status: nextStatus,
         attempts: (prev.attempts ?? 0) + 1,
         durationMs,
@@ -1752,8 +1760,10 @@ async function runStepClaimed(
 
   // Re-read after the await: sibling steps of the same parallel wave may have written run.json meanwhile.
   commitStep(taskDir, stepId, token, (latestState) => {
+    carryPriorCost(latestState, stepId);
     latestState.steps[stepId] = {
       ...prev,
+      tokens: undefined,
       status: nextStatus,
       attempts: (prev.attempts ?? 0) + 1,
       role: resolvedRole,

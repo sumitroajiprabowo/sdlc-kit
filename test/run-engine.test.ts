@@ -1800,3 +1800,19 @@ test('a stale run.lock is taken over, a fresh one is never removed', async () =>
     [],
   );
 });
+
+test('a direct step retry keeps the spend of the failed attempt', async () => {
+  const { proj, taskDir } = writeTask([{ id: 'plan', type: 'agent', role: 'tech-lead' }], {
+    'tech-lead': { cli: 'claude', model: 'opus', enabled: true },
+  });
+  const asyncRunner = async () => ({
+    status: 0,
+    stdout: JSON.stringify({ result: 'Status: FAIL', total_cost_usd: 0.5 }),
+    stderr: '',
+  });
+  await runStepAsync(taskDir, 'plan', { cwd: proj, homeDir: proj, asyncRunner });
+  await runStepAsync(taskDir, 'plan', { cwd: proj, homeDir: proj, asyncRunner, force: true });
+  const run = JSON.parse(fs.readFileSync(path.join(taskDir, 'run.json'), 'utf8'));
+  assert.equal(run.carriedCostUsd, 0.5);
+  assert.equal(getRunStatus(taskDir, { homeDir: proj }).totals.costUsd, 1);
+});
