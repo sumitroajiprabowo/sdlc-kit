@@ -72,7 +72,8 @@ export function parseGitRemoteUrl(
   let host = '';
   let slug = '';
 
-  const sshMatch = /^(?:ssh:\/\/)?git@([^:/]+)[:/](.+?)(?:\.git)?\/?$/i.exec(raw);
+  const sshUrl = /^ssh:\/\/(?:[^@/]+@)?([^:/]+)(?::\d+)?\/(.+?)(?:\.git)?\/?$/i.exec(raw);
+  const sshMatch = sshUrl ?? /^git@([^:/]+):(.+?)(?:\.git)?\/?$/i.exec(raw);
   if (sshMatch?.[1] && sshMatch[2]) {
     host = sshMatch[1].toLowerCase();
     slug = sshMatch[2];
@@ -86,13 +87,20 @@ export function parseGitRemoteUrl(
 
   if (!host || !slug.includes('/')) return null;
 
-  const provider: 'github' | 'gitlab' | 'other' = host.includes('github')
+  // Credentials are only sent to hosts whose first DNS label (or whole name) is the provider,
+  // never to an arbitrary host that merely contains the word.
+  const provider: 'github' | 'gitlab' | 'other' = /^(?:[^.]+\.)?github\.com$|^github\./.test(host)
     ? 'github'
-    : host.includes('gitlab')
+    : /^(?:[^.]+\.)?gitlab\.com$|^gitlab\./.test(host)
       ? 'gitlab'
       : 'other';
 
   return { provider, host, slug };
+}
+
+/** Strip userinfo (user:token@) from a remote URL before it is shown or logged. */
+function redactRemoteUrl(url: string): string {
+  return url.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^@/\s]*@/i, '$1***@');
 }
 
 function defaultIssueCommandRunner(
@@ -107,6 +115,7 @@ function defaultIssueCommandRunner(
     ...(resolved.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
     encoding: 'utf8',
     timeout: opts.timeoutMs,
+    maxBuffer: 64 * 1024 * 1024,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   return {
@@ -281,9 +290,10 @@ function parseGitHubIssuesJson(raw: string, repoName: string, repoDir: string, r
     updatedAt?: string;
     url?: string;
   }>;
-  if (!Array.isArray(parsed)) return [];
+  if (!Array.isArray(parsed)) throw new Error('expected a JSON array');
 
   return parsed.map((row) => {
+    if (!row || typeof row !== 'object' || typeof row.number !== 'number') throw new Error('malformed issue row');
     const num = typeof row.number === 'number' ? row.number : 0;
     const title = typeof row.title === 'string' ? row.title.trim() : '';
     const labels = (row.labels ?? []).map((l) => (typeof l === 'string' ? l : (l?.name ?? ''))).filter(Boolean);
@@ -321,9 +331,10 @@ function parseGitLabIssuesJson(raw: string, repoName: string, repoDir: string, r
     updated_at?: string;
     web_url?: string;
   }>;
-  if (!Array.isArray(parsed)) return [];
+  if (!Array.isArray(parsed)) throw new Error('expected a JSON array');
 
   return parsed.map((row) => {
+    if (!row || typeof row !== 'object' || typeof row.iid !== 'number') throw new Error('malformed issue row');
     const num = typeof row.iid === 'number' ? row.iid : 0;
     const title = typeof row.title === 'string' ? row.title.trim() : '';
     const labels = Array.isArray(row.labels) ? row.labels.filter((l): l is string => typeof l === 'string') : [];
@@ -465,7 +476,9 @@ export function scanWorkspaceIssues(cwd: string = process.cwd(), opts: ScanIssue
         repo: target.name,
         path: target.dir,
         provider: 'local',
-        ...(originUrl ? { warning: `Unsupported remote tracker (${originUrl}); showing local tasks only` } : {}),
+        ...(originUrl
+          ? { warning: `Unsupported remote tracker (${redactRemoteUrl(originUrl)}); showing local tasks only` }
+          : {}),
       });
     }
 

@@ -169,3 +169,11 @@ test('scanWorkspaceIssues handles tracker CLI failure gracefully and CLI issues 
   assert.equal(parsed.mode, 'single-repo');
   assert.equal(parsed.issues[0]?.title, 'Fix header alignment');
 });
+
+test('parseGitRemoteUrl handles ssh ports and only trusts provider hosts', () => {
+  assert.equal(parseGitRemoteUrl('ssh://git@gitlab.example.com:2222/team/app.git')?.slug, 'team/app');
+  assert.equal(parseGitRemoteUrl('ssh://git@gitlab.example.com:2222/team/app.git')?.host, 'gitlab.example.com');
+  assert.equal(parseGitRemoteUrl('https://evilgitlab.attacker.io/a/b')?.provider, 'other');
+  assert.equal(parseGitRemoteUrl('https://attacker.io/github/b')?.provider, 'other');
+  assert.equal(parseGitRemoteUrl('https://gitlab.com/a/b')?.provider, 'gitlab');
+});
