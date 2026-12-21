@@ -137,7 +137,16 @@ function acquireTakeoverMutex(takeoverPath: string, owner: string): boolean {
         fs.linkSync(tmp, takeoverPath);
         return true;
       } catch (err) {
-        if ((err as NodeJS.ErrnoException).code !== 'EEXIST') return false;
+        const code = (err as NodeJS.ErrnoException).code;
+        if (code === 'EPERM' || code === 'ENOTSUP' || code === 'ENOSYS' || code === 'EXDEV') {
+          // No hard links on this filesystem: fall back to an exclusive create.
+          try {
+            fs.writeFileSync(takeoverPath, owner, { flag: 'wx' });
+            return true;
+          } catch (e2) {
+            if ((e2 as NodeJS.ErrnoException).code !== 'EEXIST') return false;
+          }
+        } else if (code !== 'EEXIST') return false;
       }
       try {
         const held = fs.readFileSync(takeoverPath, 'utf8');
