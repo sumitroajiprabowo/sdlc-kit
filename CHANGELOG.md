@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.17.4] - 2026-12-22
+
 ### Fixed
 
 - **run-engine**: the takeover mutex falls back to an exclusive create on filesystems without hard links, so stale locks stay recoverable there (#133).
