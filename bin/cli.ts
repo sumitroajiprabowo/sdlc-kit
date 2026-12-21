@@ -360,6 +360,7 @@ async function main(): Promise<void> {
           console.log(`Waiting gate(s): ${res.gateSteps.join(', ')}`);
         }
         for (const d of res.dissents) console.log(`  [DISSENT] ${d}`);
+        for (const e of res.errors) console.error(`  [ERROR] ${e}`);
       }
       if (res.status === 'failed' || res.status === 'blocked-budget') process.exitCode = 1;
     } catch (err) {

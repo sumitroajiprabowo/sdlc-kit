@@ -1549,3 +1549,39 @@ test('extractWorkerOutput ignores an unfilled status template and takes the real
   );
   assert.equal(extracted.status, 'FAIL');
 });
+
+test('gates and steps with unmet prerequisites are not ready and cannot be run or approved', async () => {
+  const home = makeTempDir('sdlc-re-prereq-home-');
+  const proj = makeTempDir('sdlc-re-prereq-proj-');
+  const taskDir = path.join(proj, '.claude', 'tasks', 't');
+  initRun(taskDir, 'bugfix', { homeDir: home, cwd: proj });
+
+  const status = getRunStatus(taskDir, { homeDir: home });
+  assert.ok(status.readySteps.includes('reproduce'));
+  assert.ok(!status.readySteps.includes('gate-accept'));
+  assert.ok(!status.readySteps.includes('fix'));
+
+  const approval = approveGate(taskDir, 'gate-accept', { homeDir: home });
+  assert.equal(approval.ok, false);
+  assert.ok(
+    approval.errors.some((e) => /not ready/.test(e)),
+    JSON.stringify(approval.errors),
+  );
+  const after = JSON.parse(fs.readFileSync(path.join(taskDir, 'run.json'), 'utf8'));
+  assert.notEqual(after.steps['gate-accept']?.approvedBy, 'user');
+
+  await assert.rejects(runStepAsync(taskDir, 'fix', { homeDir: home }), /not ready: waiting for/);
+});
+
+test('runUntilGate stops with the validation errors when the board is invalid', async () => {
+  const home = makeTempDir('sdlc-re-wave-home-');
+  const proj = makeTempDir('sdlc-re-wave-proj-');
+  const taskDir = path.join(proj, '.claude', 'tasks', 't');
+  initRun(taskDir, 'bugfix', { homeDir: home, cwd: proj });
+  fs.appendFileSync(path.join(taskDir, 'board.md'), '[reproduce] tech-lead → all: INFO bogus\n');
+
+  const res = await runUntilGate(taskDir, { homeDir: home });
+  assert.equal(res.status, 'failed');
+  assert.ok(res.errors.length > 0);
+  assert.equal(res.results.length, 0);
+});
