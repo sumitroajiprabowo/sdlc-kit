@@ -219,3 +219,17 @@ test('MCP sdlc_doctor and sdlc_list_clis return structured results', () => {
     process.env.PATH = savedPath;
   }
 });
+
+test('handleMcpMessage rejects wrong JSON-RPC version, bad ids and non-object tool arguments', () => {
+  const ctx = { cwd: process.cwd(), homeDir: process.cwd(), packageRoot: DEFAULT_PACKAGE_ROOT };
+  const v1 = handleMcpMessage({ jsonrpc: '1.0', id: 1, method: 'ping' }, ctx);
+  assert.equal(v1?.error?.code, -32600);
+  const boolId = handleMcpMessage({ jsonrpc: '2.0', id: true as unknown as number, method: 'ping' }, ctx);
+  assert.equal(boolId?.error?.code, -32600);
+  const numArgs = handleMcpMessage(
+    { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'sdlc_inspect', arguments: 5 } },
+    ctx,
+  );
+  assert.equal(numArgs?.error?.code, -32602);
+  assert.equal(handleMcpMessage({ jsonrpc: '2.0', id: 3, method: 'ping' }, ctx)?.error, undefined);
+});

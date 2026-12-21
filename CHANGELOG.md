@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- MCP (#91): requests with a non-`2.0` JSON-RPC version or a boolean/object id get `-32600`, and non-object `tools/call` arguments get `-32602` instead of silently becoming `{}`. Deferred: initialize-before-use gating, frame size limit, stdout backpressure.
 - Docs/tests (#97, #98): README token totals, suite count and `--workflow` wording corrected, `/run <slug> --all` in the orchestrator skill, `frontmatterBytes` no longer swallows a later `---` separator, and the doctor/detect-clis subprocess tests run with an isolated HOME. Deferred: shell pipeline status guidance in templates, staged-diff review wording, step-id artifact names, line-count and registry-inventory test hardening.
 - Doctor (#87): `ENABLE_TOOL_SEARCH="false"` is no longer counted as an active guardrail and an unreadable `.claude/rules` entry no longer aborts the report. Deferred: ignore-order evaluation, ancestor roster lookup.
 - Installer (#86): duplicate warnings (e.g. a modified skill reported twice on uninstall) are collapsed. Deferred: legacy-cleanup scoping for excluded files, provider-ownership tracking, Gemini TOML commands, shared-dir detection and destination validation in dry-run.

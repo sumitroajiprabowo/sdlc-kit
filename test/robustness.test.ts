@@ -111,7 +111,10 @@ test('MCP tools reject paths outside the workspace and wrongly typed arguments',
   const ctx = { cwd: repo, homeDir: makeTempDir('sdlc-scope-home-'), packageRoot: DEFAULT_PACKAGE_ROOT };
 
   const call = (name: string, args: Record<string, unknown>): { isError?: boolean; text: string } => {
-    const res = handleMcpMessage({ id: 1, method: 'tools/call', params: { name, arguments: args } }, ctx);
+    const res = handleMcpMessage(
+      { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } },
+      ctx,
+    );
     const result = res?.result as { content: Array<{ text: string }>; isError?: boolean };
     return { ...(result.isError ? { isError: true } : {}), text: result.content[0]?.text ?? '' };
   };
