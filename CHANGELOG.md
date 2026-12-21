@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Team setup gives up after three empty answers for a custom CLI model instead of looping forever (#89 C-M15).
+- TUI truncation is code-point safe and non-ASCII input is accepted (#90 C-L3, C-L4).
+- MCP server rejects oversized and malformed frames (#91 C-L7).
+- Doctor honors gitignore negation order (#87 B-M16).
+- Bare `--uninstall` also removes a local-only install (#86 B-L1).
+- QA/ship guidance now says to use `set -o pipefail` so `| tail` does not mask a failing gate (#97 E-M4).
+
+
 ## [0.17.0] - 2026-12-21
 
 ### Fixed
