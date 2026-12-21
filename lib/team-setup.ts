@@ -30,7 +30,15 @@ import {
 import { type ContextSummary, inspectContext } from './context-inspector.js';
 import { writeFileAtomic } from './fs-utils.js';
 import { COMMAND_FILES, DEFAULT_PACKAGE_ROOT } from './manifest.js';
-import { isInteractiveTty, type SelectOption, tuiConfirm, tuiSelect, tuiText, withSpinner } from './tui.js';
+import {
+  isInteractiveTty,
+  type SelectOption,
+  SetupCancelledError,
+  tuiConfirm,
+  tuiSelect,
+  tuiText,
+  withSpinner,
+} from './tui.js';
 
 export * from './cli-discovery.js';
 export { SetupCancelledError } from './tui.js';
@@ -520,11 +528,12 @@ async function pickModelAndEffortForCli(
   preferredEffort?: string,
 ): Promise<{ model: string; effort?: string }> {
   if (!isKnownCliId(cliName)) {
-    while (true) {
+    for (let attempt = 0; attempt < 3; attempt++) {
       const model = (await ui.text(`Model ID for custom CLI "${cliName}"`, preferredModel)).trim();
       if (model) return { model };
       write('Model ID cannot be empty.');
     }
+    throw new SetupCancelledError();
   }
   return promptModelAndEffort(ask, write, ui, cliName, getModels(cliName), preferredModel, preferredEffort);
 }

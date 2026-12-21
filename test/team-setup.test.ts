@@ -561,6 +561,39 @@ test('runTeamSetup supports 0) Custom CLI and skips probe cleanly', async () => 
   assert.equal(res.config.roles['tech-lead']?.model, 'my-model');
 });
 
+test('runTeamSetup gives up on a custom CLI whose model answers stay empty', async () => {
+  const proj = makeTempDir('sdlc-kit-custom-empty-');
+  const detected: DetectedCli[] = [
+    { id: 'claude', label: 'Claude Code', binary: 'claude', available: true, binaryPath: '/usr/bin/claude' },
+  ];
+  const answers = ['y', '0', 'my-agent'];
+  let i = 0;
+  let calls = 0;
+  await assert.rejects(
+    runTeamSetup({
+      cwd: proj,
+      homeDir: proj,
+      detectClis: () => detected,
+      inspect: () => ({
+        mode: 'single-repo',
+        stacks: ['node'],
+        packageManager: 'npm',
+        commands: {},
+        profiles: [],
+        hasCi: false,
+        hasE2e: false,
+        docs: [],
+      }),
+      prompt: async () => {
+        calls += 1;
+        return answers[i++] ?? '';
+      },
+      write: () => {},
+    }),
+  );
+  assert.ok(calls < 20, `prompted ${calls} times`);
+});
+
 test('runTeamSetup retries interactively when a model probe fails', async () => {
   const proj = makeTempDir('sdlc-kit-retry-');
   const detected: DetectedCli[] = [
