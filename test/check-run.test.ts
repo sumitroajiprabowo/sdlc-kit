@@ -790,3 +790,10 @@ test('checkRun rejects reserved step ids and never lets a gate be skipped', () =
     JSON.stringify(skipRes.errors),
   );
 });
+
+test('validateWorkflow rejects traversal step ids and tolerates null steps', () => {
+  const errors: string[] = [];
+  validateWorkflow('x', [{ id: '../outside', type: 'gate' }, null as never, { id: 'ok', type: 'gate' }], errors);
+  assert.ok(errors.some((e) => /invalid step id/.test(e)));
+  assert.ok(errors.some((e) => /missing non-empty "id"/.test(e)));
+});

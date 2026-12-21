@@ -226,6 +226,10 @@ export function validateWorkflow(
       errors.push(`workflow "${workflowName}": reserved step id "${step.id}"`);
       continue;
     }
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(step.id) || step.id.includes('..')) {
+      errors.push(`workflow "${workflowName}": invalid step id "${step.id}" (use letters, digits, ".", "_", "-")`);
+      continue;
+    }
     if (byId.has(step.id)) {
       errors.push(`workflow "${workflowName}": duplicate step "${step.id}"`);
       continue;
@@ -233,7 +237,7 @@ export function validateWorkflow(
     byId.set(step.id, step);
   }
 
-  if (!steps.some((s) => s.type === 'gate')) {
+  if (!steps.some((s) => s?.type === 'gate')) {
     errors.push(`workflow "${workflowName}": must include at least one gate step`);
   }
 

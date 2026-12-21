@@ -1731,3 +1731,13 @@ test('separation of duties treats an unspecified model as the CLI default', () =
   ]);
   assert.equal(findSeparationViolations(roster).length, 1);
 });
+
+test('initRun --force refuses to write through a symlinked run.json', () => {
+  const home = makeTempDir('sdlc-sym-home-');
+  const taskDir = makeTempDir('sdlc-sym-task-');
+  const outside = path.join(makeTempDir('sdlc-sym-out-'), 'victim.json');
+  fs.writeFileSync(outside, 'keep');
+  fs.symlinkSync(outside, path.join(taskDir, 'run.json'));
+  assert.throws(() => initRun(taskDir, 'bugfix', { homeDir: home, force: true }), /symlink/);
+  assert.equal(fs.readFileSync(outside, 'utf8'), 'keep');
+});

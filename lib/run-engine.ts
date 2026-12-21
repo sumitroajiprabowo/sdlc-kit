@@ -253,6 +253,15 @@ export function initRun(
     throw new Error(`run.json already exists in ${taskDir} (use --force to overwrite)`);
   }
 
+  for (const name of ['run.json', 'board.md', 'contracts']) {
+    try {
+      if (fs.lstatSync(path.join(taskDir, name)).isSymbolicLink()) {
+        throw new Error(`${path.join(taskDir, name)} is a symlink; refusing to write through it`);
+      }
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+    }
+  }
   fs.mkdirSync(path.join(taskDir, 'contracts'), { recursive: true });
   const boardPath = path.join(taskDir, 'board.md');
   if (opts.force && fs.existsSync(boardPath) && fs.existsSync(runPath)) {

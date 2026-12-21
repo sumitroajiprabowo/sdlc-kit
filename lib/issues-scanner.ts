@@ -190,6 +190,15 @@ function discoverGitRepos(
   return { mode: 'single-repo', dirs: [{ name: singleName, dir: rootDir }] };
 }
 
+/** True for a regular file that is not a symlink (a linked task file could point outside the workspace). */
+function isPlainFile(p: string): boolean {
+  try {
+    return fs.lstatSync(p).isFile();
+  } catch {
+    return false;
+  }
+}
+
 function collectLocalTaskItems(repoName: string, repoDir: string, stateFilter: 'open' | 'closed' | 'all'): IssueItem[] {
   const tasksRoot = path.join(repoDir, '.claude', 'tasks');
   if (!fs.existsSync(tasksRoot)) return [];
@@ -206,7 +215,7 @@ function collectLocalTaskItems(repoName: string, repoDir: string, stateFilter: '
     let isDone = false;
     let updatedAt: string | undefined;
 
-    if (fs.existsSync(runPath)) {
+    if (isPlainFile(runPath)) {
       try {
         const raw = JSON.parse(fs.readFileSync(runPath, 'utf8')) as {
           workflow?: string;
@@ -224,7 +233,7 @@ function collectLocalTaskItems(repoName: string, repoDir: string, stateFilter: '
     }
 
     let title = `Local task: ${slug}`;
-    if (fs.existsSync(planPath)) {
+    if (isPlainFile(planPath)) {
       try {
         const firstHeading = fs
           .readFileSync(planPath, 'utf8')
