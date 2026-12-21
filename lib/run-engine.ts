@@ -1792,23 +1792,28 @@ export async function runNextWave(taskDir: string, opts: RunStepAsyncOptions = {
       errors: st.errors,
     };
   }
-  if (st.budgetExceeded) {
+  const settledWorkflow = st.readySteps.length === 0 ? loadValidatedWorkflow(packageRoot, taskDir, st.workflow) : null;
+  const allSettled = settledWorkflow
+    ? [...settledWorkflow.values()].every((w) => {
+        const cur = st.steps[w.id];
+        if (w.type === 'gate') {
+          if (cur?.status === 'skipped') {
+            return !!w.when && !matchesWhenCondition(w, st.steps as unknown as Record<string, unknown>);
+          }
+          return cur?.status === 'done' && cur.approvedBy === 'user';
+        }
+        return cur?.status === 'done' || cur?.status === 'skipped';
+      })
+    : false;
+  // A finished run that spent exactly its budget is still completed, not blocked.
+  if (st.budgetExceeded && !allSettled) {
     return { status: 'blocked-budget', readySteps: st.readySteps, gateSteps: [], results: [], dissents: st.dissents };
   }
   if (st.readySteps.length === 0) {
-    const wf = loadValidatedWorkflow(packageRoot, taskDir, st.workflow);
-    const allSettled = [...wf.values()].every((w) => {
-      const cur = st.steps[w.id];
-      if (w.type === 'gate') {
-        if (cur?.status === 'skipped') {
-          return !!w.when && !matchesWhenCondition(w, st.steps as unknown as Record<string, unknown>);
-        }
-        return cur?.status === 'done' && cur.approvedBy === 'user';
-      }
-      return cur?.status === 'done' || cur?.status === 'skipped';
-    });
+    // Nothing runnable: a failed step means the run is stuck, not idle.
+    const hasFailed = Object.values(st.steps).some((v) => v?.status === 'failed');
     return {
-      status: allSettled ? 'completed' : 'idle',
+      status: allSettled ? 'completed' : hasFailed ? 'failed' : 'idle',
       readySteps: [],
       gateSteps: [],
       results: [],
