@@ -1421,3 +1421,12 @@ test('uninstall removes shared skills when only a user-owned command of another 
   assert.equal(fs.existsSync(path.join(home, '.agents/skills/sdlc-workflow')), false);
   assert.equal(fs.readFileSync(foreign, 'utf8'), 'user command');
 });
+
+test('--force install does not delete a user-owned skill in a legacy migration directory', () => {
+  const home = makeTempDir('sdlc-kit-bm5-');
+  const own = path.join(home, '.codex/skills/sdlc-orchestrator/SKILL.md');
+  fs.mkdirSync(path.dirname(own), { recursive: true });
+  fs.writeFileSync(own, 'my orchestrator');
+  runInstall({ targets: ['codex'], homeDir: home, force: true, includeOrchestrator: false });
+  assert.equal(fs.readFileSync(own, 'utf8'), 'my orchestrator');
+});

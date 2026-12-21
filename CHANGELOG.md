@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Target detection ignores a kit-created `~/.agents`; a preserved user-owned Codex `SKILL.md` gets no `agents/openai.yaml` and is not counted by doctor (#86 B-M13, B-M14).
 - Install and `--dry-run` report a destination blocked by a file/directory type mismatch instead of reporting success or crashing (#86 B-M15).
 - Uninstall keeps shared skills only for kit-owned commands of other providers, not unrelated user files (#86 B-L2).
+- `--force` no longer deletes user-owned skills in legacy migration directories (#86 B-M5).
 - Doctor honors gitignore negation order (#87 B-M16).
 - Bare `--uninstall` also removes a local-only install (#86 B-L1).
 - QA/ship guidance now says to use `set -o pipefail` so `| tail` does not mask a failing gate (#97 E-M4).

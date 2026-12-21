@@ -890,6 +890,18 @@ function uninstallSkillsFromDir(ctx: Context, skillsRoot: string): void {
   }
 }
 
+// Migration cleanup of old kit copies must never act on --force: a same-named user file
+// (for example an orchestrator skill the user keeps) is not ours to delete.
+function migrateSkillsAway(ctx: Context, skillsRoot: string): void {
+  const force = ctx.force;
+  ctx.force = false;
+  try {
+    uninstallSkillsFromDir(ctx, skillsRoot);
+  } finally {
+    ctx.force = force;
+  }
+}
+
 function applyClaudeOptimize(ctx: Context): void {
   const claudeDir = path.join(ctx.homeDir, '.claude');
   const settingsPath = path.join(claudeDir, 'settings.json');
@@ -1233,7 +1245,7 @@ export function runInstall(options: RunOptions = {}): RunResult {
     } else if (target === 'codex') {
       // Codex reads both ~/.codex/skills and ~/.agents/skills and lists a name found in
       // both twice, so shared skills live only in ~/.agents/skills (0.3.0 copies removed).
-      uninstallSkillsFromDir(ctx, path.join(homeDir, ...CODEX_SKILLS_DIR));
+      migrateSkillsAway(ctx, path.join(homeDir, ...CODEX_SKILLS_DIR));
       addSkillsOnce(path.join(homeDir, '.agents', 'skills'));
       syncCodexCommands();
     } else if (target === 'antigravity') {
@@ -1245,7 +1257,7 @@ export function runInstall(options: RunOptions = {}): RunResult {
     } else if (target === 'opencode') {
       // OpenCode also reads ~/.agents/skills; a copy in its own skills dir only duplicates
       // the same IDs, so shared skills live in ~/.agents/skills (0.4.0 copies removed).
-      uninstallSkillsFromDir(ctx, path.join(homeDir, '.config', 'opencode', 'skills'));
+      migrateSkillsAway(ctx, path.join(homeDir, '.config', 'opencode', 'skills'));
       addSkillsOnce(path.join(homeDir, '.agents', 'skills'));
       syncCommands('opencode');
     } else if (target === 'copilot') {
