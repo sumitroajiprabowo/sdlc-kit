@@ -431,6 +431,9 @@ export function auditWorkspace(
   opts: { repo?: string; maxFilesPerRepo?: number } = {},
 ): WorkspaceAuditReport {
   const rootDir = path.resolve(cwd);
+  if (!fs.existsSync(rootDir) || !fs.statSync(rootDir).isDirectory()) {
+    throw new Error(`Audit target is not a directory: ${rootDir}`);
+  }
   const maxFiles = opts.maxFilesPerRepo ?? 1500;
   const ctx = inspectContext(rootDir);
 

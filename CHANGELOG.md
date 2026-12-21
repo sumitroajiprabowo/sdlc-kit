@@ -7,7 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-21
+
 ### Fixed
+- `audit` on a missing path now fails instead of reporting 100/100, and the statusline no longer crashes on `null` or array JSON input.
 - TUI (#90): Ctrl+Y / Ctrl+N no longer answer a confirmation prompt. Deferred: history navigation order, long-title controls, raw-mode cleanup on stream end, non-ASCII input, wide-character truncation.
 - MCP (#91): requests with a non-`2.0` JSON-RPC version or a boolean/object id get `-32600`, and non-object `tools/call` arguments get `-32602` instead of silently becoming `{}`. Deferred: initialize-before-use gating, frame size limit, stdout backpressure.
 - Docs/tests (#97, #98): README token totals, suite count and `--workflow` wording corrected, `/run <slug> --all` in the orchestrator skill, `frontmatterBytes` no longer swallows a later `---` separator, and the doctor/detect-clis subprocess tests run with an isolated HOME. Deferred: shell pipeline status guidance in templates, staged-diff review wording, step-id artifact names, line-count and registry-inventory test hardening.

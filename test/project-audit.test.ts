@@ -162,3 +162,7 @@ test('auditWorkspace checks each env file against .gitignore and flags bare TRUN
   const after2 = auditWorkspace(repo).repos.flatMap((r) => r.findings);
   assert.ok(!after2.some((f) => f.severity === 'P0' && f.category === 'security' && f.path === '.env'));
 });
+
+test('auditWorkspace rejects a missing target directory', () => {
+  assert.throws(() => auditWorkspace(path.join(os.tmpdir(), 'sdlc-kit-definitely-missing-dir')), /not a directory/);
+});
