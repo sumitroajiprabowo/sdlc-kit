@@ -252,3 +252,14 @@ test('runDoctor warns when a later negation re-includes a local state file', () 
   assert.equal(gi?.level, 'WARN');
   assert.match(gi?.message ?? '', /CLAUDE\.local\.md/);
 });
+
+test('runDoctor finds a team roster in an ancestor directory', () => {
+  const home = makeTempDir('sdlc-kit-doc-anc-home-');
+  const root = makeTempDir('sdlc-kit-doc-anc-ws-');
+  const child = path.join(root, 'pkg', 'src');
+  fs.mkdirSync(child, { recursive: true });
+  fs.mkdirSync(path.join(root, '.sdlc'), { recursive: true });
+  fs.writeFileSync(path.join(root, '.sdlc', 'team.json'), '{not json');
+  const report = runDoctor({ homeDir: home, cwd: child });
+  assert.equal(report.checks.find((c) => c.area === 'team-config')?.level, 'WARN');
+});

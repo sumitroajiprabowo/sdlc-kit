@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   findMissingRolePaths,
+  findSdlcFile,
   findSeparationViolations,
   isSafeRelativeArtifact,
   READ_ONLY_ROLES,
@@ -273,9 +274,12 @@ export function runDoctor(
     }
   }
 
-  const teamPaths = [path.join(homeDir, '.sdlc-kit', 'team.json'), path.join(cwd, '.sdlc', 'team.json')].filter((p) =>
-    fs.existsSync(p),
-  );
+  const teamPaths = [
+    path.join(homeDir, '.sdlc-kit', 'team.json'),
+    findSdlcFile(cwd, ['team.json']) ?? path.join(cwd, '.sdlc', 'team.json'),
+  ]
+    .filter((p, i, all) => all.indexOf(p) === i)
+    .filter((p) => fs.existsSync(p));
   if (teamPaths.length > 0) {
     const mergedRoster = new Map<string, RosterRole>();
     let teamParseError = false;
