@@ -71,12 +71,33 @@ export function readPackageVersion(packageRoot: string): string {
 
 export function loadManifest(homeDir: string): Manifest {
   for (const name of [MANIFEST_NAME, PRE_RENAME_MANIFEST_NAME]) {
+    const file = path.join(homeDir, name);
+    let raw: string;
     try {
-      const m = JSON.parse(fs.readFileSync(path.join(homeDir, name), 'utf8'));
-      return { version: m.version, files: m.files ?? {}, settings: m.settings ?? null };
+      raw = fs.readFileSync(file, 'utf8');
     } catch {
-      // missing or unreadable: try the pre-rename location
+      continue; // missing: try the pre-rename location
     }
+    let m: { version?: unknown; files?: unknown; settings?: unknown };
+    try {
+      m = JSON.parse(raw);
+    } catch (err) {
+      throw new Error(
+        `Corrupt manifest ${file}: ${err instanceof Error ? err.message : String(err)} (fix or delete it, then retry)`,
+      );
+    }
+    const files: Record<string, string> = {};
+    if (m && typeof m.files === 'object' && m.files !== null && !Array.isArray(m.files)) {
+      for (const [key, hash] of Object.entries(m.files)) {
+        // Only normalized absolute paths are ownership records; anything else (e.g. `a/../b`) is ignored.
+        if (typeof hash === 'string' && path.isAbsolute(key) && path.normalize(key) === key) files[key] = hash;
+      }
+    }
+    return {
+      version: typeof m?.version === 'string' ? m.version : null,
+      files,
+      settings: (m?.settings as SettingsRecord | null | undefined) ?? null,
+    };
   }
   return { version: null, files: {}, settings: null };
 }
