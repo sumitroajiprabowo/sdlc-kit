@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.17.2] - 2026-12-22
+
 ### Fixed
 
 - **run-engine**: a panel log whose name differs from a step artifact only by case is no longer skipped on case-sensitive filesystems (#125, #126).
