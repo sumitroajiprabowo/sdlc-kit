@@ -115,9 +115,21 @@ function lockRun(taskDir: string): () => void {
     try {
       // Stale takeover: rename is atomic, so only one contender can move the dead lock aside.
       if (Date.now() - fs.statSync(lockPath).mtimeMs > 30_000) {
+        const observed = fs.readFileSync(lockPath, 'utf8');
         const aside = `${lockPath}.stale-${owner}`;
         fs.renameSync(lockPath, aside);
-        fs.rmSync(aside, { force: true });
+        // Another contender may have replaced the stale lock between the check and the rename;
+        // only discard what we moved if it is still the lock we saw as stale.
+        if (fs.readFileSync(aside, 'utf8') === observed) {
+          fs.rmSync(aside, { force: true });
+        } else {
+          try {
+            fs.linkSync(aside, lockPath);
+          } catch {
+            // a newer lock already exists; the moved one is discarded
+          }
+          fs.rmSync(aside, { force: true });
+        }
         continue;
       }
     } catch {

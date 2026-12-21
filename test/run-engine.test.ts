@@ -1784,3 +1784,19 @@ test('runProcess never rejects on invalid arguments', async () => {
   assert.equal(res.status, 1);
   assert.match(res.stderr, /NUL|null bytes|invalid/i);
 });
+
+test('a stale run.lock is taken over, a fresh one is never removed', async () => {
+  const { proj, taskDir } = writeTask([{ id: 'checks', type: 'script', run: 'node -e ""' }]);
+  const lock = path.join(taskDir, 'run.lock');
+  fs.writeFileSync(lock, 'dead-owner');
+  const old = new Date(Date.now() - 120_000);
+  fs.utimesSync(lock, old, old);
+  const runner = async () => ({ status: 0, stdout: 'ok', stderr: '' });
+  const res = await runStepAsync(taskDir, 'checks', { cwd: proj, asyncRunner: runner });
+  assert.equal(res.status, 'done');
+  assert.equal(fs.existsSync(lock), false);
+  assert.deepEqual(
+    fs.readdirSync(taskDir).filter((f) => f.startsWith('run.lock.stale-')),
+    [],
+  );
+});
