@@ -1747,6 +1747,8 @@ test('parseArgs rejects conflicting actions, flag-like values, bad limits and dr
   assert.throws(() => parseArgs(['--init-run', '-h']), /requires a value/);
   assert.throws(() => parseArgs(['issues', '--limit', '3abc']), /--limit must be/);
   assert.throws(() => parseArgs(['--worktree-clean', 'd', '--dry-run']), /--dry-run is not supported/);
+  assert.throws(() => parseArgs(['--prepare-step', 'd', 's', '--dry-run']), /--dry-run is not supported/);
+  assert.equal(parseArgs(['--issues', '--search', '-label:wontfix']).search, '-label:wontfix');
   assert.throws(() => parseArgs(['--setup-team', '-g', '-p']), /either -g/);
 });
 

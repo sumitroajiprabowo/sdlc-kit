@@ -685,7 +685,7 @@ export function tokenizeArgs(line: string): string[] {
 
 /** Lines the shell prints when a command did not succeed; used to report a failing non-interactive session. */
 const FAILURE_LINE =
-  /^\s*(Error:|\[ERROR\]|Setup cancelled|Unknown command|Task directory not found|No (board\.md|log or report))/;
+  /^\s*(Error:|\[ERROR\]|Setup cancelled|Unknown command|Task directory not found|No (board\.md|log or report)|\[(FAILED|BLOCKED[A-Z-]*)\])/;
 
 /**
  * Execute a single slash command or user input inside the interactive app shell.
@@ -1432,6 +1432,7 @@ export async function runAppShell(opts: AppShellOptions = {}): Promise<number> {
       const merged = [...onDisk, ...newHistory].filter((l, i, all) => all[i - 1] !== l);
       fs.mkdirSync(path.dirname(historyPath), { recursive: true });
       fs.writeFileSync(historyPath, `${merged.slice(-200).join('\n')}\n`, { encoding: 'utf8', mode: 0o600 });
+      fs.chmodSync(historyPath, 0o600);
     }
   } catch {
     // ignore history write errors on read-only homes

@@ -274,7 +274,7 @@ export function parseArgs(argv: string[]): InstallerOptions {
   let i = 0;
   const takeValue = (flag: string): string => {
     const val = argv[++i];
-    if (!val || /^-[A-Za-z-]/.test(val)) {
+    if (!val || /^-{1,2}[A-Za-z][A-Za-z0-9-]*$/.test(val)) {
       throw new Error(`${flag} requires a value`);
     }
     return val;
@@ -570,6 +570,7 @@ export function parseArgs(argv: string[]): InstallerOptions {
     '--worktree-setup',
     '--worktree-clean',
     '--rerun-from',
+    '--prepare-step',
   ].find((f) => chosen[0] === f);
   if (dryRun && dryRunUnsupported) {
     throw new Error(`--dry-run is not supported with ${dryRunUnsupported}`);
