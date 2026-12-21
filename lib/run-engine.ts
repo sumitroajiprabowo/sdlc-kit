@@ -1079,11 +1079,13 @@ export function setupRoleWorktree(
 }
 
 function canonical(p: string): string {
+  let r: string;
   try {
-    return fs.realpathSync(p);
+    r = fs.realpathSync.native(p); // expands Windows 8.3 short names, unlike fs.realpathSync
   } catch {
-    return path.resolve(p);
+    r = path.resolve(p);
   }
+  return process.platform === 'win32' ? r.toLowerCase().replace(/\\/g, '/') : r;
 }
 
 /** Worktrees registered in `repoDir`'s git metadata: canonical path → short branch name ('' if detached). */
