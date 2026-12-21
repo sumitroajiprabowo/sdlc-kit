@@ -989,6 +989,9 @@ export function buildDispatchCommand(opts: {
       } else {
         args.push('-s', mode === 'read-only' ? 'read-only' : 'workspace-write');
       }
+      // workspace-write blocks all sockets by default, so a write role (qa, frontend) cannot run
+      // test suites that bind localhost. Read-only roles keep the default and get no network.
+      if (mode !== 'read-only') args.push('-c', 'sandbox_workspace_write.network_access=true');
       if (json) args.push('--json');
       args.push(prompt);
       return { command: 'codex', args };

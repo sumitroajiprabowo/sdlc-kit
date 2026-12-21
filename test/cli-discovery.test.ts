@@ -53,6 +53,14 @@ test('buildDispatchCommand generates safe write, read-only, and resume commands 
     assert.ok(roCmd.args.includes('review diff'));
   }
 
+  const codexNet = 'sandbox_workspace_write.network_access=true';
+  for (const sessionId of [undefined, 'sess-1']) {
+    const w = buildDispatchCommand({ cli: 'codex', model: 'm', mode: 'write', prompt: 'p', sessionId });
+    const r = buildDispatchCommand({ cli: 'codex', model: 'm', mode: 'read-only', prompt: 'p', sessionId });
+    assert.ok(w.args.includes(codexNet), 'codex write roles may bind localhost for test suites');
+    assert.equal(r.args.includes(codexNet), false, 'codex read-only roles get no network');
+  }
+
   const copilotWrite = buildDispatchCommand({
     cli: 'copilot',
     model: 'gpt-5.4',
