@@ -1993,3 +1993,35 @@ test('a panel log never overwrites a step artifact of the same name', async () =
   assert.equal(res.status, 'done');
   assert.match(fs.readFileSync(path.join(taskDir, 'review-reviewer.log'), 'utf8'), /Panel Review/);
 });
+
+test('a panel log only yields to an artifact with the same path or same file', async () => {
+  const { proj, taskDir } = writeTask(
+    [{ id: 'review', type: 'agent', role: 'panel', panel: ['QA'], artifacts: ['review-qa.log'] }],
+    { QA: { cli: 'claude', model: 'opus', enabled: true } },
+  );
+  const artifactPath = path.join(taskDir, 'review-qa.log');
+  const logPath = path.join(taskDir, 'review-QA.log');
+  fs.writeFileSync(artifactPath, 'existing artifact\n');
+  const sameFile = (() => {
+    try {
+      return (
+        fs.statSync(artifactPath).dev === fs.statSync(logPath).dev &&
+        fs.statSync(artifactPath).ino === fs.statSync(logPath).ino
+      );
+    } catch {
+      return false;
+    }
+  })();
+  const res = await runStepAsync(taskDir, 'review', {
+    cwd: proj,
+    homeDir: proj,
+    asyncRunner: async () => okRun('Status: PASS'),
+  });
+  assert.equal(res.status, 'done');
+  if (sameFile) {
+    assert.match(fs.readFileSync(artifactPath, 'utf8'), /Panel Review/);
+  } else {
+    assert.match(fs.readFileSync(artifactPath, 'utf8'), /Panel Review/);
+    assert.match(fs.readFileSync(logPath, 'utf8'), /Status: PASS/);
+  }
+});

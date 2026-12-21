@@ -1693,10 +1693,26 @@ async function runStepClaimed(
     }
 
     // allSettled: every panelist finishes first, and one that cannot be dispatched fails only its own section.
-    const ownFiles = [step.artifacts?.[0] ?? '', `${stepId}-report.md`, ...(step.artifacts ?? [])].map((f) =>
-      path.join(taskDir, f).toLowerCase(),
-    );
-    const logCollides = (logPath: string): boolean => ownFiles.includes(logPath.toLowerCase());
+    const ownFiles = [step.artifacts?.[0] ?? '', `${stepId}-report.md`, ...(step.artifacts ?? [])]
+      .filter(Boolean)
+      .map((f) => path.resolve(taskDir, f));
+    const fileIdentity = (file: string): string | null => {
+      try {
+        const st = fs.statSync(file);
+        return `${st.dev}:${st.ino}`;
+      } catch {
+        return null;
+      }
+    };
+    const logCollides = (logPath: string): boolean => {
+      const target = path.resolve(logPath);
+      const targetId = fileIdentity(target);
+      return ownFiles.some((own) => {
+        if (own === target) return true;
+        const ownId = fileIdentity(own);
+        return targetId !== null && ownId !== null && ownId === targetId;
+      });
+    };
     for (const [index, result] of settled.entries()) {
       if (result.status === 'rejected') {
         const member = activeMembers[index] as string;
