@@ -533,8 +533,12 @@ export async function tuiText(opts: TuiTextOptions): Promise<string> {
       : '';
 
   const rl = createInterface({ input, output });
+  // Ctrl+C (SIGINT) or a closed stream aborts the question; report it as a normal cancellation.
+  const ac = new AbortController();
+  rl.on('SIGINT', () => ac.abort());
+  rl.on('close', () => ac.abort());
   try {
-    const raw = (await rl.question(`${st.cyan('◆')} ${st.bold(opts.title)}${hint}: `)).trim();
+    const raw = (await rl.question(`${st.cyan('◆')} ${st.bold(opts.title)}${hint}: `, { signal: ac.signal })).trim();
     const finalVal = raw || opts.defaultValue || '';
     if (output.isTTY) {
       output.write(
@@ -542,6 +546,9 @@ export async function tuiText(opts: TuiTextOptions): Promise<string> {
       );
     }
     return finalVal;
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') throw new SetupCancelledError();
+    throw err;
   } finally {
     rl.close();
   }

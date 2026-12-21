@@ -15,6 +15,7 @@ import {
   truncateAnsi,
   tuiConfirm,
   tuiSelect,
+  tuiText,
   withSpinner,
 } from '../lib/tui.js';
 
@@ -313,4 +314,11 @@ test('wide characters count as two cells for truncation and row counting', () =>
   assert.equal(countVisualRows(['你好'], 4), 1);
   const cut = truncateAnsi('你好世界', 5);
   assert.ok(displayWidth(cut) <= 5, cut);
+});
+
+test('tuiText turns Ctrl+C into SetupCancelledError', async () => {
+  const tty = createMockTtyStreams();
+  const promise = tuiText({ title: 'Name', input: tty.input, output: tty.output });
+  setImmediate(() => tty.rawStream.write('\x03'));
+  await assert.rejects(promise, SetupCancelledError);
 });

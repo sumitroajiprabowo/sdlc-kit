@@ -177,3 +177,16 @@ test('parseGitRemoteUrl handles ssh ports and only trusts provider hosts', () =>
   assert.equal(parseGitRemoteUrl('https://attacker.io/github/b')?.provider, 'other');
   assert.equal(parseGitRemoteUrl('https://gitlab.com/a/b')?.provider, 'gitlab');
 });
+
+test('scanWorkspaceIssues strips terminal control sequences from local task headings', () => {
+  const root = makeTempDir('sdlc-issues-ansi-');
+  execFileSync('git', ['init'], { cwd: root, stdio: 'pipe' });
+  const taskDir = path.join(root, '.claude', 'tasks', 'evil');
+  fs.mkdirSync(taskDir, { recursive: true });
+  fs.writeFileSync(path.join(taskDir, 'plan.md'), '# Clean \x1b[31mred\x1b[0m \x1b]0;pwned\x07title\n');
+  const report = scanWorkspaceIssues(root, {});
+  const item = report.issues.find((i) => i.title.includes('title'));
+  assert.ok(item);
+  assert.equal(item.title, 'Clean red title');
+  assert.ok(!formatIssuesReport(report, false).includes('\x1b'));
+});

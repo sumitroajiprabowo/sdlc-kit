@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Doctor finds the team roster in ancestor directories, like the runtime does (#87 B-L5).
 - TUI prompts restore raw mode and detach listeners when the input stream ends, and a long confirmation title no longer hides the Yes/No controls (#90 C-M13, C-M14).
 - Cockpit history: Up/Down keep walking history after a recalled slash command opens the autocomplete dropdown; an input stream that ends mid-prompt restores raw mode and returns EOF. East-Asian wide characters and emoji count as two cells for truncation and row counting (#90 C-M11, C-M14, wide-character rows).
+- Ctrl+C in a text prompt is reported as a normal setup cancellation, and terminal control sequences in scanned task headings and issue titles are stripped (#90 C-L5, D-L02).
 - Review/QA/ship commands inspect staged diffs and tracked sensitive files, the default-branch fallback in `/sdlc-review` now works, the orchestrator demo uses `/run <slug> --all`, and orchestrator references name artifacts by step id (#97 E-M5, E-M6, E-L5, E-L6).
 - Tests count physical lines (trailing newline ignored), assert manifest lists equal the shipped files, and describe 13 commands (#98 E-L1, E-L3, E-L7).
 
