@@ -879,7 +879,10 @@ function unmetPrerequisites(stepId: string, state: RunState, byId: Map<string, W
     state.steps[dep]?.status === 'done' && (byId.get(dep)?.type !== 'gate' || state.steps[dep]?.approvedBy === 'user');
   const unmet = needs.filter((dep) => !settled(dep));
   if (step.join === 'any_success' && needs.length > 0) {
-    return needs.some(settled) ? [] : needs;
+    // A skipped branch is not a success and must not be replaced by its (done) upstream.
+    const live = (step.needs ?? []).filter((dep) => state.steps[dep]?.status !== 'skipped');
+    const pool = live.length > 0 ? live : needs;
+    return pool.some(settled) ? [] : pool;
   }
   return unmet;
 }
@@ -1827,7 +1830,7 @@ export async function runNextWave(taskDir: string, opts: RunStepAsyncOptions = {
   }
   if (st.readySteps.length === 0) {
     // Nothing runnable: a failed step means the run is stuck, not idle.
-    const hasFailed = Object.values(st.steps).some((v) => v?.status === 'failed');
+    const hasFailed = Object.values(st.steps).some((v) => v?.status === 'failed' || v?.status === 'blocked');
     return {
       status: allSettled ? 'completed' : hasFailed ? 'failed' : 'idle',
       readySteps: [],
