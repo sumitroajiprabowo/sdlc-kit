@@ -157,3 +157,15 @@ test('findExecutableInPath prefers Windows PATHEXT shims and resolveSpawnCommand
   const posix = resolveSpawnCommand('/usr/bin/claude', ['-p', 'hi'], undefined, 'darwin');
   assert.deepEqual(posix, { command: '/usr/bin/claude', args: ['-p', 'hi'] });
 });
+
+test('goose always pins GOOSE_MODE (even without a model) and selects sessions separately', () => {
+  const ro = buildDispatchCommand({ cli: 'goose', mode: 'read-only', prompt: 'p' });
+  assert.equal(ro.env?.GOOSE_MODE, 'chat');
+  const resumed = buildDispatchCommand({ cli: 'goose', mode: 'write', prompt: 'p', sessionId: 'abc' });
+  assert.deepEqual(resumed.args.slice(1, 4), ['--resume', '--session-id', 'abc']);
+});
+
+test('custom CLI dispatch rejects relative executable paths', () => {
+  assert.throws(() => buildDispatchCommand({ cli: './tool', mode: 'write', prompt: 'p' }), /relative path/);
+  assert.equal(buildDispatchCommand({ cli: 'mytool', mode: 'write', prompt: 'p' }).command, 'mytool');
+});

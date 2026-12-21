@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- Provider dispatch (#92): Goose always pins `GOOSE_MODE` (read-only no longer inherits a permissive mode when no model is set) and resumes with `--resume --session-id`; custom CLIs given as relative paths are rejected. Deferred: agy `--dangerously-skip-permissions` for headless writes (needed for shell commands), model support per CLI, Windows prompt flattening.
 - CLI validation (#88): conflicting primary actions, flag-like values (`--init-run -h`), non-integer `--limit`, `-g` with `-p`, `--dry-run` on mutating commands and a bare `--json` are rejected instead of acting; `/install --help` no longer installs. **Behavior change:** combining several primary actions now errors.
 - Identifier/containment (#82): step ids must match a portable grammar (no `..`/separators), `validateWorkflow` tolerates null steps, `initRun` refuses symlinked `run.json`/`board.md`/`contracts`, and the issues scanner ignores symlinked `run.json`/`plan.md`.
 - Role permissions (#78): dispatch refuses disabled/skipped roles and read-only↔write step role overrides; separation-of-duties treats an unspecified model as the CLI default; `/ask` honours a disabled tech-lead. Tech-lead default-branch guard is unchanged (deferred).
