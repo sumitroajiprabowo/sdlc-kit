@@ -87,7 +87,7 @@ export function stripAnsi(s: string): string {
  */
 export function truncateAnsi(s: string, maxCols: number): string {
   const limit = Math.max(1, maxCols);
-  if (stripAnsi(s).length <= limit) return s;
+  if ([...stripAnsi(s)].length <= limit) return s;
 
   let out = '';
   let visible = 0;
@@ -104,9 +104,11 @@ export function truncateAnsi(s: string, maxCols: number): string {
       continue;
     }
     if (visible >= target) break;
-    out += s[i] ?? '';
+    const cp = s.codePointAt(i) ?? 0;
+    const ch = String.fromCodePoint(cp);
+    out += ch;
     visible += 1;
-    i += 1;
+    i += ch.length;
   }
 
   const suffix = limit > 1 ? '…' : '';
@@ -347,7 +349,7 @@ export async function tuiSelect(opts: TuiSelectOptions): Promise<string> {
         action = { type: 'cancel' };
       } else if (key?.name === 'backspace') {
         action = { type: 'filter_backspace' };
-      } else if (str && !key?.ctrl && !key?.meta && /^[\x20-\x7e]$/.test(str)) {
+      } else if (str && !key?.ctrl && !key?.meta && /^[^\x00-\x1f\x7f-\x9f]$/u.test(str)) {
         action = { type: 'filter_char', ch: str };
       }
 

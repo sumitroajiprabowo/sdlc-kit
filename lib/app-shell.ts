@@ -633,7 +633,7 @@ export async function readInteractiveLine(opts: {
       }
 
       if (str && !key?.ctrl && !key?.meta) {
-        const clean = str.replace(/[^\x20-\x7e]/g, '');
+        const clean = str.replace(/[\x00-\x1f\x7f-\x9f]/g, '');
         if (clean.length > 0) {
           state.buffer = state.buffer.slice(0, state.cursor) + clean + state.buffer.slice(state.cursor);
           state.cursor += clean.length;

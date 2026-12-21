@@ -283,3 +283,9 @@ test('withSpinner without a TTY prints the label once and passes through result 
     /boom/,
   );
 });
+
+test('truncateAnsi never splits a surrogate pair', () => {
+  const out = truncateAnsi('😀😀😀😀', 3);
+  assert.equal(out, '😀😀…');
+  assert.ok(!/[\ud800-\udbff](?![\udc00-\udfff])/.test(out));
+});
