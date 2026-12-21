@@ -1844,3 +1844,12 @@ test('a superseded agent worker leaves no log, report or board entry behind', as
   assert.equal(fs.existsSync(path.join(taskDir, 'plan.log')), false);
   assert.equal(fs.existsSync(board) ? fs.readFileSync(board, 'utf8') : '', before);
 });
+
+test('rerunFromStep marks the board so strikes restart for the new attempt', () => {
+  const home = makeTempDir('sdlc-rr-home-');
+  const proj = makeTempDir('sdlc-rr-proj-');
+  const taskDir = path.join(proj, '.claude', 'tasks', 'rr');
+  initRun(taskDir, 'feature', { homeDir: home, cwd: proj });
+  rerunFromStep(taskDir, 'clarify', { homeDir: home });
+  assert.match(fs.readFileSync(path.join(taskDir, 'board.md'), 'utf8'), /^# rerun: .*clarify/m);
+});

@@ -597,6 +597,14 @@ export function checkRun(
     for (let i = 0; i < lines.length; i++) {
       const lineNo = i + 1;
       const trimmed = (lines[i] ?? '').trim();
+      const rerunMarker = /^#\s*rerun:\s*(.+)$/.exec(trimmed);
+      if (rerunMarker) {
+        const reset = new Set((rerunMarker[1] ?? '').split(',').map((v) => v.trim()));
+        for (const key of [...strikeCounts.keys()]) {
+          if (reset.has(key.split('\u0000')[0] ?? '')) strikeCounts.delete(key);
+        }
+        continue;
+      }
       if (trimmed.length === 0 || trimmed.startsWith('#')) continue;
 
       const match = BOARD_LINE_RE.exec(trimmed);
