@@ -5,6 +5,7 @@ import {
   countVisualRows,
   createSelectState,
   createStyle,
+  displayWidth,
   isInteractiveTty,
   reduceSelectState,
   renderSelectLines,
@@ -286,7 +287,7 @@ test('withSpinner without a TTY prints the label once and passes through result 
 
 test('truncateAnsi never splits a surrogate pair', () => {
   const out = truncateAnsi('😀😀😀😀', 3);
-  assert.equal(out, '😀😀…');
+  assert.equal(out, '😀…');
   assert.ok(!/[\ud800-\udbff](?![\udc00-\udfff])/.test(out));
 });
 
@@ -305,4 +306,11 @@ test('tuiConfirm keeps the Yes/No controls visible for a very long title', async
   setImmediate(() => tty.rawStream.write('\r'));
   await promise;
   assert.match(tty.getOutput(), /Yes.*No/);
+});
+
+test('wide characters count as two cells for truncation and row counting', () => {
+  assert.equal(countVisualRows(['你好'], 2), 2);
+  assert.equal(countVisualRows(['你好'], 4), 1);
+  const cut = truncateAnsi('你好世界', 5);
+  assert.ok(displayWidth(cut) <= 5, cut);
 });

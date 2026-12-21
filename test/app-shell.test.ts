@@ -288,3 +288,30 @@ test('renderAppBanner clamps cleanly for narrow terminals and shell supports /te
   assert.ok(joined.includes('Reset steps:'));
   assert.ok(fs.existsSync(path.join(home, '.sdlc-kit', 'history')));
 });
+
+test('readInteractiveLine walks history with Up even when a recalled entry opens the dropdown', async () => {
+  const cmds = getAppSlashCommands(DEFAULT_PACKAGE_ROOT);
+  const tty = createMockTty();
+  const p = readInteractiveLine({
+    prompt: 'sdlc-kit › ',
+    commands: cmds,
+    history: ['/status', '/doctor'],
+    input: tty.input,
+    output: tty.output,
+  });
+  setImmediate(() => {
+    tty.raw.write('\x1b[A');
+    tty.raw.write('\x1b[A');
+    tty.raw.write('\r');
+  });
+  assert.equal(await p, '/status');
+});
+
+test('readInteractiveLine resolves null and restores raw mode when input ends', async () => {
+  const cmds = getAppSlashCommands(DEFAULT_PACKAGE_ROOT);
+  const tty = createMockTty();
+  const p = readInteractiveLine({ prompt: '> ', commands: cmds, history: [], input: tty.input, output: tty.output });
+  setImmediate(() => tty.raw.end());
+  assert.equal(await p, null);
+  assert.deepEqual(tty.rawCalls, [true, false]);
+});

@@ -87,7 +87,7 @@ export function stripAnsi(s: string): string {
  */
 export function truncateAnsi(s: string, maxCols: number): string {
   const limit = Math.max(1, maxCols);
-  if ([...stripAnsi(s)].length <= limit) return s;
+  if (displayWidth(s) <= limit) return s;
 
   let out = '';
   let visible = 0;
@@ -103,11 +103,12 @@ export function truncateAnsi(s: string, maxCols: number): string {
       i = next;
       continue;
     }
-    if (visible >= target) break;
     const cp = s.codePointAt(i) ?? 0;
     const ch = String.fromCodePoint(cp);
+    const w = charWidth(cp);
+    if (visible + w > target) break;
     out += ch;
-    visible += 1;
+    visible += w;
     i += ch.length;
   }
 
@@ -118,11 +119,37 @@ export function truncateAnsi(s: string, maxCols: number): string {
 /**
  * Count total physical terminal rows occupied by logical lines at a given column width.
  */
+/** Terminal cell width of one code point: 2 for East-Asian wide and emoji ranges, 0 for combining marks. */
+export function charWidth(cp: number): number {
+  if (cp === 0 || (cp >= 0x300 && cp <= 0x36f) || cp === 0x200d || (cp >= 0xfe00 && cp <= 0xfe0f)) return 0;
+  if (
+    (cp >= 0x1100 && cp <= 0x115f) ||
+    (cp >= 0x2e80 && cp <= 0xa4cf) ||
+    (cp >= 0xac00 && cp <= 0xd7a3) ||
+    (cp >= 0xf900 && cp <= 0xfaff) ||
+    (cp >= 0xfe30 && cp <= 0xfe6f) ||
+    (cp >= 0xff00 && cp <= 0xff60) ||
+    (cp >= 0xffe0 && cp <= 0xffe6) ||
+    (cp >= 0x1f300 && cp <= 0x1faff) ||
+    (cp >= 0x20000 && cp <= 0x3fffd)
+  ) {
+    return 2;
+  }
+  return 1;
+}
+
+/** Terminal cell width of a string (ANSI sequences ignored). */
+export function displayWidth(s: string): number {
+  let w = 0;
+  for (const ch of stripAnsi(s)) w += charWidth(ch.codePointAt(0) ?? 0);
+  return w;
+}
+
 export function countVisualRows(lines: string[], columns: number): number {
   const width = Math.max(1, columns);
   let rows = 0;
   for (const line of lines) {
-    const len = stripAnsi(line).length;
+    const len = displayWidth(line);
     rows += Math.max(1, Math.ceil(len / width));
   }
   return rows;

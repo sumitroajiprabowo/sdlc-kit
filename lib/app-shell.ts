@@ -47,6 +47,8 @@ export interface ShellPromptState {
   cursor: number;
   selectedIndex: number;
   historyIndex: number;
+  /** Buffer text last set by history navigation; while unchanged, Up/Down keep walking history. */
+  historyBuffer: string | null;
   dropdownOpen: boolean;
 }
 
@@ -423,6 +425,7 @@ export async function readInteractiveLine(opts: {
     cursor: 0,
     selectedIndex: 0,
     historyIndex: opts.history.length,
+    historyBuffer: null,
     dropdownOpen: false,
   };
 
@@ -596,12 +599,14 @@ export async function readInteractiveLine(opts: {
         return;
       }
 
+      const browsingHistory = state.historyBuffer !== null && state.buffer === state.historyBuffer;
       if (key?.name === 'up') {
-        if (state.dropdownOpen && matches.length > 0) {
+        if (state.dropdownOpen && matches.length > 0 && !browsingHistory) {
           state.selectedIndex = (state.selectedIndex - 1 + matches.length) % matches.length;
         } else if (opts.history.length > 0) {
           state.historyIndex = Math.max(0, state.historyIndex - 1);
           state.buffer = opts.history[state.historyIndex] ?? '';
+          state.historyBuffer = state.buffer;
           state.cursor = state.buffer.length;
         }
         draw();
@@ -609,11 +614,12 @@ export async function readInteractiveLine(opts: {
       }
 
       if (key?.name === 'down') {
-        if (state.dropdownOpen && matches.length > 0) {
+        if (state.dropdownOpen && matches.length > 0 && !browsingHistory) {
           state.selectedIndex = (state.selectedIndex + 1) % matches.length;
         } else if (opts.history.length > 0) {
           state.historyIndex = Math.min(opts.history.length, state.historyIndex + 1);
           state.buffer = opts.history[state.historyIndex] ?? '';
+          state.historyBuffer = state.buffer;
           state.cursor = state.buffer.length;
         }
         draw();
