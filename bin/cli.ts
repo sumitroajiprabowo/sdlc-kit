@@ -414,7 +414,9 @@ async function main(): Promise<void> {
   if (parsed.worktreeClean) {
     try {
       const target = path.resolve(parsed.worktreeClean);
-      const roster = loadRoster(target, os.homedir(), [], undefined, process.cwd());
+      const rosterErrors: string[] = [];
+      const roster = loadRoster(target, os.homedir(), rosterErrors, undefined, process.cwd());
+      if (rosterErrors.length > 0) throw new Error(rosterErrors.join('; '));
       const roles = parsed.role ? [parsed.role] : [...(roster?.keys() ?? [])];
       const res = cleanRoleWorktrees(target, roles, parsed.repo ? { repo: parsed.repo } : {});
       console.log(

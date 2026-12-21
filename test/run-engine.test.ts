@@ -1658,3 +1658,54 @@ test('initRun --force archives the previous board instead of reusing its stale m
   assert.ok(fs.readdirSync(taskDir).some((f) => /^board\..*\.prev\.md$/.test(f)));
   assert.deepEqual(checkRun(taskDir, { homeDir: home }).errors, []);
 });
+
+function initGitRepo(prefix: string): string {
+  const repo = makeTempDir(prefix);
+  execFileSync('git', ['init'], { cwd: repo, stdio: 'pipe' });
+  execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repo, stdio: 'pipe' });
+  execFileSync('git', ['config', 'user.name', 'Test'], { cwd: repo, stdio: 'pipe' });
+  fs.mkdirSync(path.join(repo, 'src/api'), { recursive: true });
+  fs.mkdirSync(path.join(repo, 'docs'), { recursive: true });
+  fs.writeFileSync(path.join(repo, 'docs/a.md'), 'doc\n');
+  fs.writeFileSync(path.join(repo, 'src/api/keep.ts'), 'k\n');
+  execFileSync('git', ['add', '.'], { cwd: repo, stdio: 'pipe' });
+  execFileSync('git', ['commit', '-m', 'init'], { cwd: repo, stdio: 'pipe' });
+  return repo;
+}
+
+test('verifyOwnedPaths flags a rename whose source is outside the owned paths', () => {
+  const repo = initGitRepo('sdlc-wt-rename-');
+  execFileSync('git', ['mv', 'docs/a.md', 'src/api/a.md'], { cwd: repo, stdio: 'pipe' });
+  const res = verifyOwnedPaths(repo, ['src/api']);
+  assert.equal(res.ok, false);
+  assert.ok(res.violations.includes('docs/a.md'), `violations: ${res.violations.join(',')}`);
+});
+
+test('setupRoleWorktree refuses an unrelated sibling dir; cleanRoleWorktrees refuses foreign and dirty worktrees', () => {
+  const home = makeTempDir('sdlc-wt-home-');
+  const repo = initGitRepo('sdlc-wt-own-');
+  const sibling = path.resolve(repo, '..', `${path.basename(repo)}-backend`);
+  fs.mkdirSync(sibling);
+  fs.writeFileSync(path.join(sibling, 'precious.txt'), 'keep me\n');
+  assert.throws(() => setupRoleWorktree(repo, 'backend', 'w', { homeDir: home }), /not a git worktree/);
+  assert.throws(() => cleanRoleWorktrees(repo, ['backend'], { homeDir: home }), /refusing to use/);
+  assert.ok(fs.existsSync(path.join(sibling, 'precious.txt')));
+  fs.rmSync(sibling, { recursive: true, force: true });
+  fs.symlinkSync(repo, sibling, 'dir');
+  assert.throws(() => setupRoleWorktree(repo, 'backend', 'w', { homeDir: home }), /symlink/);
+  fs.unlinkSync(sibling);
+
+  const wt = setupRoleWorktree(repo, 'backend', 'w', { homeDir: home });
+  fs.writeFileSync(path.join(wt.worktreeDir, 'wip.txt'), 'uncommitted\n');
+  assert.throws(() => cleanRoleWorktrees(repo, ['backend'], { homeDir: home }), /uncommitted changes/);
+  assert.ok(fs.existsSync(wt.worktreeDir));
+  fs.rmSync(path.join(wt.worktreeDir, 'wip.txt'));
+  assert.equal(cleanRoleWorktrees(repo, ['backend'], { homeDir: home }).removed.length, 1);
+});
+
+test('cleanRoleWorktrees surfaces roster errors instead of cleaning nothing', () => {
+  const repo = initGitRepo('sdlc-wt-roster-');
+  fs.mkdirSync(path.join(repo, '.sdlc'), { recursive: true });
+  fs.writeFileSync(path.join(repo, '.sdlc/team.json'), '{ not json');
+  assert.throws(() => cleanRoleWorktrees(repo, ['backend'], { homeDir: repo, cwd: repo }));
+});
