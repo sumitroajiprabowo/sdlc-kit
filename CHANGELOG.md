@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- Worker outcomes are parsed once from the structured `Status:` line (also `**Status:** X` and `- **Status**: X`) and used for every decision. A worker that exits 0 with `Status: FAIL` or `BLOCKED` is no longer recorded `done`, and prose that merely mentions "Status: BLOCKED" no longer misclassifies a report (#79).
+- A panel is `blocked`/`failed` when any panelist reports `BLOCKED`/`FAIL`, and is rejected when an enabled panelist has no configured CLI (#79).
+- Panelists only receive board messages addressed to them, `all` or `tech-lead`, not each other's private messages (#79).
+- `--check-run` reports an error when the same sender records two strikes in one step, invalidating that report (#79).
+
 ## [0.16.5] - 2026-12-21
 
 ### Fixed

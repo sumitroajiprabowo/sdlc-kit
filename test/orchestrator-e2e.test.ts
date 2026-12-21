@@ -192,7 +192,7 @@ test('orchestrator E2E: full feature lifecycle with real worktrees, debate, diss
   );
   runCli(['--prepare-step', taskDir, 'design-review'], { cwd: proj, env });
   const drBrief = fs.readFileSync(path.join(taskDir, 'design-review-brief.md'), 'utf8');
-  assert.ok(drBrief.includes('QUESTION #1 pagination style?'));
+  assert.equal(drBrief.includes('QUESTION #1 pagination style?'), false); // member-addressed: delivered per panelist
   assert.ok(drBrief.includes('contracts/api.md'));
   assert.ok(drBrief.includes('Allowed TYPE:'));
 

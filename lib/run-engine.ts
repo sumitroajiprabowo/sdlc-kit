@@ -198,6 +198,19 @@ function readBudgetConfig(taskDir: string, homeDir: string, rosterPath?: string)
 
 const CHECK_LOG_TAIL_LINES = 40;
 
+/** Board lines addressed only to `role`, formatted as a prompt section ('' when none). */
+function boardSectionFor(taskDir: string, role: string): string {
+  const boardPath = path.join(taskDir, 'board.md');
+  if (!fs.existsSync(boardPath)) return '';
+  const lines: string[] = [];
+  for (const raw of fs.readFileSync(boardPath, 'utf8').split(/\r?\n/)) {
+    const line = raw.trim();
+    const m = /^\[[^\]]+\]\s+\S+\s+→\s+(\S+):/.exec(line);
+    if (m?.[1] === role) lines.push(line);
+  }
+  return lines.length > 0 ? `\n\nBoard messages for ${role}:\n${lines.join('\n')}` : '';
+}
+
 /**
  * Record artifact baselines and generate a scoped, fresh-context brief for a workflow step.
  */
@@ -228,10 +241,7 @@ export function prepareStep(
 
   const targetRoles = new Set<string>(['all']);
   if (step.role === 'panel') {
-    targetRoles.add('tech-lead');
-    for (const member of step.panel ?? []) {
-      if (!(state.skipRoles ?? []).includes(member)) targetRoles.add(member);
-    }
+    // Shared brief: only `all` lines. Member-addressed lines are appended per panelist at dispatch (boardSectionFor).
   } else if (step.role && step.role !== 'owner') {
     targetRoles.add(step.role);
   } else {
@@ -487,10 +497,17 @@ export function verifyOwnedPaths(
   return { ok: violations.length === 0, changedFiles, violations };
 }
 
+export type WorkerStatus = 'DONE' | 'FAIL' | 'BLOCKED' | 'PASS';
+
+/** Accepts `Status: X`, `**Status:** X`, `**Status**: X` and list/quote/heading prefixes. */
+const STATUS_LINE_RE = /^[\s>#*-]*\**Status\**\s*:\s*\**\s*(DONE|FAIL|BLOCKED|PASS)\b(?!\s*\|)/i;
+
 export interface ExtractedWorkerOutput {
   sessionId: string | null;
   reportText: string;
   hasStatusLine: boolean;
+  /** Structured outcome parsed from the last status line, before the report is truncated. */
+  status?: WorkerStatus;
   tokens?: { input?: number; output?: number };
   costDeltaUsd?: number;
 }
@@ -629,9 +646,12 @@ export function extractWorkerOutput(
   const normalized = text.replace(/\r\n/g, '\n');
   const lines = normalized.split('\n');
   let statusIdx = -1;
+  let status: WorkerStatus | undefined;
   for (let i = lines.length - 1; i >= 0; i--) {
-    if (/^[\s>#*]*Status:\s*\**\s*(DONE|FAIL|BLOCKED|PASS)\b/.test(lines[i] ?? '')) {
+    const m = STATUS_LINE_RE.exec(lines[i] ?? '');
+    if (m?.[1]) {
       statusIdx = i;
+      status = m[1].toUpperCase() as WorkerStatus;
       break;
     }
   }
@@ -639,7 +659,7 @@ export function extractWorkerOutput(
   const sliced = !opts.keepFullText && hasStatusLine ? lines.slice(statusIdx) : lines;
   const reportText = sliced.slice(-50).join('\n').trim();
 
-  const out: ExtractedWorkerOutput = { sessionId, reportText, hasStatusLine };
+  const out: ExtractedWorkerOutput = { sessionId, reportText, hasStatusLine, ...(status ? { status } : {}) };
   if (inputTok !== undefined || outputTok !== undefined) {
     out.tokens = {
       ...(inputTok !== undefined ? { input: inputTok } : {}),
@@ -1229,9 +1249,14 @@ export async function runStepAsync(
   // Parallel panel execution (e.g. design-review)
   if (step.role === 'panel') {
     const skipRoles = state.skipRoles ?? [];
-    const activeMembers = (step.panel ?? []).filter(
-      (m) => roster?.get(m)?.enabled !== false && roster?.get(m)?.cli && !skipRoles.includes(m),
+    const enabledMembers = (step.panel ?? []).filter(
+      (m) => roster?.has(m) && roster.get(m)?.enabled !== false && !skipRoles.includes(m),
     );
+    const noCli = enabledMembers.filter((m) => !roster?.get(m)?.cli);
+    if (noCli.length > 0) {
+      throw new Error(`Enabled panel member(s) without a configured CLI for "${stepId}": ${noCli.join(', ')}`);
+    }
+    const activeMembers = enabledMembers;
     if (activeMembers.length === 0) {
       throw new Error(`No enabled panel members with configured CLI for "${stepId}"`);
     }
@@ -1247,7 +1272,7 @@ export async function runStepAsync(
           ...(cfg.model ? { model: cfg.model } : {}),
           ...(cfg.effort ? { effort: cfg.effort } : {}),
           mode: 'read-only',
-          prompt: `${prompt}\n\nPanelist role: ${member}`,
+          prompt: `${prompt}\n\nPanelist role: ${member}${boardSectionFor(taskDir, member)}`,
           ...(!retrying && existingSession && (cfg as RosterRole & { resume?: boolean }).resume !== false
             ? { sessionId: existingSession }
             : {}),
@@ -1268,6 +1293,8 @@ export async function runStepAsync(
     const durationMs = Date.now() - start;
     const combinedSections: string[] = [`# ${stepId} Panel Review\n`];
     let allOk = true;
+    let anyBlocked = false;
+    let anyHardFail = false;
     let inSum = 0;
     let outSum = 0;
     let costSum = 0;
@@ -1280,6 +1307,7 @@ export async function runStepAsync(
         const member = activeMembers[index] as string;
         const reason = result.reason instanceof Error ? result.reason.message : String(result.reason);
         allOk = false;
+        anyHardFail = true;
         combinedSections.push(`## ${member} (${roster?.get(member)?.cli})\nStatus: FAIL - ${reason}\n`);
         continue;
       }
@@ -1288,8 +1316,19 @@ export async function runStepAsync(
       const rawBody = pr.extracted.reportText || pr.out.stderr.trim() || 'Status: FAIL';
       const noStatus = !pr.extracted.hasStatusLine;
       const body = noStatus ? `Status: FAIL - no status line (see ${path.basename(pr.logPath)})\n${rawBody}` : rawBody;
-      if (code !== 0 || pr.out.timedOut || pr.out.aborted || noStatus || /\bStatus:\s*FAIL\b/i.test(body)) {
+      if (pr.extracted.status === 'BLOCKED') anyBlocked = true;
+      if (
+        code !== 0 ||
+        pr.out.timedOut ||
+        pr.out.aborted ||
+        noStatus ||
+        pr.extracted.status === 'FAIL' ||
+        pr.extracted.status === 'BLOCKED'
+      ) {
         allOk = false;
+        if (code !== 0 || pr.out.timedOut || pr.out.aborted || noStatus || pr.extracted.status === 'FAIL') {
+          anyHardFail = true;
+        }
       }
       anyTimedOut ||= Boolean(pr.out.timedOut);
       combinedSections.push(`## ${pr.member} (${pr.cli})\n${body}\n`);
@@ -1309,7 +1348,7 @@ export async function runStepAsync(
     const reportBody = combinedSections.join('\n');
     fs.writeFileSync(reportPath, `${reportBody}\n`, 'utf8');
 
-    const nextStatus = allOk ? 'done' : 'failed';
+    const nextStatus = allOk ? 'done' : anyBlocked && !anyHardFail ? 'blocked' : 'failed';
     latest.steps[stepId] = {
       ...prev,
       status: nextStatus,
@@ -1380,13 +1419,9 @@ export async function runStepAsync(
   fs.writeFileSync(reportPath, `${reportBody}\n`, 'utf8');
   routeMessagesToBoard(taskDir, stepId, resolvedRole, reportBody);
 
-  const blocked = /\bStatus:\s*BLOCKED\b/i.test(reportBody);
+  const blocked = extracted.status === 'BLOCKED';
   const failed =
-    exitCode !== 0 ||
-    runOut.timedOut ||
-    runOut.aborted ||
-    !extracted.hasStatusLine ||
-    /\bStatus:\s*FAIL\b/i.test(reportBody);
+    exitCode !== 0 || runOut.timedOut || runOut.aborted || !extracted.hasStatusLine || extracted.status === 'FAIL';
   const nextStatus = blocked ? 'blocked' : failed ? 'failed' : 'done';
 
   // Re-read after the await: sibling steps of the same parallel wave may have written run.json meanwhile.
