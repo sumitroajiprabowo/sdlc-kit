@@ -695,3 +695,46 @@ test('checkRun accepts owner as a board recipient', () => {
     false,
   );
 });
+
+test('checkRun invalidates a report when two strikes are recorded for the same step and sender', () => {
+  const home = makeTempDir('sdlc-cr-strikes-home-');
+  const proj = makeTempDir('sdlc-cr-strikes-proj-');
+  const taskDir = path.join(proj, '.claude', 'tasks', 't');
+  fs.mkdirSync(path.join(proj, '.sdlc'), { recursive: true });
+  fs.mkdirSync(taskDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(proj, '.sdlc', 'team.json'),
+    JSON.stringify({
+      version: 1,
+      roles: {
+        'tech-lead': { cli: 'claude', model: 'm0', enabled: true },
+        backend: { cli: 'codex', model: 'm1', enabled: true },
+        frontend: { cli: 'agy', model: 'm2', enabled: true },
+      },
+    }),
+  );
+  fs.writeFileSync(path.join(taskDir, 'run.json'), JSON.stringify({ slug: 't', workflow: 'feature', steps: {} }));
+
+  // Two strikes in the same report (same step + sender) must produce a validation error
+  fs.writeFileSync(
+    path.join(taskDir, 'board.md'),
+    '[design] backend → all: BLOCKER missing spec (strike: unknown TYPE)\n' +
+      '[design] backend → frontend: CONTRACT v2 (strike: rerouted)\n',
+  );
+  const sameReport = checkRun(taskDir, { homeDir: home });
+  assert.equal(sameReport.strikes.length, 2);
+  assert.ok(
+    sameReport.errors.some((e) => /strike|invalid/i.test(e)),
+    `expected report invalidation error for 2 strikes in one report, got: ${JSON.stringify(sameReport.errors)}`,
+  );
+
+  // Two strikes across different reports (different senders) remain warnings/strikes without invalidating either report
+  fs.writeFileSync(
+    path.join(taskDir, 'board.md'),
+    '[design] backend → all: BLOCKER missing spec (strike: unknown TYPE)\n' +
+      '[design] frontend → all: BLOCKER missing spec (strike: unknown TYPE)\n',
+  );
+  const splitReports = checkRun(taskDir, { homeDir: home });
+  assert.equal(splitReports.strikes.length, 2);
+  assert.deepEqual(splitReports.errors, []);
+});

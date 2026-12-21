@@ -583,6 +583,7 @@ export function checkRun(
 
   const boardPath = path.join(taskDir, 'board.md');
   if (fs.existsSync(boardPath)) {
+    const strikeCounts = new Map<string, number>();
     const lines = fs.readFileSync(boardPath, 'utf8').split(/\r?\n/);
     for (let i = 0; i < lines.length; i++) {
       const lineNo = i + 1;
@@ -608,6 +609,16 @@ export function checkRun(
       }
 
       const hasStrike = /\(strike:/i.test(trimmed);
+      if (hasStrike) {
+        const key = `${stepId}\u0000${from}`;
+        const count = (strikeCounts.get(key) ?? 0) + 1;
+        strikeCounts.set(key, count);
+        if (count === 2) {
+          errors.push(
+            `board.md:${lineNo}: report from "${from}" in step "${stepId}" is invalid after 2 strikes; rerun the step`,
+          );
+        }
+      }
       const bucket = hasStrike ? strikes : errors;
 
       if (!ALLOWED_BOARD_TYPES.has(msgType)) {

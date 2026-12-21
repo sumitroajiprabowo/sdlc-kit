@@ -436,7 +436,8 @@ test('prepareStep scopes panel messages and rerunFromStep preserves disabled rol
 
   const panelPrep = prepareStep(taskDir, 'design-review');
   const panelBrief = fs.readFileSync(panelPrep.briefPath, 'utf8');
-  assert.ok(panelBrief.includes('QUESTION #1 check API contract?'));
+  // Member-addressed lines are delivered per panelist at dispatch, never in the shared brief.
+  assert.equal(panelBrief.includes('QUESTION #1 check API contract?'), false);
   assert.equal(panelBrief.includes('QUESTION #2 infra unrelated'), false);
 
   // Complete clarify with valid artifact, then rerunFromStep(clarify) with default from="user"
@@ -1208,7 +1209,7 @@ test('initRun --skip-role skips roles for this run only, and checkRun accepts it
     '[s] impl → backend: for-backend\n[s] ui → frontend: for-frontend\n',
   );
   const brief = fs.readFileSync(prepareStep(taskDir, 'review', { homeDir: proj, rosterPath }).briefPath, 'utf8');
-  assert.match(brief, /for-backend/);
+  assert.doesNotMatch(brief, /for-backend/);
   assert.doesNotMatch(brief, /for-frontend/);
 
   assert.throws(
@@ -1382,4 +1383,169 @@ test('runStepAsync regenerates a stale brief after contracts change', async () =
 
   assert.match(seen, /new-contract/);
   assert.doesNotMatch(seen, /old-contract/);
+});
+
+test('runStepAsync marks **Status:** FAIL and Status: FAIL followed by >50 lines as failed', async () => {
+  const { proj, taskDir } = writeTask([{ id: 'impl', type: 'agent', role: 'backend' }], {
+    backend: { cli: 'codex', model: 'm1' },
+  });
+
+  const boldFail = await runStepAsync(taskDir, 'impl', {
+    cwd: proj,
+    homeDir: proj,
+    force: true,
+    asyncRunner: async () => ({
+      status: 0,
+      stdout: '**Status:** FAIL\n- test failure\n',
+      stderr: '',
+      timedOut: false,
+    }),
+  });
+  assert.equal(boldFail.ok, false);
+  assert.equal(boldFail.status, 'failed');
+
+  const longFailBody = `Status: FAIL\n${Array.from({ length: 52 }, (_, i) => `- detail ${i + 1}`).join('\n')}\n`;
+  const longFail = await runStepAsync(taskDir, 'impl', {
+    cwd: proj,
+    homeDir: proj,
+    force: true,
+    asyncRunner: async () => ({
+      status: 0,
+      stdout: longFailBody,
+      stderr: '',
+      timedOut: false,
+    }),
+  });
+  assert.equal(longFail.ok, false);
+  assert.equal(longFail.status, 'failed');
+});
+
+test('runStepAsync does not mark a panel done when a panelist returns Status: BLOCKED', async () => {
+  const { proj, taskDir } = writeTask(
+    [{ id: 'design-review', type: 'agent', role: 'panel', panel: ['backend', 'frontend'] }],
+    {
+      backend: { cli: 'codex', model: 'm1', enabled: true },
+      frontend: { cli: 'claude', model: 'm2', enabled: true },
+    },
+  );
+
+  const res = await runStepAsync(taskDir, 'design-review', {
+    cwd: proj,
+    homeDir: proj,
+    force: true,
+    asyncRunner: async (cmd) => ({
+      status: 0,
+      stdout: cmd === 'codex' ? 'Status: DONE\n- looks good\n' : 'Status: BLOCKED\n- missing API contract\n',
+      stderr: '',
+      timedOut: false,
+    }),
+  });
+
+  assert.equal(res.ok, false);
+  assert.equal(res.status, 'blocked');
+});
+
+test('runStepAsync rejects a panel when an enabled panelist has no configured CLI', async () => {
+  const { proj, taskDir } = writeTask(
+    [{ id: 'design-review', type: 'agent', role: 'panel', panel: ['backend', 'frontend'] }],
+    {
+      backend: { cli: 'codex', model: 'm1', enabled: true },
+      frontend: { enabled: true },
+    },
+  );
+
+  await assert.rejects(
+    () =>
+      runStepAsync(taskDir, 'design-review', {
+        cwd: proj,
+        homeDir: proj,
+        force: true,
+        asyncRunner: async () => ({ status: 0, stdout: 'Status: DONE\n', stderr: '', timedOut: false }),
+      }),
+    /cli|panel|frontend/i,
+  );
+});
+
+test('extractWorkerOutput and runStepAsync accept documented - **Status**: DONE format', async () => {
+  const extracted = extractWorkerOutput('codex', '- **Status**: DONE\n- **Files Modified**: `a.ts`\n');
+  assert.equal(extracted.hasStatusLine, true);
+
+  const { proj, taskDir } = writeTask([{ id: 'impl', type: 'agent', role: 'backend' }], {
+    backend: { cli: 'codex', model: 'm1' },
+  });
+
+  const doneRes = await runStepAsync(taskDir, 'impl', {
+    cwd: proj,
+    homeDir: proj,
+    force: true,
+    asyncRunner: async () => ({
+      status: 0,
+      stdout: '- **Status**: DONE\n- **Verification**: ok\n',
+      stderr: '',
+      timedOut: false,
+    }),
+  });
+  assert.equal(doneRes.ok, true);
+  assert.equal(doneRes.status, 'done');
+
+  const failRes = await runStepAsync(taskDir, 'impl', {
+    cwd: proj,
+    homeDir: proj,
+    force: true,
+    asyncRunner: async () => ({
+      status: 0,
+      stdout: '- **Status**: FAIL\n- **Verification**: failed\n',
+      stderr: '',
+      timedOut: false,
+    }),
+  });
+  assert.equal(failRes.ok, false);
+  assert.equal(failRes.status, 'failed');
+});
+
+test('runStepAsync gives each panelist an individually scoped board brief', async () => {
+  const { proj, taskDir } = writeTask(
+    [{ id: 'design-review', type: 'agent', role: 'panel', panel: ['backend', 'frontend'] }],
+    {
+      backend: { cli: 'codex', model: 'm1', enabled: true },
+      frontend: { cli: 'claude', model: 'm2', enabled: true },
+    },
+  );
+  fs.writeFileSync(
+    path.join(taskDir, 'board.md'),
+    `${[
+      '[clarify] tech-lead → backend: QUESTION backend-only-note',
+      '[clarify] tech-lead → frontend: QUESTION frontend-only-note',
+      '[clarify] tech-lead → all: DECISION shared-note',
+    ].join('\n')}\n`,
+  );
+
+  const promptsByCli = new Map<string, string>();
+  await runStepAsync(taskDir, 'design-review', {
+    cwd: proj,
+    homeDir: proj,
+    force: true,
+    asyncRunner: async (cmd, args) => {
+      promptsByCli.set(cmd, args.join('\n'));
+      return { status: 0, stdout: 'Status: DONE\n', stderr: '', timedOut: false };
+    },
+  });
+
+  const backendPrompt = promptsByCli.get('codex') ?? '';
+  const frontendPrompt = promptsByCli.get('claude') ?? '';
+  assert.match(backendPrompt, /backend-only-note/);
+  assert.match(backendPrompt, /shared-note/);
+  assert.doesNotMatch(backendPrompt, /frontend-only-note/);
+  assert.match(frontendPrompt, /frontend-only-note/);
+  assert.match(frontendPrompt, /shared-note/);
+  assert.doesNotMatch(frontendPrompt, /backend-only-note/);
+});
+
+test('extractWorkerOutput ignores an unfilled status template and takes the real status line', () => {
+  assert.equal(extractWorkerOutput('codex', 'Status: DONE | FAIL | BLOCKED\n').hasStatusLine, false);
+  const extracted = extractWorkerOutput(
+    'codex',
+    'Status: DONE\nNote: the old Status: BLOCKED text\n- **Status**: FAIL\n',
+  );
+  assert.equal(extracted.status, 'FAIL');
 });
