@@ -98,41 +98,82 @@ function sleepSync(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
+/** Move a lock seen as stale aside under the takeover mutex, putting it back if it was refreshed meanwhile. */
+function takeOverStaleLock(lockPath: string, takeoverPath: string, seenMtimeMs: number, owner: string): void {
+  try {
+    fs.writeFileSync(takeoverPath, owner, { flag: 'wx' });
+  } catch {
+    return; // another contender is taking over
+  }
+  try {
+    if (fs.statSync(lockPath).mtimeMs !== seenMtimeMs) return;
+    const observed = fs.readFileSync(lockPath, 'utf8');
+    const aside = `${lockPath}.stale-${owner}`;
+    fs.renameSync(lockPath, aside);
+    const moved = fs.statSync(aside);
+    if (fs.readFileSync(aside, 'utf8') !== observed || moved.mtimeMs !== seenMtimeMs) {
+      // We moved a live lock: restore it. Newcomers back off while the mutex exists, so this converges.
+      const until = Date.now() + 1_000;
+      for (;;) {
+        try {
+          fs.linkSync(aside, lockPath);
+          break;
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code !== 'EEXIST' || Date.now() > until) break;
+          sleepSync(2);
+        }
+      }
+    }
+    fs.rmSync(aside, { force: true });
+  } catch {
+    // lock vanished meanwhile
+  } finally {
+    fs.rmSync(takeoverPath, { force: true });
+  }
+}
+
 /** Take the per-run mutation lock (`run.lock`, O_EXCL). Only ever held across short synchronous sections. */
 function lockRun(taskDir: string): () => void {
   const lockPath = path.join(taskDir, 'run.lock');
   if (heldRunLocks.has(lockPath)) return () => {};
+  // Takeover mutex: while it exists nobody keeps a fresh lock, so the stale lock can be moved aside and,
+  // when it turns out to be live after all, put back without a third party slipping in between.
+  const takeoverPath = `${lockPath}.takeover`;
   const owner = `${process.pid}-${Math.random().toString(36).slice(2, 10)}`;
   const deadline = Date.now() + 10_000;
+  const takeoverActive = (): boolean => {
+    try {
+      if (Date.now() - fs.statSync(takeoverPath).mtimeMs > 10_000) {
+        fs.rmSync(takeoverPath, { force: true }); // a crashed taker left it behind
+        return false;
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  };
   for (;;) {
+    if (Date.now() > deadline) throw new Error(`Timed out waiting for run lock ${lockPath}`);
+    if (takeoverActive()) {
+      sleepSync(5);
+      continue;
+    }
     try {
       fs.writeFileSync(lockPath, owner, { flag: 'wx' });
-      break;
+      // A takeover that began after the check above must not find our fresh lock: back off and retry.
+      if (!takeoverActive()) break;
+      try {
+        if (fs.readFileSync(lockPath, 'utf8') === owner) fs.rmSync(lockPath, { force: true });
+      } catch {
+        // already gone
+      }
+      continue;
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
     }
-    if (Date.now() > deadline) throw new Error(`Timed out waiting for run lock ${lockPath}`);
     try {
-      // Stale takeover: rename is atomic, so only one contender can move the dead lock aside.
       const seen = fs.statSync(lockPath);
-      if (Date.now() - seen.mtimeMs > 30_000) {
-        const observed = fs.readFileSync(lockPath, 'utf8');
-        // Re-check right before the move: a live owner may have replaced the lock since the first stat.
-        if (fs.statSync(lockPath).mtimeMs !== seen.mtimeMs) continue;
-        const aside = `${lockPath}.stale-${owner}`;
-        fs.renameSync(lockPath, aside);
-        // Only discard what we moved if it is still the exact lock we saw as stale (content and mtime).
-        const moved = fs.statSync(aside);
-        if (fs.readFileSync(aside, 'utf8') !== observed || moved.mtimeMs !== seen.mtimeMs) {
-          try {
-            fs.linkSync(aside, lockPath); // atomic; fails when a newer lock already exists
-          } catch {
-            // a newer lock is already in place; the moved one is discarded
-          }
-        }
-        fs.rmSync(aside, { force: true });
-        continue;
-      }
+      if (Date.now() - seen.mtimeMs > 30_000) takeOverStaleLock(lockPath, takeoverPath, seen.mtimeMs, owner);
     } catch {
       // lock vanished or was taken over meanwhile; retry
     }

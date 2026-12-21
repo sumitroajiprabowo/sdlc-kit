@@ -1937,3 +1937,41 @@ test('a fast panelist finishing before a reset leaves no member log behind', asy
     [],
   );
 });
+
+test('a stale lock is taken over, and a crashed taker mutex does not block the run', async () => {
+  const { proj, taskDir } = writeTask([{ id: 'checks', type: 'script', run: 'node -e ""' }]);
+  const lock = path.join(taskDir, 'run.lock');
+  const mutex = `${lock}.takeover`;
+  const old = new Date(Date.now() - 120_000);
+  fs.writeFileSync(lock, 'dead-owner');
+  fs.utimesSync(lock, old, old);
+  fs.writeFileSync(mutex, 'dead-taker');
+  fs.utimesSync(mutex, old, old);
+  const res = await runStepAsync(taskDir, 'checks', {
+    cwd: proj,
+    asyncRunner: async () => ({ status: 0, stdout: 'ok', stderr: '' }),
+  });
+  assert.equal(res.status, 'done');
+  assert.deepEqual(
+    fs.readdirSync(taskDir).filter((f) => f.includes('.stale-') || f.endsWith('.takeover')),
+    [],
+  );
+});
+
+test('a fresh takeover mutex makes newcomers wait instead of acquiring the lock', async () => {
+  const { proj, taskDir } = writeTask([{ id: 'checks', type: 'script', run: 'node -e ""' }]);
+  const mutex = path.join(taskDir, 'run.lock.takeover');
+  fs.writeFileSync(mutex, 'taker');
+  spawn(
+    process.execPath,
+    ['-e', `setTimeout(() => require('fs').rmSync(${JSON.stringify(mutex)}, { force: true }), 300)`],
+    { stdio: 'ignore' },
+  ).unref();
+  const started = Date.now();
+  const res = await runStepAsync(taskDir, 'checks', {
+    cwd: proj,
+    asyncRunner: async () => ({ status: 0, stdout: 'ok', stderr: '' }),
+  });
+  assert.equal(res.status, 'done');
+  assert.ok(Date.now() - started >= 250, 'waited for the takeover to finish');
+});
