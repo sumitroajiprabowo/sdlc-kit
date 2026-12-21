@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Team setup gives up after three empty answers for a custom CLI model instead of looping forever (#89 C-M15).
+- TUI truncation is code-point safe and non-ASCII input is accepted (#90 C-L3, C-L4).
+- MCP server rejects oversized and malformed frames (#91 C-L7).
+- Cockpit: quote-aware argument parsing, non-zero exit for failing piped sessions, piped answers for `/team` and `/refresh`, slash-only history merged on save with mode 0600 (#89 C-M9, C-M10, C-M16, C-L2).
+- Gemini CLI commands install as TOML (`description`, `prompt`, `{{args}}`) in `~/.gemini/commands/`, migrating old kit-owned `.md` files; doctor counts `.toml` (#86 E-M1).
+- Target detection ignores a kit-created `~/.agents`; a preserved user-owned Codex `SKILL.md` gets no `agents/openai.yaml` and is not counted by doctor (#86 B-M13, B-M14).
+- Install and `--dry-run` report a destination blocked by a file/directory type mismatch instead of reporting success or crashing (#86 B-M15).
+- Uninstall keeps shared skills only for kit-owned commands of other providers, not unrelated user files (#86 B-L2).
+- `--force` no longer deletes user-owned skills in legacy migration directories (#86 B-M5).
+- Doctor honors gitignore negation order (#87 B-M16).
+- Bare `--uninstall` also removes a local-only install (#86 B-L1).
+- QA/ship guidance now says to use `set -o pipefail` so `| tail` does not mask a failing gate (#97 E-M4).
+- MCP server rejects requests before `initialize` (-32002), validates `initialize` params, answers unknown tools with -32602, honors stdout backpressure and shuts down on stream `close`/`error` as well as `end` (#91 C-M18, C-M19, C-L8).
+- Doctor finds the team roster in ancestor directories, like the runtime does (#87 B-L5).
+- TUI prompts restore raw mode and detach listeners when the input stream ends, and a long confirmation title no longer hides the Yes/No controls (#90 C-M13, C-M14).
+- Cockpit history: Up/Down keep walking history after a recalled slash command opens the autocomplete dropdown; an input stream that ends mid-prompt restores raw mode and returns EOF. East-Asian wide characters and emoji count as two cells for truncation and row counting (#90 C-M11, C-M14, wide-character rows).
+- Ctrl+C in a text prompt is reported as a normal setup cancellation, and terminal control sequences in scanned task headings and issue titles are stripped (#90 C-L5, D-L02).
+- Review/QA/ship commands inspect staged diffs and tracked sensitive files, the default-branch fallback in `/sdlc-review` now works, the orchestrator demo uses `/run <slug> --all`, and orchestrator references name artifacts by step id (#97 E-M5, E-M6, E-L5, E-L6).
+- Tests count physical lines (trailing newline ignored), assert manifest lists equal the shipped files, and describe 13 commands (#98 E-L1, E-L3, E-L7).
+
+
 ## [0.17.0] - 2026-12-21
 
 ### Fixed

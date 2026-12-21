@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   findMissingRolePaths,
+  findSdlcFile,
   findSeparationViolations,
   isSafeRelativeArtifact,
   READ_ONLY_ROLES,
@@ -37,6 +38,14 @@ export interface DoctorResult {
 /**
  * Run a read-only health and token-efficiency audit across global and current-project configs.
  */
+function isKitCodexSkill(file: string): boolean {
+  try {
+    return fs.readFileSync(file, 'utf8').includes('Invoked explicitly as');
+  } catch {
+    return false;
+  }
+}
+
 export function runDoctor(
   options: { homeDir?: string; cwd?: string; packageRoot?: string; envPath?: string } = {},
 ): DoctorResult {
@@ -55,7 +64,7 @@ export function runDoctor(
     ['antigravity', path.join(homeDir, '.agents/skills/sdlc-workflow/SKILL.md')],
     ['cursor', path.join(homeDir, '.cursor/skills/sdlc-workflow/SKILL.md')],
     ['antigravity', path.join(homeDir, '.gemini/config/skills/sdlc-start/SKILL.md')],
-    ['gemini', path.join(homeDir, '.gemini/commands/sdlc-start.md')],
+    ['gemini', path.join(homeDir, '.gemini/commands/sdlc-start.toml')],
     ['copilot', path.join(homeDir, '.copilot/commands/sdlc-start.md')],
     ['opencode', path.join(homeDir, '.config/opencode/commands/sdlc-start.md')],
     ['opencode', path.join(homeDir, '.config/opencode/skills/sdlc-workflow/SKILL.md')],
@@ -105,7 +114,7 @@ export function runDoctor(
   const codexDir = path.join(homeDir, '.codex');
   if (fs.existsSync(codexDir)) {
     const codexCount = COMMAND_FILES.filter((f) =>
-      fs.existsSync(path.join(codexDir, 'skills', f.replace(/\.md$/, ''), 'SKILL.md')),
+      isKitCodexSkill(path.join(codexDir, 'skills', f.replace(/\.md$/, ''), 'SKILL.md')),
     ).length;
     add(
       codexCount === COMMAND_FILES.length ? 'OK' : 'WARN',
@@ -153,7 +162,9 @@ export function runDoctor(
   }
   const geminiCmdDir = path.join(homeDir, '.gemini', 'commands');
   if (fs.existsSync(geminiCmdDir)) {
-    const geminiCount = COMMAND_FILES.filter((f) => fs.existsSync(path.join(geminiCmdDir, f))).length;
+    const geminiCount = COMMAND_FILES.filter((f) =>
+      fs.existsSync(path.join(geminiCmdDir, f.replace(/\.md$/, '.toml'))),
+    ).length;
     add(
       geminiCount === COMMAND_FILES.length ? 'OK' : 'WARN',
       'gemini-commands',
@@ -255,8 +266,17 @@ export function runDoctor(
   if (fs.existsSync(path.join(cwd, '.git'))) {
     const giPath = path.join(cwd, '.gitignore');
     const gi = fs.existsSync(giPath) ? fs.readFileSync(giPath, 'utf8') : '';
-    const giLines = new Set(gi.split(/\r?\n/).map((l) => l.trim()));
-    const missing = PROJECT_GITIGNORE_ENTRIES.filter((e) => !giLines.has(e));
+    const giLines = gi.split(/\r?\n/).map((l) => l.trim());
+    // Later lines win: an entry only counts when no subsequent `!entry` re-includes it.
+    const effective = (e: string): boolean => {
+      let ignored = false;
+      for (const l of giLines) {
+        if (l === e) ignored = true;
+        else if (l === `!${e}`) ignored = false;
+      }
+      return ignored;
+    };
+    const missing = PROJECT_GITIGNORE_ENTRIES.filter((e) => !effective(e));
     if (missing.length > 0) {
       add('WARN', 'project-gitignore', `.gitignore is missing ${missing.join(', ')} (run --project to add safely)`);
     } else {
@@ -264,9 +284,12 @@ export function runDoctor(
     }
   }
 
-  const teamPaths = [path.join(homeDir, '.sdlc-kit', 'team.json'), path.join(cwd, '.sdlc', 'team.json')].filter((p) =>
-    fs.existsSync(p),
-  );
+  const teamPaths = [
+    path.join(homeDir, '.sdlc-kit', 'team.json'),
+    findSdlcFile(cwd, ['team.json']) ?? path.join(cwd, '.sdlc', 'team.json'),
+  ]
+    .filter((p, i, all) => all.indexOf(p) === i)
+    .filter((p) => fs.existsSync(p));
   if (teamPaths.length > 0) {
     const mergedRoster = new Map<string, RosterRole>();
     let teamParseError = false;

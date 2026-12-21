@@ -8,8 +8,8 @@ Roles communicate through files in a per-task workspace (at root for multi-repo 
 |---|---|
 | `board.md` | Append-only message board. Line format: `[<step>] <from> → <to\|all>: <TYPE> <text>`. `TYPE` is one of `QUESTION`, `ANSWER`, `HANDOFF`, `CONTRACT`, `BLOCKED`, `DECISION`, `OBJECTION`, `DISSENT`. |
 | `contracts/` | Shared artifacts such as `api.md`, `events.md`, `schema.md`. Producers write them (e.g. design/backend publishes the API contract); consumers read them (e.g. frontend). |
-| `<role>-brief.md` | Input brief for a role step. |
-| `<role>-report.md` | Output report from a role step. |
+| `<step-id>-brief.md` | Input brief for a step (named by step id, e.g. `clarify`; a role with several steps gets one file each). |
+| `<step-id>-report.md` | Output report from a step (same step-id naming). |
 | `run.json` | Persistent workflow run state. |
 
 ## `run.json` Format
@@ -44,7 +44,7 @@ After each worker finishes, the lead appends every message line to `board.md` us
 - **CONTRACT / HANDOFF**: Unblocks dependent steps once the referenced artifact or work is in place.
 - **BLOCKED**: Pause the run and ask the user how to proceed.
 - **DECISION**: Record it on `board.md` (suggest `/sdlc-adr` if the decision is architectural).
-- **Scoped briefs**: Every `<role>-brief.md` includes only the `board.md` lines addressed to that role or to `all`, plus the `contracts/` paths to read. Never forward the lead's conversation history.
+- **Scoped briefs**: Every `<step-id>-brief.md` includes only the `board.md` lines addressed to that role or to `all`, plus the `contracts/` paths to read. Never forward the lead's conversation history.
 - **Normalize messages**:
   - `to` must be exactly one known role or `all`. Map aliases such as `lead` to `tech-lead`, and split multi-recipient lines.
   - `TYPE` must be in the enum; otherwise map it to the closest type (e.g. a status update becomes `HANDOFF`) and note the normalization.

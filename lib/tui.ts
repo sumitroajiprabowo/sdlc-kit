@@ -87,7 +87,7 @@ export function stripAnsi(s: string): string {
  */
 export function truncateAnsi(s: string, maxCols: number): string {
   const limit = Math.max(1, maxCols);
-  if (stripAnsi(s).length <= limit) return s;
+  if (displayWidth(s) <= limit) return s;
 
   let out = '';
   let visible = 0;
@@ -103,10 +103,13 @@ export function truncateAnsi(s: string, maxCols: number): string {
       i = next;
       continue;
     }
-    if (visible >= target) break;
-    out += s[i] ?? '';
-    visible += 1;
-    i += 1;
+    const cp = s.codePointAt(i) ?? 0;
+    const ch = String.fromCodePoint(cp);
+    const w = charWidth(cp);
+    if (visible + w > target) break;
+    out += ch;
+    visible += w;
+    i += ch.length;
   }
 
   const suffix = limit > 1 ? '…' : '';
@@ -116,11 +119,37 @@ export function truncateAnsi(s: string, maxCols: number): string {
 /**
  * Count total physical terminal rows occupied by logical lines at a given column width.
  */
+/** Terminal cell width of one code point: 2 for East-Asian wide and emoji ranges, 0 for combining marks. */
+export function charWidth(cp: number): number {
+  if (cp === 0 || (cp >= 0x300 && cp <= 0x36f) || cp === 0x200d || (cp >= 0xfe00 && cp <= 0xfe0f)) return 0;
+  if (
+    (cp >= 0x1100 && cp <= 0x115f) ||
+    (cp >= 0x2e80 && cp <= 0xa4cf) ||
+    (cp >= 0xac00 && cp <= 0xd7a3) ||
+    (cp >= 0xf900 && cp <= 0xfaff) ||
+    (cp >= 0xfe30 && cp <= 0xfe6f) ||
+    (cp >= 0xff00 && cp <= 0xff60) ||
+    (cp >= 0xffe0 && cp <= 0xffe6) ||
+    (cp >= 0x1f300 && cp <= 0x1faff) ||
+    (cp >= 0x20000 && cp <= 0x3fffd)
+  ) {
+    return 2;
+  }
+  return 1;
+}
+
+/** Terminal cell width of a string (ANSI sequences ignored). */
+export function displayWidth(s: string): number {
+  let w = 0;
+  for (const ch of stripAnsi(s)) w += charWidth(ch.codePointAt(0) ?? 0);
+  return w;
+}
+
 export function countVisualRows(lines: string[], columns: number): number {
   const width = Math.max(1, columns);
   let rows = 0;
   for (const line of lines) {
-    const len = stripAnsi(line).length;
+    const len = displayWidth(line);
     rows += Math.max(1, Math.ceil(len / width));
   }
   return rows;
@@ -316,11 +345,19 @@ export async function tuiSelect(opts: TuiSelectOptions): Promise<string> {
   return await new Promise<string>((resolve, reject) => {
     const cleanup = (): void => {
       input.removeListener('keypress', onKeypress);
+      input.removeListener('end', onEnd);
+      input.removeListener('close', onEnd);
       if (typeof input.setRawMode === 'function') {
         input.setRawMode(Boolean(prevRaw));
       }
       input.pause();
       output.write('\x1b[?25h');
+    };
+
+    const onEnd = (): void => {
+      clearRenderedLines(output, renderedCount);
+      cleanup();
+      reject(new SetupCancelledError());
     };
 
     const onKeypress = (str: string | undefined, key: readline.Key): void => {
@@ -347,7 +384,7 @@ export async function tuiSelect(opts: TuiSelectOptions): Promise<string> {
         action = { type: 'cancel' };
       } else if (key?.name === 'backspace') {
         action = { type: 'filter_backspace' };
-      } else if (str && !key?.ctrl && !key?.meta && /^[\x20-\x7e]$/.test(str)) {
+      } else if (str && !key?.ctrl && !key?.meta && /^[^\x00-\x1f\x7f-\x9f]$/u.test(str)) {
         action = { type: 'filter_char', ch: str };
       }
 
@@ -375,6 +412,8 @@ export async function tuiSelect(opts: TuiSelectOptions): Promise<string> {
     };
 
     input.on('keypress', onKeypress);
+    input.on('end', onEnd);
+    input.on('close', onEnd);
   });
 }
 
@@ -406,10 +445,10 @@ export async function tuiConfirm(opts: TuiConfirmOptions): Promise<boolean> {
     const yesPart = value ? st.cyan(st.bold('● Yes')) : st.dim('○ Yes');
     const noPart = !value ? st.cyan(st.bold('● No')) : st.dim('○ No');
     const maxCols = Math.max(20, (output.columns ?? 80) - 1);
-    const line = truncateAnsi(
-      `${st.cyan('◆')} ${st.bold(opts.title)}  ${yesPart} ${st.dim('/')} ${noPart}  ${st.dim('(←/→, y/n, Enter)')}`,
-      maxCols,
-    );
+    const controls = `  ${yesPart} ${st.dim('/')} ${noPart}  ${st.dim('(←/→, y/n, Enter)')}`;
+    // Reserve room for the controls so a long title is cut instead of hiding them.
+    const titleRoom = Math.max(4, maxCols - [...stripAnsi(controls)].length - 2);
+    const line = truncateAnsi(`${st.cyan('◆')} ${st.bold(truncateAnsi(opts.title, titleRoom))}${controls}`, maxCols);
     output.write(`\r\x1b[2K${line}`);
   };
 
@@ -418,11 +457,19 @@ export async function tuiConfirm(opts: TuiConfirmOptions): Promise<boolean> {
   return await new Promise<boolean>((resolve, reject) => {
     const cleanup = (): void => {
       input.removeListener('keypress', onKeypress);
+      input.removeListener('end', onEnd);
+      input.removeListener('close', onEnd);
       if (typeof input.setRawMode === 'function') {
         input.setRawMode(Boolean(prevRaw));
       }
       input.pause();
       output.write('\x1b[?25h');
+    };
+
+    const onEnd = (): void => {
+      output.write('\n');
+      cleanup();
+      reject(new SetupCancelledError());
     };
 
     const finish = (chosen: boolean): void => {
@@ -459,6 +506,8 @@ export async function tuiConfirm(opts: TuiConfirmOptions): Promise<boolean> {
     };
 
     input.on('keypress', onKeypress);
+    input.on('end', onEnd);
+    input.on('close', onEnd);
   });
 }
 
@@ -484,8 +533,12 @@ export async function tuiText(opts: TuiTextOptions): Promise<string> {
       : '';
 
   const rl = createInterface({ input, output });
+  // Ctrl+C (SIGINT) or a closed stream aborts the question; report it as a normal cancellation.
+  const ac = new AbortController();
+  rl.on('SIGINT', () => ac.abort());
+  rl.on('close', () => ac.abort());
   try {
-    const raw = (await rl.question(`${st.cyan('◆')} ${st.bold(opts.title)}${hint}: `)).trim();
+    const raw = (await rl.question(`${st.cyan('◆')} ${st.bold(opts.title)}${hint}: `, { signal: ac.signal })).trim();
     const finalVal = raw || opts.defaultValue || '';
     if (output.isTTY) {
       output.write(
@@ -493,6 +546,9 @@ export async function tuiText(opts: TuiTextOptions): Promise<string> {
       );
     }
     return finalVal;
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') throw new SetupCancelledError();
+    throw err;
   } finally {
     rl.close();
   }

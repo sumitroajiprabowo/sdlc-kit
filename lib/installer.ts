@@ -180,6 +180,22 @@ export function antigravitySkillFromCommand(markdown: string, name: string): str
   return skillFromCommand(markdown, name, '/', 'disable-model-invocation: true\n');
 }
 
+/** Convert a slash-command markdown file into a Gemini CLI custom command (TOML, `{{args}}`). */
+export function geminiCommandFromCommand(markdown: string, name: string): string {
+  const text = markdown.replace(/\r\n/g, '\n');
+  const m = text.match(/^---\n([\s\S]*?)\n---\n?([\s\S]*)$/);
+  const front = m?.[1] ?? '';
+  const body = m?.[2] ?? text;
+  const raw = front.match(/^description:\s*(.+)$/m)?.[1]?.trim() ?? name;
+  const description = raw.replace(/^(["'])([\s\S]*)\1$/, '$2');
+  const prompt = body
+    .replace(/^\n+/, '')
+    .replace(/`\$ARGUMENTS`|\$ARGUMENTS/g, '{{args}}')
+    .replace(/\\/g, '\\\\')
+    .replace(/"""/g, '""\\"');
+  return `description = ${JSON.stringify(description)}\nprompt = """\n${prompt}"""\n`;
+}
+
 const CLAUDE_OPTIMIZE_ENV: Record<string, string> = {
   CLAUDE_CODE_SUBAGENT_MODEL: 'sonnet',
   CLAUDE_CODE_DISABLE_1M_CONTEXT: '1',
@@ -672,11 +688,33 @@ export function parseArgs(argv: string[]): InstallerOptions {
  * Auto-detect installed AI agent directories under homeDir.
  * Falls back to ['antigravity'] (~/.agents/skills) when none are found.
  */
+// ~/.agents is shared: a Codex/OpenCode install creates ~/.agents/skills with only our skills,
+// which must not make detection believe Antigravity is present.
+function hasForeignAgentsDir(homeDir: string): boolean {
+  const dir = path.join(homeDir, '.agents');
+  if (!fs.existsSync(dir)) return false;
+  const kit = new Set<string>(SKILL_NAMES);
+  let entries: string[];
+  try {
+    entries = fs.readdirSync(dir);
+  } catch {
+    return true;
+  }
+  return entries.some((entry) => {
+    if (entry !== 'skills') return true;
+    try {
+      return fs.readdirSync(path.join(dir, 'skills')).some((n) => !kit.has(n));
+    } catch {
+      return true;
+    }
+  });
+}
+
 export function detectTargets(homeDir: string = os.homedir()): Target[] {
   const detected: Target[] = [];
   if (fs.existsSync(path.join(homeDir, '.claude'))) detected.push('claude');
   if (fs.existsSync(path.join(homeDir, '.codex'))) detected.push('codex');
-  if (fs.existsSync(path.join(homeDir, '.agents')) || fs.existsSync(path.join(homeDir, '.gemini'))) {
+  if (hasForeignAgentsDir(homeDir) || fs.existsSync(path.join(homeDir, '.gemini'))) {
     detected.push('antigravity');
   }
   if (
@@ -691,8 +729,29 @@ export function detectTargets(homeDir: string = os.homedir()): Target[] {
   return detected.length > 0 ? detected : ['antigravity'];
 }
 
+/** Describe why `dst` cannot be written (a file where a directory is needed, or the reverse). */
+function destinationConflict(dst: string): string | null {
+  let dir = path.dirname(dst);
+  while (dir !== path.dirname(dir)) {
+    if (fs.existsSync(dir)) {
+      return fs.statSync(dir).isDirectory() ? destinationEntryConflict(dst) : `${dir} is not a directory`;
+    }
+    dir = path.dirname(dir);
+  }
+  return destinationEntryConflict(dst);
+}
+
+function destinationEntryConflict(dst: string): string | null {
+  return fs.existsSync(dst) && fs.statSync(dst).isDirectory() ? `${dst} is a directory` : null;
+}
+
 /** Copy a managed file unless it exists with content we did not write (unless --force). */
 function installManagedFile(ctx: Context, src: string, dst: string): boolean {
+  const conflict = destinationConflict(dst);
+  if (conflict) {
+    ctx.warnings.push(`Skipped ${dst}: ${conflict}`);
+    return false;
+  }
   const srcHash = sha256(src);
   if (fs.existsSync(dst)) {
     const cur = sha256(dst);
@@ -707,13 +766,18 @@ function installManagedFile(ctx: Context, src: string, dst: string): boolean {
 }
 
 /** Write generated content to a managed file, with the same ownership rules as installManagedFile. */
-function installManagedContent(ctx: Context, content: string, dst: string): void {
+function installManagedContent(ctx: Context, content: string, dst: string): boolean {
+  const conflict = destinationConflict(dst);
+  if (conflict) {
+    ctx.warnings.push(`Skipped ${dst}: ${conflict}`);
+    return false;
+  }
   const hash = crypto.createHash('sha256').update(content).digest('hex');
   if (fs.existsSync(dst)) {
     const cur = sha256(dst);
     if (cur !== hash && cur !== ctx.manifest.files[dst] && !ctx.force) {
       ctx.warnings.push(`Skipped ${dst}: exists and was not installed by sdlc-kit (use --force to overwrite)`);
-      return;
+      return false;
     }
   }
   if (!ctx.dryRun) {
@@ -722,6 +786,7 @@ function installManagedContent(ctx: Context, content: string, dst: string): void
   }
   ctx.actions.push(`${ctx.dryRun ? '[dry-run] ' : ''}install ${dst}`);
   ctx.manifest.files[dst] = hash;
+  return true;
 }
 
 /** Remove a managed file only if it is still exactly what we installed. */
@@ -822,6 +887,18 @@ function uninstallSkillsFromDir(ctx: Context, skillsRoot: string): void {
       if (file.startsWith(dstDir + path.sep)) uninstallManagedFile(ctx, null, file);
     }
     removeEmptyDirs(dstDir, ctx.dryRun);
+  }
+}
+
+// Migration cleanup of old kit copies must never act on --force: a same-named user file
+// (for example an orchestrator skill the user keeps) is not ours to delete.
+function migrateSkillsAway(ctx: Context, skillsRoot: string): void {
+  const force = ctx.force;
+  ctx.force = false;
+  try {
+    uninstallSkillsFromDir(ctx, skillsRoot);
+  } finally {
+    ctx.force = force;
   }
 }
 
@@ -983,24 +1060,25 @@ function scaffoldProject(
 
 const SHARED_SKILL_TARGETS = ['codex', 'antigravity', 'opencode', 'copilot', 'gemini'] as const;
 
-function isSharedSkillTargetInstalled(homeDir: string, target: (typeof SHARED_SKILL_TARGETS)[number]): boolean {
+function isSharedSkillTargetInstalled(
+  homeDir: string,
+  target: (typeof SHARED_SKILL_TARGETS)[number],
+  manifest: Manifest,
+): boolean {
+  // Only kit-recorded files count; a user's own same-named command must not pin shared skills.
+  const owned = (file: string): boolean => fs.existsSync(file) && manifest.files[file] !== undefined;
+  const name = (f: string): string => f.replace(/\.md$/, '');
   if (target === 'codex') {
-    return COMMAND_FILES.some((f) =>
-      fs.existsSync(path.join(homeDir, ...CODEX_SKILLS_DIR, f.replace(/\.md$/, ''), 'SKILL.md')),
-    );
+    return COMMAND_FILES.some((f) => owned(path.join(homeDir, ...CODEX_SKILLS_DIR, name(f), 'SKILL.md')));
   }
   if (target === 'antigravity') {
-    return COMMAND_FILES.some((f) =>
-      fs.existsSync(path.join(homeDir, ...ANTIGRAVITY_SKILLS_DIR, f.replace(/\.md$/, ''), 'SKILL.md')),
-    );
-  }
-  if (target === 'copilot') {
-    return COMMAND_FILES.some((f) => fs.existsSync(path.join(homeDir, ...COMMAND_DIRS.copilot, f)));
+    return COMMAND_FILES.some((f) => owned(path.join(homeDir, ...ANTIGRAVITY_SKILLS_DIR, name(f), 'SKILL.md')));
   }
   if (target === 'gemini') {
-    return COMMAND_FILES.some((f) => fs.existsSync(path.join(homeDir, ...COMMAND_DIRS.gemini, f)));
+    return COMMAND_FILES.some((f) => owned(path.join(homeDir, ...COMMAND_DIRS.gemini, `${name(f)}.toml`)));
   }
-  return COMMAND_FILES.some((f) => fs.existsSync(path.join(homeDir, ...COMMAND_DIRS.opencode, f)));
+  const dir = target === 'copilot' ? COMMAND_DIRS.copilot : COMMAND_DIRS.opencode;
+  return COMMAND_FILES.some((f) => owned(path.join(homeDir, ...dir, f)));
 }
 
 /**
@@ -1015,7 +1093,16 @@ export function runInstall(options: RunOptions = {}): RunResult {
   const optimize = Boolean(options.optimize);
   const includeOrchestrator = options.includeOrchestrator ?? true;
 
-  const targets = options.targets && options.targets.length > 0 ? options.targets : detectTargets(homeDir);
+  const targets: Target[] = options.targets && options.targets.length > 0 ? options.targets : detectTargets(homeDir);
+  // A bare uninstall must also remove a local-prompt install, which detection cannot see.
+  if (
+    uninstall &&
+    !(options.targets && options.targets.length > 0) &&
+    !targets.includes('local') &&
+    fs.existsSync(path.join(homeDir, LOCAL_PROMPT_NAME))
+  ) {
+    targets.push('local');
+  }
 
   const skillNames = includeOrchestrator ? SKILL_NAMES : ['sdlc-workflow'];
   const ctx: Context = {
@@ -1041,7 +1128,7 @@ export function runInstall(options: RunOptions = {}): RunResult {
     if (uninstall) {
       if (dir === sharedSkillsDir) {
         const remaining = SHARED_SKILL_TARGETS.filter(
-          (t) => !targets.includes(t) && isSharedSkillTargetInstalled(homeDir, t),
+          (t) => !targets.includes(t) && isSharedSkillTargetInstalled(homeDir, t, ctx.manifest),
         );
         if (remaining.length > 0) {
           warnings.push(`Kept ${dir}: still used by ${remaining.join(', ')}`);
@@ -1072,6 +1159,22 @@ export function runInstall(options: RunOptions = {}): RunResult {
         uninstallManagedFile(ctx, src, dst);
       } else {
         installManagedFile(ctx, src, dst);
+      }
+    }
+  };
+
+  const syncGeminiCommands = (): void => {
+    const cmdDir = path.join(homeDir, ...COMMAND_DIRS.gemini);
+    for (const cmd of COMMAND_FILES) {
+      // 0.17.0 and earlier wrote markdown, which Gemini CLI never loads; migrate it away.
+      removeLegacyManagedFile(ctx, path.join(cmdDir, cmd));
+      const name = cmd.replace(/\.md$/, '');
+      const dst = path.join(cmdDir, `${name}.toml`);
+      if (uninstall) {
+        uninstallManagedFile(ctx, null, dst);
+      } else {
+        const src = fs.readFileSync(path.join(packageRoot, 'commands', cmd), 'utf8');
+        installManagedContent(ctx, geminiCommandFromCommand(src, name), dst);
       }
     }
   };
@@ -1113,8 +1216,9 @@ export function runInstall(options: RunOptions = {}): RunResult {
         const dst = path.join(dir, rel);
         if (uninstall) {
           uninstallManagedFile(ctx, null, dst);
-        } else {
-          installManagedContent(ctx, content, dst);
+        } else if (!installManagedContent(ctx, content, dst) && rel === 'SKILL.md') {
+          // A user-owned SKILL.md stays untouched; do not attach our policy file to it.
+          break;
         }
       }
       if (uninstall) removeEmptyDirs(dir, ctx.dryRun);
@@ -1141,7 +1245,7 @@ export function runInstall(options: RunOptions = {}): RunResult {
     } else if (target === 'codex') {
       // Codex reads both ~/.codex/skills and ~/.agents/skills and lists a name found in
       // both twice, so shared skills live only in ~/.agents/skills (0.3.0 copies removed).
-      uninstallSkillsFromDir(ctx, path.join(homeDir, ...CODEX_SKILLS_DIR));
+      migrateSkillsAway(ctx, path.join(homeDir, ...CODEX_SKILLS_DIR));
       addSkillsOnce(path.join(homeDir, '.agents', 'skills'));
       syncCodexCommands();
     } else if (target === 'antigravity') {
@@ -1153,7 +1257,7 @@ export function runInstall(options: RunOptions = {}): RunResult {
     } else if (target === 'opencode') {
       // OpenCode also reads ~/.agents/skills; a copy in its own skills dir only duplicates
       // the same IDs, so shared skills live in ~/.agents/skills (0.4.0 copies removed).
-      uninstallSkillsFromDir(ctx, path.join(homeDir, '.config', 'opencode', 'skills'));
+      migrateSkillsAway(ctx, path.join(homeDir, '.config', 'opencode', 'skills'));
       addSkillsOnce(path.join(homeDir, '.agents', 'skills'));
       syncCommands('opencode');
     } else if (target === 'copilot') {
@@ -1161,7 +1265,7 @@ export function runInstall(options: RunOptions = {}): RunResult {
       syncCommands('copilot');
     } else if (target === 'gemini') {
       addSkillsOnce(path.join(homeDir, '.agents', 'skills'));
-      syncCommands('gemini');
+      syncGeminiCommands();
     } else if (target === 'local') {
       const src = path.join(packageRoot, 'templates', 'local', 'LOCAL_PROMPT.md');
       const dst = path.join(homeDir, LOCAL_PROMPT_NAME);

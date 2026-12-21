@@ -5,6 +5,7 @@ import {
   countVisualRows,
   createSelectState,
   createStyle,
+  displayWidth,
   isInteractiveTty,
   reduceSelectState,
   renderSelectLines,
@@ -14,6 +15,7 @@ import {
   truncateAnsi,
   tuiConfirm,
   tuiSelect,
+  tuiText,
   withSpinner,
 } from '../lib/tui.js';
 
@@ -282,4 +284,41 @@ test('withSpinner without a TTY prints the label once and passes through result 
     withSpinner('Failing', async () => Promise.reject(new Error('boom')), { input, output }),
     /boom/,
   );
+});
+
+test('truncateAnsi never splits a surrogate pair', () => {
+  const out = truncateAnsi('😀😀😀😀', 3);
+  assert.equal(out, '😀…');
+  assert.ok(!/[\ud800-\udbff](?![\udc00-\udfff])/.test(out));
+});
+
+test('tuiConfirm restores raw mode and rejects when the input stream ends', async () => {
+  const tty = createMockTtyStreams();
+  const promise = tuiConfirm({ title: 'Go?', input: tty.input, output: tty.output });
+  setImmediate(() => tty.rawStream.end());
+  await assert.rejects(promise, SetupCancelledError);
+  assert.equal(tty.rawCalls[tty.rawCalls.length - 1], false);
+  assert.equal(tty.rawStream.listenerCount('keypress'), 0);
+});
+
+test('tuiConfirm keeps the Yes/No controls visible for a very long title', async () => {
+  const tty = createMockTtyStreams();
+  const promise = tuiConfirm({ title: 'x'.repeat(300), input: tty.input, output: tty.output });
+  setImmediate(() => tty.rawStream.write('\r'));
+  await promise;
+  assert.match(tty.getOutput(), /Yes.*No/);
+});
+
+test('wide characters count as two cells for truncation and row counting', () => {
+  assert.equal(countVisualRows(['你好'], 2), 2);
+  assert.equal(countVisualRows(['你好'], 4), 1);
+  const cut = truncateAnsi('你好世界', 5);
+  assert.ok(displayWidth(cut) <= 5, cut);
+});
+
+test('tuiText turns Ctrl+C into SetupCancelledError', async () => {
+  const tty = createMockTtyStreams();
+  const promise = tuiText({ title: 'Name', input: tty.input, output: tty.output });
+  setImmediate(() => tty.rawStream.write('\x03'));
+  await assert.rejects(promise, SetupCancelledError);
 });

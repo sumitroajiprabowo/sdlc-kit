@@ -4,6 +4,14 @@ import path from 'node:path';
 import { resolveSpawnCommand } from './cli-discovery.js';
 import { createStyle, truncateAnsi } from './tui.js';
 
+/** Strip terminal escape sequences and control characters so scanned text cannot drive the terminal. */
+function sanitizeText(text: string): string {
+  return text
+    .replace(/\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?|[@-Z\\-_])/g, '')
+    .replace(/[\x00-\x1f\x7f-\x9f]/g, '')
+    .trim();
+}
+
 export type IssueProvider = 'github' | 'gitlab' | 'local';
 
 export interface IssueItem {
@@ -249,7 +257,7 @@ function collectLocalTaskItems(repoName: string, repoDir: string, stateFilter: '
           .split(/\r?\n/)
           .find((l) => l.trim().startsWith('#'));
         if (firstHeading) {
-          title = firstHeading.replace(/^#+\s*/, '').trim();
+          title = sanitizeText(firstHeading.replace(/^#+\s*/, ''));
         }
         if (!updatedAt) updatedAt = fs.statSync(planPath).mtime.toISOString();
       } catch {
@@ -295,7 +303,7 @@ function parseGitHubIssuesJson(raw: string, repoName: string, repoDir: string, r
   return parsed.map((row) => {
     if (!row || typeof row !== 'object' || typeof row.number !== 'number') throw new Error('malformed issue row');
     const num = typeof row.number === 'number' ? row.number : 0;
-    const title = typeof row.title === 'string' ? row.title.trim() : '';
+    const title = typeof row.title === 'string' ? sanitizeText(row.title) : '';
     const labels = (row.labels ?? []).map((l) => (typeof l === 'string' ? l : (l?.name ?? ''))).filter(Boolean);
     const assignees = (row.assignees ?? []).map((a) => (typeof a === 'string' ? a : (a?.login ?? ''))).filter(Boolean);
     const state: 'open' | 'closed' = String(row.state ?? 'OPEN').toLowerCase() === 'closed' ? 'closed' : 'open';
@@ -336,7 +344,7 @@ function parseGitLabIssuesJson(raw: string, repoName: string, repoDir: string, r
   return parsed.map((row) => {
     if (!row || typeof row !== 'object' || typeof row.iid !== 'number') throw new Error('malformed issue row');
     const num = typeof row.iid === 'number' ? row.iid : 0;
-    const title = typeof row.title === 'string' ? row.title.trim() : '';
+    const title = typeof row.title === 'string' ? sanitizeText(row.title) : '';
     const labels = Array.isArray(row.labels) ? row.labels.filter((l): l is string => typeof l === 'string') : [];
     const assignees = (row.assignees ?? []).map((a) => a?.username ?? '').filter(Boolean);
     const state: 'open' | 'closed' = String(row.state ?? 'opened').toLowerCase() === 'closed' ? 'closed' : 'open';

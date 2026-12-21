@@ -110,5 +110,5 @@
 <rect x="24" y="384" width="832" height="58" rx="8" fill="#161b22" stroke="#30363d"/>
 <circle class="dot" cx="42" cy="413" r="5" fill="#10b981"/>
 <text x="56" y="406" class="sub" style="fill:#c9d1d9" xml:space="preserve">Guards: <tspan fill="#10b950">12 CLIs + effort</tspan> · <tspan fill="#10b981">multi-repo OK</tspan> · <tspan fill="#10b981">sha256 baselines</tspan> · <tspan fill="#d29922">budget cap</tspan> · <tspan fill="#d29922">breaker (2x)</tspan></text>
-<text x="56" y="426" class="sub" style="fill:#c9d1d9" xml:space="preserve">Cockpit &amp; MCP: <tspan fill="#bc8cff">/audit</tspan> · <tspan fill="#bc8cff">/issues</tspan> · <tspan fill="#bc8cff">/run --all</tspan> · <tspan fill="#bc8cff">/dag</tspan> · <tspan fill="#39c5cf">sdlc-kit mcp (11 tools)</tspan></text>
+<text x="56" y="426" class="sub" style="fill:#c9d1d9" xml:space="preserve">Cockpit &amp; MCP: <tspan fill="#bc8cff">/audit</tspan> · <tspan fill="#bc8cff">/issues</tspan> · <tspan fill="#bc8cff">/run &lt;slug&gt; --all</tspan> · <tspan fill="#bc8cff">/dag</tspan> · <tspan fill="#39c5cf">sdlc-kit mcp (11 tools)</tspan></text>
 </svg>

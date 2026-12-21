@@ -15,9 +15,15 @@ import {
   RESERVED_COMMAND_NAMES,
   runDoctor,
   runInstall,
+  SKILL_NAMES,
 } from '../lib/installer.js';
 
 const tempDirs: string[] = [];
+
+/** Physical line count: a trailing newline does not add an empty line. */
+function physicalLines(text: string): number {
+  return text.replace(/\r?\n$/, '').split(/\r?\n/).length;
+}
 function makeTempDir(prefix: string): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   tempDirs.push(dir);
@@ -50,7 +56,7 @@ test('detectTargets discovers existing agent dirs and falls back to antigravity'
   assert.deepEqual(detectTargets(claudeCodexHome), ['claude', 'codex']);
 });
 
-test('--claude installs 2 skills + 11 commands, and --no-orchestrator skips orchestrator', () => {
+test('--claude installs 2 skills + 13 commands, and --no-orchestrator skips orchestrator', () => {
   const home = makeTempDir('sdlc-kit-claude-');
   const res = runInstall({ targets: ['claude'], homeDir: home });
   assert.equal(res.warnings.length, 0);
@@ -230,8 +236,8 @@ test('agentskills.io and command frontmatter compliance', () => {
     const skillPath = path.join(skillsDir, entry.name, 'SKILL.md');
     assert.ok(fs.existsSync(skillPath), `Missing SKILL.md in ${entry.name}`);
     const content = fs.readFileSync(skillPath, 'utf8');
-    const lines = content.split(/\r?\n/);
-    assert.ok(lines.length <= 100, `${entry.name}/SKILL.md has ${lines.length} lines (>100)`);
+    const lineCount = physicalLines(content);
+    assert.ok(lineCount <= 100, `${entry.name}/SKILL.md has ${lineCount} lines (>100)`);
 
     const match = content.match(/^---\n([\s\S]*?)\n---\n/);
     assert.ok(match, `Missing YAML frontmatter in ${entry.name}/SKILL.md`);
@@ -520,7 +526,7 @@ test('--dry-run with existing manifest does not modify it', () => {
   assert.ok(fs.existsSync(path.join(home, '.claude/commands/sdlc-start.md')));
 });
 
-test('--cursor and --opencode also install and uninstall the 11 slash commands', () => {
+test('--cursor and --opencode also install and uninstall the 13 slash commands', () => {
   const home = makeTempDir('sdlc-kit-cmds-');
   runInstall({ targets: ['cursor', 'opencode'], homeDir: home });
   for (const cmd of COMMAND_FILES) {
@@ -563,7 +569,7 @@ test('--opencode upgrade moves 0.4.0 commands and skill copies, keeps edited fil
   assert.ok(fs.existsSync(path.join(home, '.config/opencode/commands/sdlc-start.md')));
 });
 
-test('--antigravity installs the 11 commands as explicit-only global skills', () => {
+test('--antigravity installs the 13 commands as explicit-only global skills', () => {
   const home = makeTempDir('sdlc-kit-ag-cmd-');
   runInstall({ targets: ['antigravity'], homeDir: home });
   for (const cmd of COMMAND_FILES) {
@@ -619,7 +625,7 @@ test('token budget: slim frontmatter descriptions and short commands', () => {
     assert.ok(desc.length <= 400, `${skill} description is ${desc.length} chars`);
   }
   for (const cmd of COMMAND_FILES) {
-    const lines = fs.readFileSync(path.join(root, 'commands', cmd), 'utf8').split('\n').length;
+    const lines = physicalLines(fs.readFileSync(path.join(root, 'commands', cmd), 'utf8'));
     assert.ok(lines <= 30, `${cmd} has ${lines} lines`);
   }
 });
@@ -719,11 +725,11 @@ test('subagents have quoted frontmatter and stay under 30 lines', () => {
     assert.ok(fm.includes(`name: ${f.replace(/\.md$/, '')}`), `name mismatch in agents/${f}`);
     assert.match(fm, /^description: ".*"$/m);
     assert.match(fm, /^tools: /m);
-    assert.ok(content.split('\n').length <= 30, `agents/${f} exceeds 30 lines`);
+    assert.ok(physicalLines(content) <= 30, `agents/${f} exceeds 30 lines`);
   }
 });
 
-test('--codex installs the 11 commands as explicit-only Codex skills', () => {
+test('--codex installs the 13 commands as explicit-only Codex skills', () => {
   const home = makeTempDir('sdlc-kit-codex-');
   runInstall({ targets: ['codex'], homeDir: home });
   for (const cmd of COMMAND_FILES) {
@@ -791,7 +797,7 @@ test('commands taking arguments ask instead of guessing when input is missing', 
 
 test('sdlc-start-orchestration command and team-dispatch reference are complete and safe', () => {
   const cmd = fs.readFileSync(path.join(DEFAULT_PACKAGE_ROOT, 'commands', 'sdlc-start-orchestration.md'), 'utf8');
-  assert.ok(cmd.split('\n').length <= 30, 'sdlc-start-orchestration.md must be <= 30 lines');
+  assert.ok(physicalLines(cmd) <= 30, 'sdlc-start-orchestration.md must be <= 30 lines');
   assert.ok(cmd.includes('~/.sdlc-kit/team.json'));
   assert.ok(cmd.includes('.sdlc/team.json'));
   assert.ok(cmd.includes('resume'));
@@ -805,7 +811,7 @@ test('sdlc-start-orchestration command and team-dispatch reference are complete 
 
   const refsDir = path.join(DEFAULT_PACKAGE_ROOT, 'skills', 'sdlc-orchestrator', 'references');
   const ref = fs.readFileSync(path.join(refsDir, 'team-dispatch.md'), 'utf8');
-  assert.ok(ref.split('\n').length <= 90, 'team-dispatch.md must be <= 90 lines');
+  assert.ok(physicalLines(ref) <= 90, 'team-dispatch.md must be <= 90 lines');
   for (const snippet of [
     'claude -p',
     'codex exec',
@@ -850,7 +856,7 @@ test('sdlc-start-orchestration command and team-dispatch reference are complete 
   );
 
   const protocol = fs.readFileSync(path.join(refsDir, 'team-protocol.md'), 'utf8');
-  assert.ok(protocol.split('\n').length <= 120, 'team-protocol.md must be <= 120 lines');
+  assert.ok(physicalLines(protocol) <= 120, 'team-protocol.md must be <= 120 lines');
   for (const snippet of [
     'board.md',
     'contracts/',
@@ -883,7 +889,7 @@ test('sdlc-start-orchestration command and team-dispatch reference are complete 
   const debatePath = path.join(refsDir, 'team-debate.md');
   assert.ok(fs.existsSync(debatePath), 'team-debate.md must exist');
   const debate = fs.readFileSync(debatePath, 'utf8');
-  assert.ok(debate.split('\n').length <= 60, 'team-debate.md must be <= 60 lines');
+  assert.ok(physicalLines(debate) <= 60, 'team-debate.md must be <= 60 lines');
   for (const snippet of [
     'Design Review',
     'panel',
@@ -1296,13 +1302,13 @@ test('--copilot and --gemini install and uninstall skills & commands cleanly', (
   runInstall({ targets: ['copilot', 'gemini'], homeDir: home });
   assert.ok(fs.existsSync(path.join(home, '.agents/skills/sdlc-workflow/SKILL.md')));
   assert.ok(fs.existsSync(path.join(home, '.copilot/commands/sdlc-start.md')));
-  assert.ok(fs.existsSync(path.join(home, '.gemini/commands/sdlc-start.md')));
+  assert.ok(fs.existsSync(path.join(home, '.gemini/commands/sdlc-start.toml')));
   assert.equal(runDoctor({ homeDir: home, cwd: home }).checks.find((c) => c.area === 'copilot-commands')?.level, 'OK');
   assert.equal(runDoctor({ homeDir: home, cwd: home }).checks.find((c) => c.area === 'gemini-commands')?.level, 'OK');
 
   runInstall({ targets: ['copilot', 'gemini'], uninstall: true, homeDir: home });
   assert.equal(fs.existsSync(path.join(home, '.copilot/commands/sdlc-start.md')), false);
-  assert.equal(fs.existsSync(path.join(home, '.gemini/commands/sdlc-start.md')), false);
+  assert.equal(fs.existsSync(path.join(home, '.gemini/commands/sdlc-start.toml')), false);
 });
 
 test('--optimize does not activate an unmanaged statusline script and ignores non-object settings', () => {
@@ -1320,4 +1326,107 @@ test('--optimize does not activate an unmanaged statusline script and ignores no
   fs.writeFileSync(path.join(home2, '.claude', 'settings.json'), '[]\n');
   runInstall({ targets: ['claude'], optimize: true, homeDir: home2 });
   assert.equal(fs.readFileSync(path.join(home2, '.claude', 'settings.json'), 'utf8'), '[]\n');
+});
+
+test('bare uninstall also removes a local-only install', () => {
+  const home = makeTempDir('sdlc-kit-local-bare-');
+  runInstall({ targets: ['local'], homeDir: home });
+  const prompt = path.join(home, '.sdlc-kit', 'LOCAL_PROMPT.md');
+  assert.ok(fs.existsSync(prompt));
+  runInstall({ uninstall: true, homeDir: home });
+  assert.equal(fs.existsSync(prompt), false);
+});
+
+test('manifest lists equal the shipped files on disk', () => {
+  const root = DEFAULT_PACKAGE_ROOT;
+  const listDir = (d: string) => fs.readdirSync(path.join(root, d)).sort();
+  assert.deepEqual(
+    listDir('commands').filter((f) => f.endsWith('.md')),
+    [...COMMAND_FILES].sort(),
+  );
+  assert.deepEqual(
+    listDir('agents').filter((f) => f.endsWith('.md')),
+    [...AGENT_FILES].sort(),
+  );
+  const skills = listDir('skills').filter((d) => fs.existsSync(path.join(root, 'skills', d, 'SKILL.md')));
+  assert.deepEqual(skills, [...SKILL_NAMES].sort());
+});
+
+test('gemini commands are TOML with {{args}} and old kit-owned markdown is migrated away', () => {
+  const home = makeTempDir('sdlc-kit-gem-toml-');
+  const dir = path.join(home, '.gemini/commands');
+  fs.mkdirSync(dir, { recursive: true });
+  runInstall({ targets: ['gemini'], homeDir: home });
+  const toml = fs.readFileSync(path.join(dir, 'sdlc-start.toml'), 'utf8');
+  assert.match(toml, /^description = ".+"\nprompt = """\n/);
+  assert.ok(toml.includes('{{args}}'));
+  assert.ok(!toml.includes('$ARGUMENTS'));
+  assert.ok(toml.trimEnd().endsWith('"""'));
+
+  // Simulate a 0.17.0 install: a recorded markdown command.
+  const legacy = path.join(dir, 'sdlc-start.md');
+  fs.writeFileSync(legacy, 'old');
+  const manifestPath = path.join(home, '.sdlc-kit', 'manifest.json');
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  manifest.files[legacy] = crypto.createHash('sha256').update('old').digest('hex');
+  fs.writeFileSync(manifestPath, JSON.stringify(manifest));
+  runInstall({ targets: ['gemini'], homeDir: home });
+  assert.equal(fs.existsSync(legacy), false);
+  assert.ok(fs.existsSync(path.join(dir, 'sdlc-start.toml')));
+});
+
+test('detectTargets ignores a kit-created ~/.agents and a preserved user Codex skill gets no policy file', () => {
+  const home = makeTempDir('sdlc-kit-b13-');
+  fs.mkdirSync(path.join(home, '.codex'));
+  runInstall({ targets: ['codex'], homeDir: home });
+  assert.deepEqual(detectTargets(home), ['codex']);
+  fs.mkdirSync(path.join(home, '.agents/other'), { recursive: true });
+  assert.ok(detectTargets(home).includes('antigravity'));
+
+  const home2 = makeTempDir('sdlc-kit-b14-');
+  const own = path.join(home2, '.codex/skills/sdlc-start');
+  fs.mkdirSync(own, { recursive: true });
+  fs.writeFileSync(path.join(own, 'SKILL.md'), 'mine');
+  runInstall({ targets: ['codex'], homeDir: home2 });
+  assert.equal(fs.readFileSync(path.join(own, 'SKILL.md'), 'utf8'), 'mine');
+  assert.equal(fs.existsSync(path.join(own, 'agents', 'openai.yaml')), false);
+  const codex = runDoctor({ homeDir: home2, cwd: home2 }).checks.find((c) => c.area === 'codex-commands');
+  assert.match(codex?.message ?? '', /^12\//);
+});
+
+test('install and dry-run report a destination whose parent is a regular file', () => {
+  const home = makeTempDir('sdlc-kit-b15-');
+  fs.writeFileSync(path.join(home, '.claude'), 'not a dir');
+  for (const dryRun of [true, false]) {
+    const res = runInstall({ targets: ['claude'], homeDir: home, dryRun });
+    assert.ok(res.warnings.some((w) => /is not a directory/.test(w)));
+  }
+});
+
+test('uninstall removes shared skills when only a user-owned command of another provider remains', () => {
+  const home = makeTempDir('sdlc-kit-bl2-');
+  runInstall({ targets: ['codex', 'gemini'], homeDir: home });
+  const own = path.join(home, '.gemini/commands/sdlc-start.toml');
+  runInstall({ targets: ['codex'], uninstall: true, homeDir: home });
+  assert.ok(fs.existsSync(path.join(home, '.agents/skills/sdlc-workflow')), 'gemini still needs shared skills');
+  runInstall({ targets: ['gemini'], uninstall: true, homeDir: home });
+  assert.equal(fs.existsSync(own), false);
+  assert.equal(fs.existsSync(path.join(home, '.agents/skills/sdlc-workflow')), false);
+
+  runInstall({ targets: ['codex'], homeDir: home });
+  const foreign = path.join(home, '.copilot/commands/sdlc-start.md');
+  fs.mkdirSync(path.dirname(foreign), { recursive: true });
+  fs.writeFileSync(foreign, 'user command');
+  runInstall({ targets: ['codex'], uninstall: true, homeDir: home });
+  assert.equal(fs.existsSync(path.join(home, '.agents/skills/sdlc-workflow')), false);
+  assert.equal(fs.readFileSync(foreign, 'utf8'), 'user command');
+});
+
+test('--force install does not delete a user-owned skill in a legacy migration directory', () => {
+  const home = makeTempDir('sdlc-kit-bm5-');
+  const own = path.join(home, '.codex/skills/sdlc-orchestrator/SKILL.md');
+  fs.mkdirSync(path.dirname(own), { recursive: true });
+  fs.writeFileSync(own, 'my orchestrator');
+  runInstall({ targets: ['codex'], homeDir: home, force: true, includeOrchestrator: false });
+  assert.equal(fs.readFileSync(own, 'utf8'), 'my orchestrator');
 });

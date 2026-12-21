@@ -237,3 +237,29 @@ test('runDoctor treats ENABLE_TOOL_SEARCH="false" as missing and survives an unr
   assert.equal(settings?.level, 'WARN');
   assert.match(settings?.message ?? '', /ENABLE_TOOL_SEARCH/);
 });
+
+test('runDoctor warns when a later negation re-includes a local state file', () => {
+  const home = makeTempDir('sdlc-kit-doc-gi-home-');
+  const cwd = makeTempDir('sdlc-kit-doc-gi-cwd-');
+  fs.mkdirSync(path.join(cwd, '.git'));
+  fs.writeFileSync(
+    path.join(cwd, '.gitignore'),
+    ['.claude/HANDOFF.md', '.claude/tasks/', 'CLAUDE.local.md', '.claude/settings.local.json', '!CLAUDE.local.md'].join(
+      '\n',
+    ),
+  );
+  const gi = runDoctor({ homeDir: home, cwd }).checks.find((c) => c.area === 'project-gitignore');
+  assert.equal(gi?.level, 'WARN');
+  assert.match(gi?.message ?? '', /CLAUDE\.local\.md/);
+});
+
+test('runDoctor finds a team roster in an ancestor directory', () => {
+  const home = makeTempDir('sdlc-kit-doc-anc-home-');
+  const root = makeTempDir('sdlc-kit-doc-anc-ws-');
+  const child = path.join(root, 'pkg', 'src');
+  fs.mkdirSync(child, { recursive: true });
+  fs.mkdirSync(path.join(root, '.sdlc'), { recursive: true });
+  fs.writeFileSync(path.join(root, '.sdlc', 'team.json'), '{not json');
+  const report = runDoctor({ homeDir: home, cwd: child });
+  assert.equal(report.checks.find((c) => c.area === 'team-config')?.level, 'WARN');
+});
