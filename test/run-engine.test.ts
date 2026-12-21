@@ -1965,7 +1965,7 @@ test('a stale lock is not taken over while another taker holds a fresh mutex', a
   const old = new Date(Date.now() - 120_000);
   fs.writeFileSync(lock, 'dead-owner');
   fs.utimesSync(lock, old, old);
-  fs.writeFileSync(mutex, 'taker');
+  fs.writeFileSync(mutex, `${process.pid}-taker`);
   spawn(
     process.execPath,
     ['-e', `setTimeout(() => require('fs').rmSync(${JSON.stringify(mutex)}, { force: true }), 300)`],

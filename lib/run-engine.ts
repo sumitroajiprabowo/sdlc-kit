@@ -98,13 +98,25 @@ function sleepSync(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
+/** Whether the `pid-random` owner token names a process that is still running (unparsable tokens count as dead). */
+function ownerAlive(token: string): boolean {
+  const pid = Number.parseInt(token, 10);
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
 /**
  * Remove a lock seen as stale. Takers are serialized by a short-lived mutex and re-verify the lock (mtime and
  * content) under it, so the only thing ever unlinked is the exact dead lock that was observed.
  */
 function takeOverStaleLock(lockPath: string, takeoverPath: string, seen: fs.Stats, owner: string): void {
   try {
-    if (Date.now() - fs.statSync(takeoverPath).mtimeMs > 60_000) fs.rmSync(takeoverPath, { force: true });
+    if (!ownerAlive(fs.readFileSync(takeoverPath, 'utf8'))) fs.rmSync(takeoverPath, { force: true }); // crashed taker
   } catch {
     // no mutex yet
   }
@@ -115,6 +127,7 @@ function takeOverStaleLock(lockPath: string, takeoverPath: string, seen: fs.Stat
   }
   try {
     const observed = fs.readFileSync(lockPath, 'utf8');
+    if (ownerAlive(observed)) return; // a live owner may just be slow; never take its lock
     const now = fs.statSync(lockPath);
     if (now.mtimeMs === seen.mtimeMs && now.ino === seen.ino) {
       if (fs.readFileSync(lockPath, 'utf8') === observed) fs.rmSync(lockPath, { force: true });
@@ -1676,6 +1689,10 @@ async function runStepClaimed(
     }
 
     // allSettled: every panelist finishes first, and one that cannot be dispatched fails only its own section.
+    const ownFiles = [step.artifacts?.[0] ?? '', `${stepId}-report.md`, ...(step.artifacts ?? [])].map((f) =>
+      path.join(taskDir, f).toLowerCase(),
+    );
+    const logCollides = (logPath: string): boolean => ownFiles.includes(logPath.toLowerCase());
     for (const [index, result] of settled.entries()) {
       if (result.status === 'rejected') {
         const member = activeMembers[index] as string;
@@ -1689,7 +1706,8 @@ async function runStepClaimed(
       const code = pr.out.status ?? 1;
       const rawBody = pr.extracted.reportText || pr.out.stderr.trim() || 'Status: FAIL';
       const noStatus = !pr.extracted.hasStatusLine;
-      const body = noStatus ? `Status: FAIL - no status line (see ${path.basename(pr.logPath)})\n${rawBody}` : rawBody;
+      const logRef = logCollides(pr.logPath) ? '' : ` (see ${path.basename(pr.logPath)})`;
+      const body = noStatus ? `Status: FAIL - no status line${logRef}\n${rawBody}` : rawBody;
       if (pr.extracted.status === 'BLOCKED') anyBlocked = true;
       if (
         code !== 0 ||
@@ -1724,8 +1742,7 @@ async function runStepClaimed(
       fs.writeFileSync(reportPath, `${reportBody}\n`, 'utf8');
       for (const pr of fulfilled) {
         // Best effort, and never over the step's own report or artifacts.
-        if (pr.logPath === reportPath || (step.artifacts ?? []).some((a) => path.join(taskDir, a) === pr.logPath))
-          continue;
+        if (logCollides(pr.logPath)) continue;
         try {
           writeWorkerLog(taskDir, `${stepId}-${pr.member}`, pr.command, pr.workDir, pr.out);
         } catch {

@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **run-engine**: a stale lock is only taken over when its owner pid is dead; panel log collisions are checked case-insensitively and the log reference is omitted when no log is written (#122).
 - **run-engine**: panel member logs are best-effort and never overwrite the step's own report or artifacts (#121).
 - **run-engine**: stale-lock takeover is serialized by a `run.lock.takeover` mutex; takers re-verify the lock under it and unlink only the exact dead lock, with no move-and-restore step that could leave two owners (#118, #120).
 - **run-engine**: panel member logs are written inside `commitStep` after the claim is verified, so a fast panelist cannot leave a log behind when a reset supersedes the step (#119).
