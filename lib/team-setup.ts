@@ -28,6 +28,7 @@ import {
   probeCliModelAsync,
 } from './cli-discovery.js';
 import { type ContextSummary, inspectContext } from './context-inspector.js';
+import { writeFileAtomic } from './fs-utils.js';
 import { COMMAND_FILES, DEFAULT_PACKAGE_ROOT } from './manifest.js';
 import { isInteractiveTty, type SelectOption, tuiConfirm, tuiSelect, tuiText, withSpinner } from './tui.js';
 
@@ -914,12 +915,20 @@ export async function runTeamSetup(opts: TeamSetupOptions = {}): Promise<TeamSet
     let wrote = false;
     if (!opts.dryRun) {
       let shouldWrite = true;
-      if (fs.existsSync(targetPath) && !opts.force) {
+      const targetExists = ((): boolean => {
+        try {
+          fs.lstatSync(targetPath); // also true for a dangling symlink
+          return true;
+        } catch {
+          return false;
+        }
+      })();
+      if (targetExists && !opts.force) {
         shouldWrite = await ui.confirm(`Existing config found at ${targetPath}. Overwrite?`, false);
       }
       if (shouldWrite) {
         fs.mkdirSync(path.dirname(targetPath), { recursive: true });
-        fs.writeFileSync(targetPath, `${JSON.stringify(config, null, 2)}\n`, 'utf8');
+        writeFileAtomic(targetPath, `${JSON.stringify(config, null, 2)}\n`);
         write(`\nSaved ${targetPath}`);
         wrote = true;
       } else {

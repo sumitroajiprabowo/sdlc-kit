@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- Filesystem safety (#83): `writeFileAtomic` uses an unpredictable, exclusively created temp file with the final mode applied at creation, and `--setup-team` writes through it and treats a dangling symlink destination as existing. Deferred: symlink checks for project scaffolding paths in the installer.
 - Retries and budget (#80): reruns carry discarded spend forward so `maxCostUsd` cannot be reset by `--rerun-from`, script steps obey the failed-twice circuit breaker, and the `stale` flag is cleared after a successful re-run.
 - Run status (#75): a run whose only remaining steps are failed now reports `failed` (non-zero exit) instead of `idle`, and a completed run that spent exactly its budget is `completed`, not `blocked-budget`.
 - Checks (#81): default checks are resolved from the execution directory itself (never a persisted/outdated run context), multi-repo script steps share one step deadline instead of one timeout per repo, and owner resolution understands Windows backslash paths.

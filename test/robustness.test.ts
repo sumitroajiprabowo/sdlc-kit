@@ -166,3 +166,13 @@ test('terminateChild escalates to SIGKILL when SIGTERM is ignored', {
   terminateChild(child, 100);
   assert.equal(await exited, 'SIGKILL');
 });
+
+test('writeFileAtomic does not reuse a pre-planted predictable temp file', () => {
+  const dir = makeTempDir('sdlc-atomic-tmp-');
+  const target = path.join(dir, 'cfg.json');
+  const planted = path.join(dir, `.cfg.json.${process.pid}.tmp`);
+  fs.writeFileSync(planted, 'attacker');
+  writeFileAtomic(target, '{"ok":true}');
+  assert.deepEqual(readJsonFile(target), { ok: true });
+  assert.equal(fs.readFileSync(planted, 'utf8'), 'attacker');
+});
