@@ -729,8 +729,29 @@ export function detectTargets(homeDir: string = os.homedir()): Target[] {
   return detected.length > 0 ? detected : ['antigravity'];
 }
 
+/** Describe why `dst` cannot be written (a file where a directory is needed, or the reverse). */
+function destinationConflict(dst: string): string | null {
+  let dir = path.dirname(dst);
+  while (dir !== path.dirname(dir)) {
+    if (fs.existsSync(dir)) {
+      return fs.statSync(dir).isDirectory() ? destinationEntryConflict(dst) : `${dir} is not a directory`;
+    }
+    dir = path.dirname(dir);
+  }
+  return destinationEntryConflict(dst);
+}
+
+function destinationEntryConflict(dst: string): string | null {
+  return fs.existsSync(dst) && fs.statSync(dst).isDirectory() ? `${dst} is a directory` : null;
+}
+
 /** Copy a managed file unless it exists with content we did not write (unless --force). */
 function installManagedFile(ctx: Context, src: string, dst: string): boolean {
+  const conflict = destinationConflict(dst);
+  if (conflict) {
+    ctx.warnings.push(`Skipped ${dst}: ${conflict}`);
+    return false;
+  }
   const srcHash = sha256(src);
   if (fs.existsSync(dst)) {
     const cur = sha256(dst);
@@ -746,6 +767,11 @@ function installManagedFile(ctx: Context, src: string, dst: string): boolean {
 
 /** Write generated content to a managed file, with the same ownership rules as installManagedFile. */
 function installManagedContent(ctx: Context, content: string, dst: string): boolean {
+  const conflict = destinationConflict(dst);
+  if (conflict) {
+    ctx.warnings.push(`Skipped ${dst}: ${conflict}`);
+    return false;
+  }
   const hash = crypto.createHash('sha256').update(content).digest('hex');
   if (fs.existsSync(dst)) {
     const cur = sha256(dst);
@@ -1022,26 +1048,25 @@ function scaffoldProject(
 
 const SHARED_SKILL_TARGETS = ['codex', 'antigravity', 'opencode', 'copilot', 'gemini'] as const;
 
-function isSharedSkillTargetInstalled(homeDir: string, target: (typeof SHARED_SKILL_TARGETS)[number]): boolean {
+function isSharedSkillTargetInstalled(
+  homeDir: string,
+  target: (typeof SHARED_SKILL_TARGETS)[number],
+  manifest: Manifest,
+): boolean {
+  // Only kit-recorded files count; a user's own same-named command must not pin shared skills.
+  const owned = (file: string): boolean => fs.existsSync(file) && manifest.files[file] !== undefined;
+  const name = (f: string): string => f.replace(/\.md$/, '');
   if (target === 'codex') {
-    return COMMAND_FILES.some((f) =>
-      fs.existsSync(path.join(homeDir, ...CODEX_SKILLS_DIR, f.replace(/\.md$/, ''), 'SKILL.md')),
-    );
+    return COMMAND_FILES.some((f) => owned(path.join(homeDir, ...CODEX_SKILLS_DIR, name(f), 'SKILL.md')));
   }
   if (target === 'antigravity') {
-    return COMMAND_FILES.some((f) =>
-      fs.existsSync(path.join(homeDir, ...ANTIGRAVITY_SKILLS_DIR, f.replace(/\.md$/, ''), 'SKILL.md')),
-    );
-  }
-  if (target === 'copilot') {
-    return COMMAND_FILES.some((f) => fs.existsSync(path.join(homeDir, ...COMMAND_DIRS.copilot, f)));
+    return COMMAND_FILES.some((f) => owned(path.join(homeDir, ...ANTIGRAVITY_SKILLS_DIR, name(f), 'SKILL.md')));
   }
   if (target === 'gemini') {
-    return COMMAND_FILES.some((f) =>
-      fs.existsSync(path.join(homeDir, ...COMMAND_DIRS.gemini, f.replace(/\.md$/, '.toml'))),
-    );
+    return COMMAND_FILES.some((f) => owned(path.join(homeDir, ...COMMAND_DIRS.gemini, `${name(f)}.toml`)));
   }
-  return COMMAND_FILES.some((f) => fs.existsSync(path.join(homeDir, ...COMMAND_DIRS.opencode, f)));
+  const dir = target === 'copilot' ? COMMAND_DIRS.copilot : COMMAND_DIRS.opencode;
+  return COMMAND_FILES.some((f) => owned(path.join(homeDir, ...dir, f)));
 }
 
 /**
@@ -1091,7 +1116,7 @@ export function runInstall(options: RunOptions = {}): RunResult {
     if (uninstall) {
       if (dir === sharedSkillsDir) {
         const remaining = SHARED_SKILL_TARGETS.filter(
-          (t) => !targets.includes(t) && isSharedSkillTargetInstalled(homeDir, t),
+          (t) => !targets.includes(t) && isSharedSkillTargetInstalled(homeDir, t, ctx.manifest),
         );
         if (remaining.length > 0) {
           warnings.push(`Kept ${dir}: still used by ${remaining.join(', ')}`);

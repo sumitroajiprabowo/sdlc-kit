@@ -1393,3 +1393,31 @@ test('detectTargets ignores a kit-created ~/.agents and a preserved user Codex s
   const codex = runDoctor({ homeDir: home2, cwd: home2 }).checks.find((c) => c.area === 'codex-commands');
   assert.match(codex?.message ?? '', /^12\//);
 });
+
+test('install and dry-run report a destination whose parent is a regular file', () => {
+  const home = makeTempDir('sdlc-kit-b15-');
+  fs.writeFileSync(path.join(home, '.claude'), 'not a dir');
+  for (const dryRun of [true, false]) {
+    const res = runInstall({ targets: ['claude'], homeDir: home, dryRun });
+    assert.ok(res.warnings.some((w) => /is not a directory/.test(w)));
+  }
+});
+
+test('uninstall removes shared skills when only a user-owned command of another provider remains', () => {
+  const home = makeTempDir('sdlc-kit-bl2-');
+  runInstall({ targets: ['codex', 'gemini'], homeDir: home });
+  const own = path.join(home, '.gemini/commands/sdlc-start.toml');
+  runInstall({ targets: ['codex'], uninstall: true, homeDir: home });
+  assert.ok(fs.existsSync(path.join(home, '.agents/skills/sdlc-workflow')), 'gemini still needs shared skills');
+  runInstall({ targets: ['gemini'], uninstall: true, homeDir: home });
+  assert.equal(fs.existsSync(own), false);
+  assert.equal(fs.existsSync(path.join(home, '.agents/skills/sdlc-workflow')), false);
+
+  runInstall({ targets: ['codex'], homeDir: home });
+  const foreign = path.join(home, '.copilot/commands/sdlc-start.md');
+  fs.mkdirSync(path.dirname(foreign), { recursive: true });
+  fs.writeFileSync(foreign, 'user command');
+  runInstall({ targets: ['codex'], uninstall: true, homeDir: home });
+  assert.equal(fs.existsSync(path.join(home, '.agents/skills/sdlc-workflow')), false);
+  assert.equal(fs.readFileSync(foreign, 'utf8'), 'user command');
+});
