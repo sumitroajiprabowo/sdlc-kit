@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- Audit (#96): each existing `.env*` file is matched against `.gitignore` rules (a lone `.env.*` no longer hides `.env`, `!` negations respected), bare `TRUNCATE <table>` is flagged, and a "not backward-compatible" comment no longer suppresses a destructive-migration warning. Deferred: nested-repo reporting under a root repo and silent file-limit omissions.
 - Process handling (#93): `runProcess` honors its never-reject contract for invalid arguments and ignores output arriving after timeout/abort; synchronous CLI probes and tracker calls treat a timed-out spawn as failure instead of status 0. Deferred: descendant-kill verification, output caps while collecting, and Windows `taskkill` fallbacks.
 - Team setup (#94): rewriting `team.json` preserves unrelated top-level keys such as `budget`, and a role literally named like an `Object` property (`constructor`) no longer crashes CLI selection. Deferred: scope-leak of project roles into global edits, concurrent-edit merging, and probe-failure model sharing.
 - Manifest (#85): a corrupt manifest is reported instead of silently reset (and deleted on uninstall), and ownership records that are not normalized absolute paths (e.g. `dir/../notes.md`) or have non-string hashes are ignored. Deferred: concurrent-install locking, legacy-command ordering, and project-only version bumps.
