@@ -1776,3 +1776,9 @@ test('rerunFromStep keeps spent budget and clears nothing it should carry', () =
   assert.equal(after.carriedCostUsd, 1);
   assert.equal(getRunStatus(taskDir, { homeDir: home }).totals.costUsd, 1);
 });
+
+test('runProcess never rejects on invalid arguments', async () => {
+  const res = await runProcess(process.execPath, ['-e', '1', 'bad\0arg'], { timeoutMs: 5000 });
+  assert.equal(res.status, 1);
+  assert.match(res.stderr, /NUL|null bytes|invalid/i);
+});

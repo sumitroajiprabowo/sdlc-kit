@@ -682,7 +682,8 @@ function runSubprocessText(
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   const text = `${res.stdout ?? ''}\n${res.stderr ?? ''}`.trim();
-  return { status: res.status, text };
+  // A timed-out or failed spawn reports an error with a null/0 status; never treat it as success.
+  return { status: res.error ? null : res.status, text };
 }
 
 async function runSubprocessTextAsync(

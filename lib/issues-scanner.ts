@@ -119,7 +119,7 @@ function defaultIssueCommandRunner(
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   return {
-    status: res.status,
+    status: res.error ? (res.status ?? 1) || 1 : res.status,
     stdout: res.stdout ?? '',
     stderr: res.stderr ?? (res.error ? res.error.message : ''),
   };

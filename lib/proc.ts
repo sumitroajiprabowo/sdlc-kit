@@ -70,13 +70,21 @@ export function runProcess(command: string, args: string[], opts: RunProcessOpti
     return Promise.resolve({ status: 130, stdout: '', stderr: '', output: '', aborted: true });
   }
   return new Promise((resolve) => {
-    const child = spawn(command, args, {
-      ...(opts.cwd ? { cwd: opts.cwd } : {}),
-      ...(opts.env ? { env: opts.env } : {}),
-      ...(opts.shell ? { shell: true } : {}),
-      ...(opts.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn(command, args, {
+        ...(opts.cwd ? { cwd: opts.cwd } : {}),
+        ...(opts.env ? { env: opts.env } : {}),
+        ...(opts.shell ? { shell: true } : {}),
+        ...(opts.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+    } catch (err) {
+      // e.g. a NUL byte in an argument: honor the never-reject contract.
+      const message = err instanceof Error ? err.message : String(err);
+      resolve({ status: 1, stdout: '', stderr: message, output: message });
+      return;
+    }
     let stdout = '';
     let stderr = '';
     let output = '';
@@ -101,12 +109,14 @@ export function runProcess(command: string, args: string[], opts: RunProcessOpti
 
     child.stdout?.setEncoding('utf8');
     child.stdout?.on('data', (chunk: string) => {
+      if (settled) return; // late output after timeout/abort must not leak to onData
       stdout += chunk;
       output += chunk;
       opts.onData?.(chunk);
     });
     child.stderr?.setEncoding('utf8');
     child.stderr?.on('data', (chunk: string) => {
+      if (settled) return;
       stderr += chunk;
       output += chunk;
       opts.onData?.(chunk);
