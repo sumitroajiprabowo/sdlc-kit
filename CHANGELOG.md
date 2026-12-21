@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- Doctor (#87): `ENABLE_TOOL_SEARCH="false"` is no longer counted as an active guardrail and an unreadable `.claude/rules` entry no longer aborts the report. Deferred: ignore-order evaluation, ancestor roster lookup.
 - Installer (#86): duplicate warnings (e.g. a modified skill reported twice on uninstall) are collapsed. Deferred: legacy-cleanup scoping for excluded files, provider-ownership tracking, Gemini TOML commands, shared-dir detection and destination validation in dry-run.
 - Audit (#96): each existing `.env*` file is matched against `.gitignore` rules (a lone `.env.*` no longer hides `.env`, `!` negations respected), bare `TRUNCATE <table>` is flagged, and a "not backward-compatible" comment no longer suppresses a destructive-migration warning. Deferred: nested-repo reporting under a root repo and silent file-limit omissions.
 - Process handling (#93): `runProcess` honors its never-reject contract for invalid arguments and ignores output arriving after timeout/abort; synchronous CLI probes and tracker calls treat a timed-out spawn as failure instead of status 0. Deferred: descendant-kill verification, output caps while collecting, and Windows `taskkill` fallbacks.
