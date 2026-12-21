@@ -1182,5 +1182,5 @@ export function runInstall(options: RunOptions = {}): RunResult {
   }
 
   saveManifest(homeDir, ctx.manifest, readPackageVersion(packageRoot), dryRun);
-  return { targets, actions, warnings };
+  return { targets, actions, warnings: [...new Set(warnings)] };
 }

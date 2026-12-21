@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- Installer (#86): duplicate warnings (e.g. a modified skill reported twice on uninstall) are collapsed. Deferred: legacy-cleanup scoping for excluded files, provider-ownership tracking, Gemini TOML commands, shared-dir detection and destination validation in dry-run.
 - Audit (#96): each existing `.env*` file is matched against `.gitignore` rules (a lone `.env.*` no longer hides `.env`, `!` negations respected), bare `TRUNCATE <table>` is flagged, and a "not backward-compatible" comment no longer suppresses a destructive-migration warning. Deferred: nested-repo reporting under a root repo and silent file-limit omissions.
 - Process handling (#93): `runProcess` honors its never-reject contract for invalid arguments and ignores output arriving after timeout/abort; synchronous CLI probes and tracker calls treat a timed-out spawn as failure instead of status 0. Deferred: descendant-kill verification, output caps while collecting, and Windows `taskkill` fallbacks.
 - Team setup (#94): rewriting `team.json` preserves unrelated top-level keys such as `budget`, and a role literally named like an `Object` property (`constructor`) no longer crashes CLI selection. Deferred: scope-leak of project roles into global edits, concurrent-edit merging, and probe-failure model sharing.
