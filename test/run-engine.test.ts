@@ -1871,3 +1871,13 @@ test('a rejected role override leaves artifact baselines untouched', async () =>
   const after = JSON.parse(fs.readFileSync(path.join(taskDir, 'run.json'), 'utf8')).artifactBaselines ?? {};
   assert.deepEqual(after, before);
 });
+
+test('the rerun marker starts on its own line even without a trailing newline', () => {
+  const home = makeTempDir('sdlc-rr2-home-');
+  const proj = makeTempDir('sdlc-rr2-proj-');
+  const taskDir = path.join(proj, '.claude', 'tasks', 'rr2');
+  initRun(taskDir, 'feature', { homeDir: home, cwd: proj });
+  fs.appendFileSync(path.join(taskDir, 'board.md'), '[x] a → b: NOTE no newline');
+  rerunFromStep(taskDir, 'clarify', { homeDir: home });
+  assert.match(fs.readFileSync(path.join(taskDir, 'board.md'), 'utf8'), /\n# rerun: .*clarify/);
+});

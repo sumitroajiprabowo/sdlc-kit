@@ -598,7 +598,11 @@ function rerunFromStepLocked(
   writeRunState(taskDir, state);
   // Marker so check-run counts strikes per attempt rather than across the whole board history.
   const boardPath = path.join(taskDir, 'board.md');
-  if (fs.existsSync(boardPath)) fs.appendFileSync(boardPath, `# rerun: ${[...resetSet].join(',')}\n`, 'utf8');
+  if (fs.existsSync(boardPath)) {
+    const body = fs.readFileSync(boardPath, 'utf8');
+    const lead = body.length > 0 && !body.endsWith('\n') ? '\n' : '';
+    fs.appendFileSync(boardPath, `${lead}# rerun: ${[...resetSet].join(',')}\n`, 'utf8');
+  }
   return { resetSteps: [...resetSet] };
 }
 

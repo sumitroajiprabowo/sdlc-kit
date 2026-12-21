@@ -593,6 +593,7 @@ export function checkRun(
   const boardPath = path.join(taskDir, 'board.md');
   if (fs.existsSync(boardPath)) {
     const strikeCounts = new Map<string, number>();
+    const strikeErrors = new Map<string, string[]>();
     const lines = fs.readFileSync(boardPath, 'utf8').split(/\r?\n/);
     for (let i = 0; i < lines.length; i++) {
       const lineNo = i + 1;
@@ -602,6 +603,15 @@ export function checkRun(
         const reset = new Set((rerunMarker[1] ?? '').split(',').map((v) => v.trim()));
         for (const key of [...strikeCounts.keys()]) {
           if (reset.has(key.split('\u0000')[0] ?? '')) strikeCounts.delete(key);
+        }
+        // A rerun supersedes the previous attempt's invalidation.
+        for (const [stepKey, msgs] of strikeErrors) {
+          if (!reset.has(stepKey.split('\u0000')[0] ?? '')) continue;
+          for (const msg of msgs) {
+            const at = errors.indexOf(msg);
+            if (at >= 0) errors.splice(at, 1);
+          }
+          strikeErrors.delete(stepKey);
         }
         continue;
       }
@@ -631,9 +641,9 @@ export function checkRun(
         const count = (strikeCounts.get(key) ?? 0) + 1;
         strikeCounts.set(key, count);
         if (count === 2) {
-          errors.push(
-            `board.md:${lineNo}: report from "${from}" in step "${stepId}" is invalid after 2 strikes; rerun the step`,
-          );
+          const msg = `board.md:${lineNo}: report from "${from}" in step "${stepId}" is invalid after 2 strikes; rerun the step`;
+          errors.push(msg);
+          strikeErrors.set(key, [...(strikeErrors.get(key) ?? []), msg]);
         }
       }
       const bucket = hasStrike ? strikes : errors;

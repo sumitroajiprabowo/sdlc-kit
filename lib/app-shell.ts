@@ -632,7 +632,8 @@ export async function readInteractiveLine(opts: {
         if (state.cursor > 0) {
           // Step back one code point so an emoji's surrogate pair is never split.
           const before = state.buffer.charCodeAt(state.cursor - 1);
-          const pair = before >= 0xdc00 && before <= 0xdfff && state.cursor > 1 ? 2 : 1;
+          const high = state.cursor > 1 ? state.buffer.charCodeAt(state.cursor - 2) : 0;
+          const pair = before >= 0xdc00 && before <= 0xdfff && high >= 0xd800 && high <= 0xdbff ? 2 : 1;
           state.buffer = state.buffer.slice(0, state.cursor - pair) + state.buffer.slice(state.cursor);
           state.cursor -= pair;
           state.selectedIndex = 0;
@@ -1411,7 +1412,7 @@ export async function runAppShell(opts: AppShellOptions = {}): Promise<number> {
     const trimmed = raw.trim();
     // Only slash commands are remembered; free-text prompts may contain secrets.
     // `/ask` keeps only the command name: its argument is free text.
-    const remembered = /^\/ask(\s|$)/.test(trimmed) ? '/ask' : trimmed;
+    const remembered = /^\/ask(\s|$)/i.test(trimmed) ? '/ask' : trimmed;
     if (trimmed.startsWith('/') && history[history.length - 1] !== remembered) {
       history.push(remembered);
       newHistory.push(remembered);
