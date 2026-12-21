@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Review hardening: MCP bounds unterminated headers and oversized newline frames; piped `[FAILED]`/`[BLOCKED-*]` results exit non-zero; history file is re-chmodded to 0600; `--prepare-step` rejects `--dry-run`; `--search` accepts values like `-label:x`.
+- Uninstall keeps the statusline script while a preserved `statusLine` setting still runs it, and legacy statusline migration no longer redirects to an unmanaged script.
 - Team setup gives up after three empty answers for a custom CLI model instead of looping forever (#89 C-M15).
 - TUI truncation is code-point safe and non-ASCII input is accepted (#90 C-L3, C-L4).
 - MCP server rejects oversized and malformed frames (#91 C-L7).

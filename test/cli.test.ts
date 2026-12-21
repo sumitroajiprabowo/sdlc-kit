@@ -1430,3 +1430,38 @@ test('--force install does not delete a user-owned skill in a legacy migration d
   runInstall({ targets: ['codex'], homeDir: home, force: true, includeOrchestrator: false });
   assert.equal(fs.readFileSync(own, 'utf8'), 'my orchestrator');
 });
+
+test('uninstall keeps the statusline script a preserved statusLine still runs; migration never activates a foreign script', () => {
+  const home = makeTempDir('sdlc-kit-sl2-');
+  const claudeDir = path.join(home, '.claude');
+  runInstall({ targets: ['claude'], optimize: true, homeDir: home });
+  const script = path.join(claudeDir, 'sdlc-kit-statusline.mjs');
+  const settingsPath = path.join(claudeDir, 'settings.json');
+  const settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
+  settings.statusLine.padding = 2;
+  fs.writeFileSync(settingsPath, JSON.stringify(settings));
+  const res = runInstall({ targets: ['claude'], uninstall: true, homeDir: home });
+  assert.ok(fs.existsSync(script));
+  assert.ok(res.warnings.some((w) => /Kept sdlc-kit-statusline\.mjs/.test(w)));
+
+  const home2 = makeTempDir('sdlc-kit-sl3-');
+  const dir2 = path.join(home2, '.claude');
+  fs.mkdirSync(dir2, { recursive: true });
+  const foreign = path.join(dir2, 'sdlc-kit-statusline.mjs');
+  fs.writeFileSync(foreign, '// user script\n');
+  const old = path.join(dir2, 'agent-sdlc-statusline.mjs');
+  fs.writeFileSync(old, '// old\n');
+  fs.writeFileSync(
+    path.join(dir2, 'settings.json'),
+    JSON.stringify({ statusLine: { type: 'command', command: `node "${old}"` } }),
+  );
+  fs.mkdirSync(path.join(home2, '.sdlc-kit'), { recursive: true });
+  fs.writeFileSync(
+    path.join(home2, '.sdlc-kit', 'manifest.json'),
+    JSON.stringify({ version: '0.1.0', files: {}, settings: { model: false, env: [], statusLine: true } }),
+  );
+  runInstall({ targets: ['claude'], optimize: true, homeDir: home2 });
+  const after = JSON.parse(fs.readFileSync(path.join(dir2, 'settings.json'), 'utf8'));
+  assert.equal(after.statusLine.command, `node "${old}"`);
+  assert.equal(fs.readFileSync(foreign, 'utf8'), '// user script\n');
+});
