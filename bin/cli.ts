@@ -565,6 +565,12 @@ async function main(): Promise<void> {
     return;
   }
 
+  if (parsed.json && !parsed.install && parsed.targets.length === 0 && !parsed.uninstall) {
+    console.error('Error: --json needs a command that supports it (audit, issues, --check-run, --stats, ...)');
+    process.exitCode = 1;
+    return;
+  }
+
   const result = runInstall(parsed);
   const mode = parsed.uninstall ? 'Uninstall' : 'Install';
   console.log(`sdlc-kit (${mode}) targets: ${result.targets.join(', ')}`);

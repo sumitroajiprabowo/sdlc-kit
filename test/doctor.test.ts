@@ -217,3 +217,23 @@ test('doctor warns about shared reviewer models and unknown owned paths', () => 
   assert.equal(byArea('team-paths')?.level, 'WARN');
   assert.match(byArea('team-paths')?.message ?? '', /backend path "1-23" does not exist/);
 });
+
+test('runDoctor treats ENABLE_TOOL_SEARCH="false" as missing and survives an unreadable rules entry', () => {
+  const home = makeTempDir('sdlc-kit-doc-ts-home-');
+  const cwd = makeTempDir('sdlc-kit-doc-ts-cwd-');
+  fs.mkdirSync(path.join(home, '.claude'), { recursive: true });
+  const env = {
+    CLAUDE_CODE_DISABLE_1M_CONTEXT: '1',
+    ENABLE_TOOL_SEARCH: 'false',
+    CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: '60',
+    BASH_MAX_OUTPUT_LENGTH: '1',
+    MAX_MCP_OUTPUT_TOKENS: '1',
+  };
+  fs.writeFileSync(path.join(home, '.claude', 'settings.json'), JSON.stringify({ model: 'opusplan', env }));
+  // A directory named like a rule file cannot be read as a file.
+  fs.mkdirSync(path.join(cwd, '.claude', 'rules', 'broken.md'), { recursive: true });
+  const report = runDoctor({ homeDir: home, cwd });
+  const settings = report.checks.find((c) => c.area === 'claude-settings');
+  assert.equal(settings?.level, 'WARN');
+  assert.match(settings?.message ?? '', /ENABLE_TOOL_SEARCH/);
+});

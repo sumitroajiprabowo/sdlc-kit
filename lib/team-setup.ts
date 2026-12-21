@@ -28,6 +28,7 @@ import {
   probeCliModelAsync,
 } from './cli-discovery.js';
 import { type ContextSummary, inspectContext } from './context-inspector.js';
+import { writeFileAtomic } from './fs-utils.js';
 import { COMMAND_FILES, DEFAULT_PACKAGE_ROOT } from './manifest.js';
 import { isInteractiveTty, type SelectOption, tuiConfirm, tuiSelect, tuiText, withSpinner } from './tui.js';
 
@@ -141,7 +142,7 @@ function defaultCliForRole(role: RoleDefinition, available: DetectedCli[]): Dete
     security: ['agy', 'claude', 'copilot', 'codex', 'opencode'],
     reviewer: ['codex', 'copilot', 'claude', 'agy', 'opencode'],
   };
-  for (const id of preference[role.name] ?? []) {
+  for (const id of Object.hasOwn(preference, role.name) ? (preference[role.name] ?? []) : []) {
     const found = available.find((c) => c.id === id);
     if (found) return found;
   }
@@ -910,16 +911,32 @@ export async function runTeamSetup(opts: TeamSetupOptions = {}): Promise<TeamSet
 
     write(`\n${formatRosterTable(roles)}`);
 
-    const config: TeamConfig = { $schema: TEAM_SCHEMA_URL, version: 1, roles };
+    // Keep unrelated top-level keys (e.g. `budget`) of the file being rewritten.
+    let preserved: Record<string, unknown> = {};
+    try {
+      const prior = JSON.parse(fs.readFileSync(targetPath, 'utf8')) as unknown;
+      if (prior && typeof prior === 'object' && !Array.isArray(prior)) preserved = prior as Record<string, unknown>;
+    } catch {
+      // no readable prior config
+    }
+    const config: TeamConfig = { ...preserved, $schema: TEAM_SCHEMA_URL, version: 1, roles };
     let wrote = false;
     if (!opts.dryRun) {
       let shouldWrite = true;
-      if (fs.existsSync(targetPath) && !opts.force) {
+      const targetExists = ((): boolean => {
+        try {
+          fs.lstatSync(targetPath); // also true for a dangling symlink
+          return true;
+        } catch {
+          return false;
+        }
+      })();
+      if (targetExists && !opts.force) {
         shouldWrite = await ui.confirm(`Existing config found at ${targetPath}. Overwrite?`, false);
       }
       if (shouldWrite) {
         fs.mkdirSync(path.dirname(targetPath), { recursive: true });
-        fs.writeFileSync(targetPath, `${JSON.stringify(config, null, 2)}\n`, 'utf8');
+        writeFileAtomic(targetPath, `${JSON.stringify(config, null, 2)}\n`);
         write(`\nSaved ${targetPath}`);
         wrote = true;
       } else {

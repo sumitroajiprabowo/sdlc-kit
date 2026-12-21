@@ -445,11 +445,11 @@ export async function tuiConfirm(opts: TuiConfirmOptions): Promise<boolean> {
         draw();
         return;
       }
-      if (key?.name === 'y') {
+      if (key?.name === 'y' && !key.ctrl && !key.meta) {
         finish(true);
         return;
       }
-      if (key?.name === 'n') {
+      if (key?.name === 'n' && !key.ctrl && !key.meta) {
         finish(false);
         return;
       }

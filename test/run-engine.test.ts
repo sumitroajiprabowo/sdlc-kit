@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
-import { checkRun } from '../lib/check-run.js';
+import { checkRun, findSeparationViolations } from '../lib/check-run.js';
 import { parseArgs } from '../lib/installer.js';
 import { DEFAULT_PACKAGE_ROOT } from '../lib/manifest.js';
 import { runProcess } from '../lib/proc.js';
@@ -1708,4 +1708,77 @@ test('cleanRoleWorktrees surfaces roster errors instead of cleaning nothing', ()
   fs.mkdirSync(path.join(repo, '.sdlc'), { recursive: true });
   fs.writeFileSync(path.join(repo, '.sdlc/team.json'), '{ not json');
   assert.throws(() => cleanRoleWorktrees(repo, ['backend'], { homeDir: repo, cwd: repo }));
+});
+
+test('dispatch rejects disabled roles and read-only/write step role swaps', async () => {
+  const { taskDir } = writeTask([{ id: 'rev', type: 'agent', role: 'reviewer' }], {
+    reviewer: { cli: 'claude', model: 'opus', enabled: true },
+    backend: { cli: 'codex', model: 'gpt', enabled: true },
+    qa: { cli: 'claude', model: 'sonnet', enabled: false },
+  });
+  const base = {
+    asyncRunner: async () => okRun(),
+    rosterPath: path.join(taskDir, '..', '..', '..', '.sdlc', 'team.json'),
+  };
+  await assert.rejects(() => runStepAsync(taskDir, 'rev', { ...base, role: 'backend', force: true }), /cannot replace/);
+  await assert.rejects(() => runStepAsync(taskDir, 'rev', { ...base, role: 'qa', force: true }), /disabled or skipped/);
+});
+
+test('separation of duties treats an unspecified model as the CLI default', () => {
+  const roster = new Map([
+    ['backend', { cli: 'codex', enabled: true }],
+    ['reviewer', { cli: 'codex', enabled: true }],
+  ]);
+  assert.equal(findSeparationViolations(roster).length, 1);
+});
+
+test('initRun --force refuses to write through a symlinked run.json', () => {
+  const home = makeTempDir('sdlc-sym-home-');
+  const taskDir = makeTempDir('sdlc-sym-task-');
+  const outside = path.join(makeTempDir('sdlc-sym-out-'), 'victim.json');
+  fs.writeFileSync(outside, 'keep');
+  fs.symlinkSync(outside, path.join(taskDir, 'run.json'));
+  assert.throws(() => initRun(taskDir, 'bugfix', { homeDir: home, force: true }), /symlink/);
+  assert.equal(fs.readFileSync(outside, 'utf8'), 'keep');
+});
+
+test('parseArgs rejects conflicting actions, flag-like values, bad limits and dry-run on mutations', () => {
+  assert.throws(() => parseArgs(['--check-run', 'x', '--inspect']), /Conflicting actions/);
+  assert.throws(() => parseArgs(['--init-run', '-h']), /requires a value/);
+  assert.throws(() => parseArgs(['issues', '--limit', '3abc']), /--limit must be/);
+  assert.throws(() => parseArgs(['--worktree-clean', 'd', '--dry-run']), /--dry-run is not supported/);
+  assert.throws(() => parseArgs(['--setup-team', '-g', '-p']), /either -g/);
+});
+
+test('resolveOwnerRoles matches backslash paths from Windows logs', () => {
+  const dir = makeTempDir('sdlc-owner-bs-');
+  fs.writeFileSync(path.join(dir, 'checks.log'), 'FAIL web\\src\\index.ts:3\n');
+  const owners = resolveOwnerRoles(
+    dir,
+    new Map([
+      ['backend', { paths: ['api/'], enabled: true }],
+      ['frontend', { paths: ['web/'], enabled: true }],
+    ]),
+  );
+  assert.deepEqual(owners, ['frontend']);
+});
+
+test('rerunFromStep keeps spent budget and clears nothing it should carry', () => {
+  const home = makeTempDir('sdlc-carry-home-');
+  const proj = makeTempDir('sdlc-carry-proj-');
+  const taskDir = path.join(proj, '.claude', 'tasks', 'carry');
+  initRun(taskDir, 'feature', { homeDir: home, cwd: proj });
+  const state = JSON.parse(fs.readFileSync(path.join(taskDir, 'run.json'), 'utf8'));
+  state.steps.clarify = { status: 'done', attempts: 1, tokens: { costUsd: 1 } };
+  fs.writeFileSync(path.join(taskDir, 'run.json'), JSON.stringify(state));
+  rerunFromStep(taskDir, 'clarify', { homeDir: home });
+  const after = JSON.parse(fs.readFileSync(path.join(taskDir, 'run.json'), 'utf8'));
+  assert.equal(after.carriedCostUsd, 1);
+  assert.equal(getRunStatus(taskDir, { homeDir: home }).totals.costUsd, 1);
+});
+
+test('runProcess never rejects on invalid arguments', async () => {
+  const res = await runProcess(process.execPath, ['-e', '1', 'bad\0arg'], { timeoutMs: 5000 });
+  assert.equal(res.status, 1);
+  assert.match(res.stderr, /NUL|null bytes|invalid/i);
 });

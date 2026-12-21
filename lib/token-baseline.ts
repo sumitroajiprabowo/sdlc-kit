@@ -27,7 +27,7 @@ export const TOKEN_BASELINE_BUDGET = 700;
 const BYTES_PER_TOKEN = 4;
 
 // Opening fence, optional body lines, closing fence on its own line (LF or CRLF, or end of file).
-const FRONTMATTER = /^---[ \t]*\r?\n(?:[\s\S]*?\r?\n)?---[ \t]*(?:\r?\n|$)/;
+const FRONTMATTER = /^---[ \t]*\r?\n(?:[\s\S]*?\r?\n)??---[ \t]*(?:\r?\n|$)/;
 
 export function frontmatterBytes(content: string): number {
   const match = FRONTMATTER.exec(content);

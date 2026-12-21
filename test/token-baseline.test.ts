@@ -75,7 +75,7 @@ test('frontmatterBytes handles edge cases', () => {
   const bytes = Buffer.byteLength;
   assert.equal(frontmatterBytes('no frontmatter\n'), 0);
   assert.equal(frontmatterBytes('---\nname: x\nnever closed\n'), 0);
-  assert.equal(frontmatterBytes('---\n---\nbody'), bytes('---\n---\n'), 'empty frontmatter');
+  assert.equal(frontmatterBytes('---\n---\nbody\n---\n'), bytes('---\n---\n'), 'empty frontmatter');
   assert.equal(frontmatterBytes('---\nname: x\n---'), bytes('---\nname: x\n---'), 'closing fence at EOF');
   assert.equal(frontmatterBytes('---\r\nname: x\r\n---\r\nbody'), bytes('---\r\nname: x\r\n---\r\n'), 'CRLF');
   assert.equal(

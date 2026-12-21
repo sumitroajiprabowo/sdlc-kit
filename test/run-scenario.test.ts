@@ -183,7 +183,8 @@ test('run-all scenario: gates, retry, and send-back drive a multi-repo feature t
   assert.equal(stepStatus('backend'), 'failed');
 
   // run-all only schedules pending steps: a failed step is retried explicitly, then the wave continues.
-  assert.equal(run(['--run-all', taskDir, '--json']).status, 0);
+  // A failed step with nothing else runnable is reported as failed, not idle.
+  assert.equal(run(['--run-all', taskDir, '--json']).status, 1);
   assert.equal(calls().filter((c) => c.step === 'backend').length, 1);
   const retry = run(['--run-step', taskDir, 'backend']);
   assert.equal(retry.status, 0, retry.stderr + retry.stdout);

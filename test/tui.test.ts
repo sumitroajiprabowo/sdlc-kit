@@ -220,6 +220,16 @@ test('tuiConfirm toggles with right arrow and restores rawMode & cursor', async 
   assert.ok(tty.getOutput().includes('No'));
 });
 
+test('tuiConfirm ignores Ctrl+Y so a default-No prompt is not accepted', async () => {
+  const tty = createMockTtyStreams();
+  const promise = tuiConfirm({ title: 'Delete?', defaultValue: false, input: tty.input, output: tty.output });
+  setImmediate(() => {
+    tty.rawStream.write('\x19'); // Ctrl+Y
+    tty.rawStream.write('\r'); // Enter keeps default No
+  });
+  assert.equal(await promise, false);
+});
+
 test('narrow 80-column TTY clamps long headers and prevents line-wrap ghost duplication', async () => {
   const opts: SelectOption[] = [
     { label: 'high', value: 'high', hint: 'recommended default for reasoning' },

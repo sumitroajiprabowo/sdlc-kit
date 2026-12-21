@@ -93,10 +93,11 @@ const SECRET_PATTERNS: ReadonlyArray<{ label: string; re: RegExp }> = [
 
 const TEST_FILE_RE = /(?:^|\/)(?:test|tests|__tests__|spec)\/|\.(?:test|spec)\.[a-z0-9]+$|_test\.go$|^test_.*\.py$/i;
 const MIGRATION_DIR_RE = /(?:^|\/)(?:migrations|prisma\/migrations|drizzle|db\/migrate)(?:\/|$)/i;
-const DESTRUCTIVE_SQL_RE = /\b(?:DROP\s+TABLE|DROP\s+COLUMN|TRUNCATE\s+TABLE)\b/i;
+const DESTRUCTIVE_SQL_RE = /\b(?:DROP\s+TABLE|DROP\s+COLUMN|TRUNCATE(?:\s+TABLE)?\s+(?:ONLY\s+)?[\w"`.]+)/i;
 // Rollback migrations drop what the forward migration added.
 const ROLLBACK_MIGRATION_RE = /\.down\.(?:sql|ts|js)$|(?:^|\/)down\//i;
-const SAFE_MIGRATION_COMMENT_RE = /sdlc-safe|expand-contract|backward-compatible/i;
+const SAFE_MIGRATION_COMMENT_RE =
+  /sdlc-safe|(?<!non[- ])(?<!not )expand-contract|(?<!non[- ])(?<!not )(?<!in)backward-compatible/i;
 const UNPINNED_PIPE_SH_RE = /\b(?:curl|wget)\b[^\n|]*\|\s*(?:sudo\s+)?(?:ba)?sh\b/i;
 const LATEST_IMAGE_RE = /(?:^\s*FROM\s+[^\s:#]+:latest\b|image:\s*['"]?[^\s'":#]+:latest\b)/im;
 
@@ -146,15 +147,24 @@ function collectBoundedFiles(rootDir: string, maxFiles: number): string[] {
   return results;
 }
 
-function gitignoreCoversEnv(gitignoreText: string): boolean {
+/** True when the last matching rule in `.gitignore` ignores `file` (supports `*`, `!`, leading `/` and `**\/`). */
+function gitignoreCoversEnv(gitignoreText: string, file = '.env'): boolean {
+  let covered = false;
   for (const raw of gitignoreText.split(/\r?\n/)) {
-    const line = raw.trim();
+    let line = raw.trim();
     if (!line || line.startsWith('#')) continue;
-    if (line === '.env' || line === '.env*' || line === '*.env' || line === '**/.env' || line === '.env.*') {
-      return true;
-    }
+    const negate = line.startsWith('!');
+    if (negate) line = line.slice(1);
+    line = line.replace(/^\*\*\//, '').replace(/^\//, '');
+    const re = new RegExp(
+      `^${line
+        .replace(/[.+^${}()|[\]\\]/g, '\\$&')
+        .replace(/\*/g, '[^/]*')
+        .replace(/\?/g, '[^/]')}$`,
+    );
+    if (re.test(file)) covered = !negate;
   }
-  return false;
+  return covered;
 }
 
 function auditSingleRepo(
@@ -181,13 +191,14 @@ function auditSingleRepo(
   const envFiles = ['.env', '.env.local', '.env.production', '.env.development'].filter(
     (f) => fs.existsSync(path.join(repoDir, f)) && !f.endsWith('.example'),
   );
-  if (envFiles.length > 0 && !gitignoreCoversEnv(gitignoreText)) {
+  const uncoveredEnv = envFiles.filter((f) => !gitignoreCoversEnv(gitignoreText, f));
+  if (uncoveredEnv.length > 0) {
     findings.push({
       severity: 'P0',
       category: 'security',
       repo: repoName,
-      path: envFiles[0],
-      message: `Environment file (${envFiles.join(', ')}) exists without a matching .env rule in .gitignore`,
+      path: uncoveredEnv[0],
+      message: `Environment file (${uncoveredEnv.join(', ')}) exists without a matching .env rule in .gitignore`,
       fix: 'Add `.env` and `.env.*` to `.gitignore` and remove any tracked `.env` from git history.',
     });
   }

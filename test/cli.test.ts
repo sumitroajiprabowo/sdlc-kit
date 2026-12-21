@@ -367,7 +367,12 @@ test('commands include size routing, spec approval gate, and stage resume state'
 
 test('CLI subprocess --doctor smoke test', () => {
   const cliPath = path.join(DEFAULT_PACKAGE_ROOT, 'dist/bin/cli.js');
-  const out = execFileSync(process.execPath, [cliPath, '--doctor'], { encoding: 'utf8' });
+  const home = makeTempDir('sdlc-kit-doctor-smoke-');
+  const out = execFileSync(process.execPath, [cliPath, '--doctor'], {
+    encoding: 'utf8',
+    cwd: home,
+    env: { ...process.env, HOME: home, USERPROFILE: home },
+  });
   assert.ok(out.includes('sdlc-kit --doctor'));
   assert.ok(out.includes('Summary:'));
 });
@@ -1296,4 +1301,21 @@ test('--copilot and --gemini install and uninstall skills & commands cleanly', (
   runInstall({ targets: ['copilot', 'gemini'], uninstall: true, homeDir: home });
   assert.equal(fs.existsSync(path.join(home, '.copilot/commands/sdlc-start.md')), false);
   assert.equal(fs.existsSync(path.join(home, '.gemini/commands/sdlc-start.md')), false);
+});
+
+test('--optimize does not activate an unmanaged statusline script and ignores non-object settings', () => {
+  const home = makeTempDir('sdlc-kit-sl-');
+  const claudeDir = path.join(home, '.claude');
+  fs.mkdirSync(claudeDir, { recursive: true });
+  fs.writeFileSync(path.join(claudeDir, 'sdlc-kit-statusline.mjs'), '// user script\n');
+  fs.writeFileSync(path.join(claudeDir, 'settings.json'), '{"theme":"light"}\n');
+  runInstall({ targets: ['claude'], optimize: true, homeDir: home });
+  const settings = JSON.parse(fs.readFileSync(path.join(claudeDir, 'settings.json'), 'utf8'));
+  assert.equal(settings.statusLine, undefined);
+
+  const home2 = makeTempDir('sdlc-kit-arr-');
+  fs.mkdirSync(path.join(home2, '.claude'), { recursive: true });
+  fs.writeFileSync(path.join(home2, '.claude', 'settings.json'), '[]\n');
+  runInstall({ targets: ['claude'], optimize: true, homeDir: home2 });
+  assert.equal(fs.readFileSync(path.join(home2, '.claude', 'settings.json'), 'utf8'), '[]\n');
 });

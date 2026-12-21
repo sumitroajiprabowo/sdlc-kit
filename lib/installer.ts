@@ -258,7 +258,7 @@ export function parseArgs(argv: string[]): InstallerOptions {
   let i = 0;
   const takeValue = (flag: string): string => {
     const val = argv[++i];
-    if (!val || val.startsWith('--')) {
+    if (!val || /^-[A-Za-z-]/.test(val)) {
       throw new Error(`${flag} requires a value`);
     }
     return val;
@@ -455,7 +455,8 @@ export function parseArgs(argv: string[]): InstallerOptions {
         break;
       }
       case '--limit': {
-        const n = Number.parseInt(takeValue('--limit'), 10);
+        const rawLimit = takeValue('--limit');
+        const n = /^\d+$/.test(rawLimit) ? Number.parseInt(rawLimit, 10) : Number.NaN;
         if (!Number.isFinite(n) || n <= 0) {
           throw new Error('--limit must be a positive integer');
         }
@@ -523,6 +524,42 @@ export function parseArgs(argv: string[]): InstallerOptions {
       default:
         throw new Error(`Unknown flag: ${arg}. Run with --help to see valid options.`);
     }
+  }
+
+  const primaries: Array<[string, boolean]> = [
+    ['--check-run', checkRun !== undefined],
+    ['--inspect', inspect !== undefined],
+    ['--init-run', initRun !== undefined],
+    ['--prepare-step', prepareStep !== undefined],
+    ['--run-step', runStep !== undefined],
+    ['--run-all', runAll !== undefined],
+    ['--approve-gate', approveGate !== undefined],
+    ['--worktree-setup', worktreeSetup !== undefined],
+    ['--worktree-clean', worktreeClean !== undefined],
+    ['--rerun-from', rerunFrom !== undefined],
+    ['--check-paths', checkPaths !== undefined],
+    ['--run-status', runStatus !== undefined],
+    ['--setup-team', setupTeam !== undefined],
+    ['--doctor', doctor],
+  ];
+  const chosen = primaries.filter(([, on]) => on).map(([name]) => name);
+  if (chosen.length > 1) {
+    throw new Error(`Conflicting actions: ${chosen.join(', ')}. Run one at a time.`);
+  }
+  const dryRunUnsupported = [
+    '--init-run',
+    '--run-step',
+    '--run-all',
+    '--approve-gate',
+    '--worktree-setup',
+    '--worktree-clean',
+    '--rerun-from',
+  ].find((f) => chosen[0] === f);
+  if (dryRun && dryRunUnsupported) {
+    throw new Error(`--dry-run is not supported with ${dryRunUnsupported}`);
+  }
+  if (global && targets.has('project') && setupTeam !== undefined) {
+    throw new Error('Choose either -g/--global or -p/--project, not both');
   }
 
   if (workflow !== undefined && initRun === undefined) {
@@ -655,17 +692,18 @@ export function detectTargets(homeDir: string = os.homedir()): Target[] {
 }
 
 /** Copy a managed file unless it exists with content we did not write (unless --force). */
-function installManagedFile(ctx: Context, src: string, dst: string): void {
+function installManagedFile(ctx: Context, src: string, dst: string): boolean {
   const srcHash = sha256(src);
   if (fs.existsSync(dst)) {
     const cur = sha256(dst);
     if (cur !== srcHash && cur !== ctx.manifest.files[dst] && !ctx.force) {
       ctx.warnings.push(`Skipped ${dst}: exists and was not installed by sdlc-kit (use --force to overwrite)`);
-      return;
+      return false;
     }
   }
   copyFileAction(src, dst, ctx.dryRun, ctx.actions);
   ctx.manifest.files[dst] = srcHash;
+  return true;
 }
 
 /** Write generated content to a managed file, with the same ownership rules as installManagedFile. */
@@ -805,6 +843,10 @@ function applyClaudeOptimize(ctx: Context): void {
       warnings.push(`Skipped --optimize on ${settingsPath}: existing file is not valid JSON.`);
       return;
     }
+    if (!settings || typeof settings !== 'object' || Array.isArray(settings)) {
+      warnings.push(`Skipped --optimize on ${settingsPath}: existing file is not a JSON object.`);
+      return;
+    }
     if (!fs.existsSync(backupPath) && !fs.existsSync(preRenameBackupPath)) {
       if (!dryRun) {
         fs.writeFileSync(backupPath, raw, 'utf8');
@@ -834,12 +876,12 @@ function applyClaudeOptimize(ctx: Context): void {
     }
   }
 
-  installManagedFile(ctx, statuslineSrc, statuslineDst);
+  const statuslineInstalled = installManagedFile(ctx, statuslineSrc, statuslineDst);
   uninstallManagedFile(ctx, null, path.join(claudeDir, PRE_RENAME_STATUSLINE_FILE));
   if (rec.statusLine && settings.statusLine?.command === statuslineCommand(ctx.homeDir, PRE_RENAME_STATUSLINE_FILE)) {
     settings.statusLine.command = statuslineCommand(ctx.homeDir);
   }
-  if (!settings.statusLine) {
+  if (!settings.statusLine && statuslineInstalled) {
     settings.statusLine = {
       type: 'command',
       command: statuslineCommand(ctx.homeDir),
@@ -874,7 +916,10 @@ function revertClaudeOptimize(ctx: Context): void {
     }
     if (settings.env && Object.keys(settings.env).length === 0) delete settings.env;
     const slCommand = settings.statusLine?.command;
-    if (
+    const slExtraKeys = Object.keys(settings.statusLine ?? {}).filter((k) => k !== 'type' && k !== 'command');
+    if (rec.statusLine && slExtraKeys.length > 0) {
+      ctx.warnings.push(`Kept statusLine in ${settingsPath}: it has user-added keys (${slExtraKeys.join(', ')}).`);
+    } else if (
       rec.statusLine &&
       (slCommand === statuslineCommand(ctx.homeDir) ||
         slCommand === statuslineCommand(ctx.homeDir, PRE_RENAME_STATUSLINE_FILE) ||
@@ -1137,5 +1182,5 @@ export function runInstall(options: RunOptions = {}): RunResult {
   }
 
   saveManifest(homeDir, ctx.manifest, readPackageVersion(packageRoot), dryRun);
-  return { targets, actions, warnings };
+  return { targets, actions, warnings: [...new Set(warnings)] };
 }

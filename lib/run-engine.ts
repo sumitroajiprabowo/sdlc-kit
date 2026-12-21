@@ -45,6 +45,8 @@ export interface RunState {
   workflow: string;
   context?: ContextSummary;
   budget?: { maxCostUsd?: number };
+  /** Spend of step results discarded by reruns; keeps budget caps honest across retries. */
+  carriedCostUsd?: number;
   roleFingerprints?: Record<string, string>;
   /** Roles excluded from this run only (team.json is untouched). */
   skipRoles?: string[];
@@ -253,6 +255,15 @@ export function initRun(
     throw new Error(`run.json already exists in ${taskDir} (use --force to overwrite)`);
   }
 
+  for (const name of ['run.json', 'board.md', 'contracts']) {
+    try {
+      if (fs.lstatSync(path.join(taskDir, name)).isSymbolicLink()) {
+        throw new Error(`${path.join(taskDir, name)} is a symlink; refusing to write through it`);
+      }
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+    }
+  }
   fs.mkdirSync(path.join(taskDir, 'contracts'), { recursive: true });
   const boardPath = path.join(taskDir, 'board.md');
   if (opts.force && fs.existsSync(boardPath) && fs.existsSync(runPath)) {
@@ -510,6 +521,9 @@ function rerunFromStepLocked(
     const wfStep = byId.get(id);
     if (!wfStep) continue;
     const prev = state.steps[id] ?? { status: 'pending', attempts: 0 };
+    if (typeof prev.tokens?.costUsd === 'number') {
+      state.carriedCostUsd = Number(((state.carriedCostUsd ?? 0) + prev.tokens.costUsd).toFixed(6));
+    }
     if (isRoleDisabled(wfStep, roster, state.skipRoles ?? [])) {
       state.steps[id] = { status: 'skipped', attempts: prev.attempts ?? 0 };
       continue;
@@ -900,7 +914,7 @@ export function getRunStatus(
   let durationMs = 0;
   let inputTokens = 0;
   let outputTokens = 0;
-  let costUsd = 0;
+  let costUsd = state.carriedCostUsd ?? 0;
   for (const s of Object.values(state.steps)) {
     if (typeof s.durationMs === 'number') durationMs += s.durationMs;
     if (typeof s.tokens?.input === 'number') inputTokens += s.tokens.input;
@@ -1202,14 +1216,16 @@ export function resolveScriptRepoDirs(
 /**
  * Synthesize a stack-aware `checks` command when `checks` uses the default npm script string on a non-Node repo.
  */
-export function resolveChecksCommand(step: WorkflowStep, state: RunState, cwd: string): string | undefined {
+export function resolveChecksCommand(step: WorkflowStep, _state: RunState, cwd: string): string | undefined {
   if (!step.run) return undefined;
   const isDefaultNpmChecks =
     step.id === 'checks' && step.run.trim() === 'npm run lint && npm run typecheck && npm test';
   if (!isDefaultNpmChecks) return step.run;
   if (fs.existsSync(path.join(cwd, 'package.json'))) return step.run;
 
-  const ctx = state.context ?? inspectContext(cwd);
+  // Inspect the execution directory itself: a persisted run-level context may describe another repo
+  // or contain outdated commands.
+  const ctx = inspectContext(cwd);
   const parts: string[] = [];
   for (const key of ['lint', 'typecheck', 'build', 'test'] as const) {
     const val = ctx.commands[key];
@@ -1234,7 +1250,8 @@ export function resolveOwnerRoles(taskDir: string, roster: Map<string, RosterRol
       }
     }
   }
-  const combined = snippets.join('\n');
+  // Windows tools print backslash paths; normalize separators before matching owned prefixes.
+  const combined = snippets.join('\n').replace(/([A-Za-z0-9._-])\\(?=[A-Za-z0-9._-])/g, '$1/');
   const fileMatches = combined.match(/[a-zA-Z0-9._-]+(?:\/[a-zA-Z0-9._-]+)+/g) ?? [];
   const scores = new Map<string, number>();
 
@@ -1406,7 +1423,10 @@ async function runStepClaimed(
 
   const maxCost = state.budget?.maxCostUsd;
   if (typeof maxCost === 'number' && Number.isFinite(maxCost)) {
-    const spent = Object.values(state.steps).reduce((sum, s) => sum + (s.tokens?.costUsd ?? 0), 0);
+    const spent = Object.values(state.steps).reduce(
+      (sum, s) => sum + (s.tokens?.costUsd ?? 0),
+      state.carriedCostUsd ?? 0,
+    );
     if (spent >= maxCost) {
       return {
         ok: false,
@@ -1422,6 +1442,12 @@ async function runStepClaimed(
   const runner = opts.asyncRunner ?? defaultAsyncSpawnRunner;
 
   if (step.type === 'script') {
+    const prevScript = state.steps[stepId];
+    if (!opts.force && prevScript?.status === 'failed' && (prevScript.attempts ?? 0) >= 2) {
+      throw new Error(
+        `Circuit breaker: step "${stepId}" already failed ${prevScript.attempts} times (pass --force or --rerun-from to retry)`,
+      );
+    }
     const baseDir = opts.cwd ?? process.cwd();
     const dirs = opts.cwd
       ? [resolveRoleRepoDir(baseDir, state.repo)]
@@ -1433,13 +1459,16 @@ async function runStepClaimed(
     let stdout = '';
     let stderr = '';
     let logBody = '';
+    const totalTimeoutMs = opts.timeoutMs ?? 300_000;
     for (const dir of dirs) {
       const cmd = resolveChecksCommand(step, state, dir);
       if (!cmd) throw new Error(`Script step "${stepId}" has no command`);
+      // One deadline for the whole step, shared across repositories.
+      const remainingMs = Math.max(1, totalTimeoutMs - (Date.now() - start));
       const res = await runner(cmd, [], {
         shell: true,
         cwd: dir,
-        timeoutMs: opts.timeoutMs ?? 300_000,
+        timeoutMs: remainingMs,
         ...(opts.signal ? { signal: opts.signal } : {}),
         ...(opts.onData ? { onData: opts.onData } : {}),
       });
@@ -1466,6 +1495,7 @@ async function runStepClaimed(
       latest.steps[stepId] = { ...cur, status, attempts: (cur.attempts ?? 0) + 1, durationMs, exitCode };
       if (timedOut) latest.steps[stepId].timedOut = true;
       else delete latest.steps[stepId].timedOut;
+      delete latest.steps[stepId].stale;
     });
     return {
       ok,
@@ -1622,6 +1652,7 @@ async function runStepClaimed(
       };
       if (anyTimedOut) latest.steps[stepId].timedOut = true;
       else delete latest.steps[stepId].timedOut;
+      delete latest.steps[stepId].stale;
       if (Object.keys(sessionUpdates).length > 0) latest.sessions = { ...(latest.sessions ?? {}), ...sessionUpdates };
     });
     return {
@@ -1643,6 +1674,21 @@ async function runStepClaimed(
   const cli = roleCfg?.cli;
   if (!cli) {
     throw new Error(`No CLI configured for role "${resolvedRole}" in team.json`);
+  }
+  if (roleCfg.enabled === false || (state.skipRoles ?? []).includes(resolvedRole)) {
+    throw new Error(
+      `Role "${resolvedRole}" is disabled or skipped for this run; refusing to dispatch step "${stepId}"`,
+    );
+  }
+  if (
+    step.role &&
+    step.role !== 'owner' &&
+    step.role !== 'panel' &&
+    isReadOnlyRole(step.role) !== isReadOnlyRole(resolvedRole)
+  ) {
+    throw new Error(
+      `Step "${stepId}" is a ${isReadOnlyRole(step.role) ? 'read-only' : 'write'} step; role "${resolvedRole}" cannot replace "${step.role}"`,
+    );
   }
 
   const preRunState = readRunState(taskDir);
@@ -1762,23 +1808,28 @@ export async function runNextWave(taskDir: string, opts: RunStepAsyncOptions = {
       errors: st.errors,
     };
   }
-  if (st.budgetExceeded) {
+  const settledWorkflow = st.readySteps.length === 0 ? loadValidatedWorkflow(packageRoot, taskDir, st.workflow) : null;
+  const allSettled = settledWorkflow
+    ? [...settledWorkflow.values()].every((w) => {
+        const cur = st.steps[w.id];
+        if (w.type === 'gate') {
+          if (cur?.status === 'skipped') {
+            return !!w.when && !matchesWhenCondition(w, st.steps as unknown as Record<string, unknown>);
+          }
+          return cur?.status === 'done' && cur.approvedBy === 'user';
+        }
+        return cur?.status === 'done' || cur?.status === 'skipped';
+      })
+    : false;
+  // A finished run that spent exactly its budget is still completed, not blocked.
+  if (st.budgetExceeded && !allSettled) {
     return { status: 'blocked-budget', readySteps: st.readySteps, gateSteps: [], results: [], dissents: st.dissents };
   }
   if (st.readySteps.length === 0) {
-    const wf = loadValidatedWorkflow(packageRoot, taskDir, st.workflow);
-    const allSettled = [...wf.values()].every((w) => {
-      const cur = st.steps[w.id];
-      if (w.type === 'gate') {
-        if (cur?.status === 'skipped') {
-          return !!w.when && !matchesWhenCondition(w, st.steps as unknown as Record<string, unknown>);
-        }
-        return cur?.status === 'done' && cur.approvedBy === 'user';
-      }
-      return cur?.status === 'done' || cur?.status === 'skipped';
-    });
+    // Nothing runnable: a failed step means the run is stuck, not idle.
+    const hasFailed = Object.values(st.steps).some((v) => v?.status === 'failed');
     return {
-      status: allSettled ? 'completed' : 'idle',
+      status: allSettled ? 'completed' : hasFailed ? 'failed' : 'idle',
       readySteps: [],
       gateSteps: [],
       results: [],
@@ -1917,6 +1968,7 @@ export function collectRunStats(cwd: string = process.cwd()): RunStatsSummary {
           totalOutputTokens += s.tokens?.output ?? 0;
           runCost += s.tokens?.costUsd ?? 0;
         }
+        runCost += typeof parsed.carriedCostUsd === 'number' ? parsed.carriedCostUsd : 0;
         totalCostUsd += runCost;
         const sb = Array.isArray(parsed.sendbacks) ? parsed.sendbacks.length : 0;
         totalSendbacks += sb;

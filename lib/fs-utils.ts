@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -14,9 +15,14 @@ export function writeFileAtomic(file: string, content: string): void {
   } catch {
     // new file: write to the requested path with default permissions
   }
-  const tmp = path.join(path.dirname(target), `.${path.basename(target)}.${process.pid}.tmp`);
+  // Unpredictable name + exclusive create: a pre-planted file or symlink is never followed or replaced,
+  // and the final mode is applied at creation so content is never briefly readable with a looser one.
+  const tmp = path.join(
+    path.dirname(target),
+    `.${path.basename(target)}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`,
+  );
   try {
-    fs.writeFileSync(tmp, content, 'utf8');
+    fs.writeFileSync(tmp, content, { encoding: 'utf8', flag: 'wx', mode: mode ?? 0o666 });
     if (mode !== undefined) fs.chmodSync(tmp, mode);
     fs.renameSync(tmp, target);
   } finally {

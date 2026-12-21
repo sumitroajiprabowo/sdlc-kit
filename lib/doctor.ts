@@ -203,7 +203,8 @@ export function runDoctor(
           'BASH_MAX_OUTPUT_LENGTH',
           'MAX_MCP_OUTPUT_TOKENS',
         ]) {
-          if (!env[k]) missing.push(k);
+          const v = env[k];
+          if (!v || (k === 'ENABLE_TOOL_SEARCH' && String(v).toLowerCase() === 'false')) missing.push(k);
         }
         if (missing.length > 0) {
           add('WARN', 'claude-settings', `Missing token guardrails (${missing.join(', ')}). Run --claude --optimize.`);
@@ -224,7 +225,12 @@ export function runDoctor(
     let uncondBytes = 0;
     for (const file of fs.readdirSync(rulesDir)) {
       if (!file.endsWith('.md')) continue;
-      const content = fs.readFileSync(path.join(rulesDir, file), 'utf8');
+      let content: string;
+      try {
+        content = fs.readFileSync(path.join(rulesDir, file), 'utf8');
+      } catch {
+        continue;
+      }
       const m = content.match(/^---\r?\n([\s\S]*?)\r?\n---/);
       if (!m?.[1]?.includes('paths:')) {
         uncondCount += 1;

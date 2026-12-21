@@ -341,6 +341,12 @@ function callMcpTool(name: string, args: Record<string, unknown>, ctx: McpServer
  */
 export function handleMcpMessage(msg: JsonRpcRequest, ctx: McpServerContext): JsonRpcResponse | null {
   const id = msg.id ?? null;
+  if (
+    msg.jsonrpc !== '2.0' ||
+    (msg.id !== undefined && msg.id !== null && typeof msg.id !== 'string' && typeof msg.id !== 'number')
+  ) {
+    return { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request' } };
+  }
   if (msg.method === 'notifications/initialized' || msg.id === undefined) {
     return null;
   }
@@ -368,8 +374,13 @@ export function handleMcpMessage(msg: JsonRpcRequest, ctx: McpServerContext): Js
   if (msg.method === 'tools/call') {
     const params = msg.params ?? {};
     const name = typeof params.name === 'string' ? params.name : '';
-    const args =
-      params.arguments && typeof params.arguments === 'object' ? (params.arguments as Record<string, unknown>) : {};
+    if (
+      params.arguments !== undefined &&
+      (params.arguments === null || typeof params.arguments !== 'object' || Array.isArray(params.arguments))
+    ) {
+      return { jsonrpc: '2.0', id, error: { code: -32602, message: 'Invalid params: arguments must be an object' } };
+    }
+    const args = (params.arguments ?? {}) as Record<string, unknown>;
     try {
       const out = callMcpTool(name, args, ctx);
       if (!out) {

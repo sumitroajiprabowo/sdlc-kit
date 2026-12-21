@@ -144,3 +144,21 @@ test('auditWorkspace supports multi-repo root folders, --repo filter, and CLI su
   assert.equal(jsonOut.mode, 'multi-repo');
   assert.equal(jsonOut.repos[0]?.repo, 'beta-web');
 });
+
+test('auditWorkspace checks each env file against .gitignore and flags bare TRUNCATE', () => {
+  const repo = makeTempDir('sdlc-audit-env-');
+  fs.writeFileSync(path.join(repo, '.env'), 'A=1\n');
+  fs.writeFileSync(path.join(repo, '.gitignore'), '.env.*\n');
+  fs.mkdirSync(path.join(repo, 'migrations'));
+  fs.writeFileSync(path.join(repo, 'migrations', '001_wipe.up.sql'), 'TRUNCATE users;\n');
+  fs.writeFileSync(path.join(repo, 'migrations', '002_x.up.sql'), '-- not backward-compatible\nDROP TABLE t;\n');
+
+  const findings = auditWorkspace(repo).repos.flatMap((r) => r.findings);
+  assert.ok(findings.some((f) => f.severity === 'P0' && f.path === '.env'));
+  const db = findings.filter((f) => f.category === 'database').map((f) => f.path);
+  assert.deepEqual(db.sort(), ['migrations/001_wipe.up.sql', 'migrations/002_x.up.sql']);
+
+  fs.writeFileSync(path.join(repo, '.gitignore'), '.env*\n');
+  const after2 = auditWorkspace(repo).repos.flatMap((r) => r.findings);
+  assert.ok(!after2.some((f) => f.severity === 'P0' && f.category === 'security' && f.path === '.env'));
+});

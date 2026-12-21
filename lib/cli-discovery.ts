@@ -682,7 +682,8 @@ function runSubprocessText(
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   const text = `${res.stdout ?? ''}\n${res.stderr ?? ''}`.trim();
-  return { status: res.status, text };
+  // A timed-out or failed spawn reports an error with a null/0 status; never treat it as success.
+  return { status: res.error ? null : res.status, text };
 }
 
 async function runSubprocessTextAsync(
@@ -1048,13 +1049,17 @@ export function buildDispatchCommand(opts: {
     }
     case 'goose': {
       const args = ['run'];
-      if (sessionId) args.push('--resume', sessionId);
+      // `--resume` is a boolean switch; the session is selected separately.
+      if (sessionId) args.push('--resume', '--session-id', sessionId);
       else args.push('--no-session');
       args.push('--text', prompt);
-      const env = model
-        ? { ...process.env, GOOSE_MODE: mode === 'read-only' ? 'chat' : 'auto', GOOSE_MODEL: model }
-        : undefined;
-      return env ? { command: 'goose', args, env } : { command: 'goose', args };
+      // Always pin the mode so a read-only role never inherits a permissive GOOSE_MODE from the environment.
+      const env = {
+        ...process.env,
+        GOOSE_MODE: mode === 'read-only' ? 'chat' : 'auto',
+        ...(model ? { GOOSE_MODEL: model } : {}),
+      };
+      return { command: 'goose', args, env };
     }
     case 'cline': {
       const args = ['--mode', mode === 'read-only' ? 'plan' : 'act'];
@@ -1085,6 +1090,9 @@ export function buildDispatchCommand(opts: {
       };
     }
     default:
+      if (!path.isAbsolute(cli) && /[\\/]/.test(cli)) {
+        throw new Error(`Custom CLI "${cli}" must be a command on PATH or an absolute path, not a relative path`);
+      }
       return { command: cli, args: [prompt] };
   }
 }

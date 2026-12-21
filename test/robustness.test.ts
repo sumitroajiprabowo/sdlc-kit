@@ -8,7 +8,7 @@ import { after, test } from 'node:test';
 import { isSafeRelativeArtifact } from '../lib/check-run.js';
 import { resolveSpawnCommand } from '../lib/cli-discovery.js';
 import { readJsonFile, writeFileAtomic } from '../lib/fs-utils.js';
-import { DEFAULT_PACKAGE_ROOT } from '../lib/manifest.js';
+import { DEFAULT_PACKAGE_ROOT, loadManifest, MANIFEST_NAME } from '../lib/manifest.js';
 import { handleMcpMessage, startMcpServer } from '../lib/mcp-server.js';
 import { terminateChild } from '../lib/proc.js';
 import { setupRoleWorktree } from '../lib/run-engine.js';
@@ -111,7 +111,10 @@ test('MCP tools reject paths outside the workspace and wrongly typed arguments',
   const ctx = { cwd: repo, homeDir: makeTempDir('sdlc-scope-home-'), packageRoot: DEFAULT_PACKAGE_ROOT };
 
   const call = (name: string, args: Record<string, unknown>): { isError?: boolean; text: string } => {
-    const res = handleMcpMessage({ id: 1, method: 'tools/call', params: { name, arguments: args } }, ctx);
+    const res = handleMcpMessage(
+      { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } },
+      ctx,
+    );
     const result = res?.result as { content: Array<{ text: string }>; isError?: boolean };
     return { ...(result.isError ? { isError: true } : {}), text: result.content[0]?.text ?? '' };
   };
@@ -165,4 +168,34 @@ test('terminateChild escalates to SIGKILL when SIGTERM is ignored', {
   const exited = new Promise((resolve) => child.once('exit', (_code, signal) => resolve(signal)));
   terminateChild(child, 100);
   assert.equal(await exited, 'SIGKILL');
+});
+
+test('writeFileAtomic does not reuse a pre-planted predictable temp file', () => {
+  const dir = makeTempDir('sdlc-atomic-tmp-');
+  const target = path.join(dir, 'cfg.json');
+  const planted = path.join(dir, `.cfg.json.${process.pid}.tmp`);
+  fs.writeFileSync(planted, 'attacker');
+  writeFileAtomic(target, '{"ok":true}');
+  assert.deepEqual(readJsonFile(target), { ok: true });
+  assert.equal(fs.readFileSync(planted, 'utf8'), 'attacker');
+});
+
+test('loadManifest rejects corrupt JSON and ignores malformed ownership records', () => {
+  const home = makeTempDir('sdlc-manifest-');
+  fs.mkdirSync(path.join(home, '.sdlc-kit'), { recursive: true });
+  const file = path.join(home, MANIFEST_NAME);
+  fs.writeFileSync(file, '{"files":');
+  assert.throws(() => loadManifest(home), /Corrupt manifest/);
+
+  const good = path.join(home, 'a.md');
+  fs.writeFileSync(
+    file,
+    JSON.stringify({ version: 1, files: { [good]: 'h', [`${home}/x/../notes.md`]: 'h', rel: 'h', bad: 3 } }),
+  );
+  const m = loadManifest(home);
+  assert.deepEqual(Object.keys(m.files), [good]);
+  assert.equal(m.version, null);
+
+  fs.writeFileSync(file, JSON.stringify({ files: [] }));
+  assert.deepEqual(loadManifest(home).files, {});
 });

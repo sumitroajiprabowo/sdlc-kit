@@ -513,7 +513,13 @@ test('parseArgs supports short subcommands and CLI --detect-clis reports 12 agen
   assert.equal(parseArgs(['inspect']).inspect, true);
 
   const cliPath = path.join(DEFAULT_PACKAGE_ROOT, 'dist', 'bin', 'cli.js');
-  const out = execFileSync(process.execPath, [cliPath, '--detect-clis'], { encoding: 'utf8' });
+  const isoHome = fs.mkdtempSync(path.join(os.tmpdir(), 'sdlc-kit-detect-home-'));
+  after(() => fs.rmSync(isoHome, { recursive: true, force: true }));
+  const out = execFileSync(process.execPath, [cliPath, '--detect-clis'], {
+    encoding: 'utf8',
+    cwd: isoHome,
+    env: { ...process.env, HOME: isoHome, USERPROFILE: isoHome },
+  });
   const json = JSON.parse(out) as { clis: Array<DetectedCli & { modelOptions?: unknown[] }> };
   assert.equal(json.clis.length, 12);
   for (const id of ['copilot', 'gemini', 'aider', 'goose', 'cline', 'roo', 'plandex', 'amp']) {
@@ -799,4 +805,39 @@ test('auto preset never gives Amp a read-only role', () => {
   const mixed = build(['amp', 'claude']);
   assert.equal(mixed.reviewer?.cli, 'claude');
   assert.equal(mixed.security?.cli, 'claude');
+});
+
+test('runTeamSetup keeps unrelated top-level keys such as budget when rewriting', async () => {
+  const proj = makeTempDir('sdlc-kit-keep-budget-');
+  fs.mkdirSync(path.join(proj, '.sdlc'), { recursive: true });
+  fs.writeFileSync(
+    path.join(proj, '.sdlc', 'team.json'),
+    JSON.stringify({ version: 1, budget: { maxCostUsd: 1 }, roles: {} }),
+  );
+  const detected: DetectedCli[] = [
+    { id: 'claude', label: 'Claude Code', binary: 'claude', available: true, binaryPath: '/usr/bin/claude' },
+  ];
+  const answers = ['y', '0', 'my-agent', 'my-model', 'n', 'n', 'n', 'n', 'n', 'n', 'n', '1'];
+  let i = 0;
+  const res = await runTeamSetup({
+    cwd: proj,
+    homeDir: proj,
+    force: true,
+    detectClis: () => detected,
+    inspect: () => ({
+      mode: 'single-repo',
+      stacks: ['node'],
+      packageManager: 'npm',
+      commands: {},
+      profiles: [],
+      hasCi: false,
+      hasE2e: false,
+      docs: [],
+    }),
+    prompt: async () => answers[i++] ?? '',
+    write: () => {},
+  });
+  assert.equal(res.wrote, true);
+  const saved = JSON.parse(fs.readFileSync(path.join(proj, '.sdlc', 'team.json'), 'utf8'));
+  assert.deepEqual(saved.budget, { maxCostUsd: 1 });
 });

@@ -1182,8 +1182,8 @@ export async function executeShellCommand(rawLine: string, ctx: AppShellContext)
     }
     const roster = loadRoster(ctx.cwd, ctx.homeDir, [], undefined, ctx.cwd);
     const lead = roster?.get('tech-lead');
-    if (!lead?.cli) {
-      ctx.write('No tech-lead CLI configured. Run /team first.');
+    if (!lead?.cli || lead.enabled === false) {
+      ctx.write('No enabled tech-lead CLI configured. Run /team first.');
       return 'continue';
     }
     let spec: ReturnType<typeof buildDispatchCommand>;
@@ -1248,6 +1248,10 @@ export async function executeShellCommand(rawLine: string, ctx: AppShellContext)
   if (cmd === '/install') {
     try {
       const parsed = parseArgs(args);
+      if (parsed.help || parsed.version) {
+        ctx.write('Usage: /install [--claude|--codex|--antigravity|--all|--local|--project] [--dry-run] [--uninstall]');
+        return 'continue';
+      }
       const res = runInstall({
         homeDir: ctx.homeDir,
         cwd: ctx.cwd,

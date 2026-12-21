@@ -189,7 +189,7 @@ Run `sdlc` or `sdlc-kit` in any interactive terminal (or `sdlc-kit app` / `sdlc-
 | `--rerun-from <dir> <step>` | Reset a step and all transitive downstream dependents to `pending` (`--from <step>`, `--reason <text>`) |
 | `--check-paths <wt>` | Verify `git diff` in a worktree (or `role.repo` child repo) stays within owned `paths` (`--role <role>`, `--base <ref>`, optional `--repo <dir>`); enforces read-only (`0` changes) for `reviewer`/`security` with `paths: []` |
 | `--run-status <dir>` | Show orchestration DAG status, ready steps, `[DISSENT]` lines, and duration/token/cost totals |
-| `--workflow <name>` | Modifier for `--init-run`: select workflow (`feature`, `bugfix`, `hotfix`, or `.sdlc/workflows/<name>.json`) |
+| `--workflow <name>` | Modifier for `--init-run`: select workflow (`feature`, `bugfix`, `hotfix`, or a name defined in `.sdlc/workflows/<name>.json`) |
 | `--from <step>` / `--reason <text>` | Modifiers for `--rerun-from`: record send-back source and reason in `run.json` |
 | `--role <role>` / `--base <ref>` | Modifiers for `--check-paths`, `team` (single-role edit), and `--worktree-setup` / `--worktree-clean` (orphan modifiers error safely) |
 | `--no-orchestrator` | Skip installing `sdlc-orchestrator` (single-agent workflow only) |
@@ -387,8 +387,8 @@ Every installed file is recorded with a hash in `~/.sdlc-kit/manifest.json`. The
 | Skills | 2 | 175 | 2,715 |
 | Slash commands | 13 | 365 | 4,738 |
 | Subagents | 2 | 109 | 530 |
-| References | 12 | 0 | 9,900 |
-| **Total** | 29 | **648** | **17,883** |
+| References | 12 | 0 | 9,985 |
+| **Total** | 29 | **648** | **17,968** |
 
 About 3.6% of the kit loads up-front. A test fails if the up-front total grows past its budget. This is a size estimate, not a measured model bill. To confirm in a real session, in Claude Code run `/context` in a fresh session before and after `npx sdlc-kit --claude` and compare the "Skills" and "Slash commands" rows (only frontmatter loads up-front). Run `npx sdlc-kit --doctor` for a baseline audit.
 
@@ -400,7 +400,7 @@ npm run format                                                                  
 npm run typecheck
 node dist/bin/cli.js --help && node dist/bin/cli.js / | cat && node dist/bin/cli.js --inspect >/dev/null && node dist/bin/cli.js --doctor  # CLI smoke
 npm pack --dry-run                                                                               # package contents
-npm test                                                                                         # 13 hermetic suites in temp dirs
+npm test                                                                                         # 17 hermetic suites in temp dirs
 node dist/bin/cli.js --dry-run --all                                                             # preview install without writing
 ```
 
