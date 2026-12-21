@@ -108,11 +108,12 @@ async function main(): Promise<void> {
   }
 
   if (parsed.app || (rawArgs.length === 0 && isInteractiveTty())) {
-    await runAppShell({
+    const code = await runAppShell({
       cwd: process.cwd(),
       homeDir: os.homedir(),
       packageRoot: DEFAULT_PACKAGE_ROOT,
     });
+    if (code !== 0) process.exitCode = code;
     return;
   }
 

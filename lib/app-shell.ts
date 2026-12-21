@@ -60,6 +60,8 @@ export interface AppShellContext {
   bannerInfo: () => AppBannerInfo;
   input?: NodeJS.ReadStream;
   output?: NodeJS.WriteStream;
+  /** Answers wizard questions from the shell's own piped input (stdin can only be read once). */
+  prompt?: (question: string) => Promise<string>;
 }
 
 export interface AppShellOptions {
@@ -669,6 +671,22 @@ function resolveTaskDir(cwd: string, slugOrPath: string): string {
   return path.join(cwd, '.claude', 'tasks', slugOrPath);
 }
 
+/** Split a command line on whitespace, keeping "double" and 'single' quoted text together. */
+export function tokenizeArgs(line: string): string[] {
+  const out: string[] = [];
+  const re = /"([^"]*)"|'([^']*)'|(\S+)/g;
+  let m: RegExpExecArray | null = re.exec(line);
+  while (m !== null) {
+    out.push(m[1] ?? m[2] ?? m[3] ?? '');
+    m = re.exec(line);
+  }
+  return out;
+}
+
+/** Lines the shell prints when a command did not succeed; used to report a failing non-interactive session. */
+const FAILURE_LINE =
+  /^\s*(Error:|\[ERROR\]|Setup cancelled|Unknown command|Task directory not found|No (board\.md|log or report))/;
+
 /**
  * Execute a single slash command or user input inside the interactive app shell.
  */
@@ -681,7 +699,7 @@ export async function executeShellCommand(rawLine: string, ctx: AppShellContext)
     return 'continue';
   }
 
-  const parts = line.split(/\s+/);
+  const parts = tokenizeArgs(line);
   const cmd = (parts[0] ?? '').toLowerCase();
   const args = parts.slice(1);
 
@@ -863,6 +881,7 @@ export async function executeShellCommand(rawLine: string, ctx: AppShellContext)
         force: parsed.force,
         refresh: cmd === '/refresh',
         write: ctx.write,
+        ...(ctx.prompt ? { prompt: ctx.prompt } : {}),
       });
     } catch (err) {
       if (err instanceof SetupCancelledError) {
@@ -1300,15 +1319,21 @@ export async function executeShellCommand(rawLine: string, ctx: AppShellContext)
 
 /**
  * Launch the interactive `sdlc-kit` CLI cockpit (banner + live `/` slash command prompt).
+ * Resolves to the exit code: 1 when a non-interactive (piped) session ran a failing command, else 0.
  */
-export async function runAppShell(opts: AppShellOptions = {}): Promise<void> {
+export async function runAppShell(opts: AppShellOptions = {}): Promise<number> {
   const cwd = path.resolve(opts.cwd ?? process.cwd());
   const homeDir = opts.homeDir ?? os.homedir();
   const packageRoot = opts.packageRoot ?? DEFAULT_PACKAGE_ROOT;
-  const write = opts.write ?? ((line: string) => console.log(line));
+  const baseWrite = opts.write ?? ((line: string) => console.log(line));
   const input = opts.input ?? process.stdin;
   const output = opts.output ?? process.stdout;
   const commands = getAppSlashCommands(packageRoot);
+  let sessionFailed = false;
+  const write = (line: string): void => {
+    if (FAILURE_LINE.test(line)) sessionFailed = true;
+    baseWrite(line);
+  };
 
   const ctx: AppShellContext = {
     cwd,
@@ -1319,6 +1344,7 @@ export async function runAppShell(opts: AppShellOptions = {}): Promise<void> {
     input,
     output,
   };
+  const interactive = isInteractiveTty(input, output);
 
   const maxW = Math.min(96, Math.max(50, (output.columns ?? 80) - 2));
   write(renderAppBanner(ctx.bannerInfo(), Boolean(output.isTTY), maxW));
@@ -1338,6 +1364,7 @@ export async function runAppShell(opts: AppShellOptions = {}): Promise<void> {
   } catch {
     // ignore unreadable history
   }
+  const newHistory: string[] = [];
   let pipedLines: string[] | undefined;
 
   const nextLine =
@@ -1366,12 +1393,23 @@ export async function runAppShell(opts: AppShellOptions = {}): Promise<void> {
       return item === undefined ? null : item;
     });
 
+  if (!interactive) {
+    ctx.prompt = async (question: string): Promise<string> => {
+      const answer = await nextLine();
+      if (answer === null) throw new SetupCancelledError();
+      baseWrite(`${question}${answer}`);
+      return answer;
+    };
+  }
+
   while (true) {
     const raw = await nextLine();
     if (raw === null) break;
     const trimmed = raw.trim();
-    if (trimmed && history[history.length - 1] !== trimmed) {
+    // Only slash commands are remembered; free-text prompts may contain secrets.
+    if (trimmed.startsWith('/') && history[history.length - 1] !== trimmed) {
       history.push(trimmed);
+      newHistory.push(trimmed);
       if (history.length > 200) history.shift();
     }
     const action = await executeShellCommand(raw, ctx);
@@ -1379,13 +1417,26 @@ export async function runAppShell(opts: AppShellOptions = {}): Promise<void> {
   }
 
   try {
-    if (history.length > 0) {
+    if (newHistory.length > 0) {
+      // Merge with what other sessions saved meanwhile instead of overwriting it.
+      let onDisk: string[] = [];
+      try {
+        onDisk = fs
+          .readFileSync(historyPath, 'utf8')
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter(Boolean);
+      } catch {
+        // no history yet
+      }
+      const merged = [...onDisk, ...newHistory].filter((l, i, all) => all[i - 1] !== l);
       fs.mkdirSync(path.dirname(historyPath), { recursive: true });
-      fs.writeFileSync(historyPath, `${history.slice(-200).join('\n')}\n`, 'utf8');
+      fs.writeFileSync(historyPath, `${merged.slice(-200).join('\n')}\n`, { encoding: 'utf8', mode: 0o600 });
     }
   } catch {
     // ignore history write errors on read-only homes
   }
 
   write('Goodbye!');
+  return sessionFailed && !interactive ? 1 : 0;
 }

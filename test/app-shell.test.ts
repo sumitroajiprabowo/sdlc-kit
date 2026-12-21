@@ -13,6 +13,7 @@ import {
   readInteractiveLine,
   renderAppBanner,
   runAppShell,
+  tokenizeArgs,
 } from '../lib/app-shell.js';
 import { DEFAULT_PACKAGE_ROOT, parseArgs } from '../lib/installer.js';
 
@@ -314,4 +315,31 @@ test('readInteractiveLine resolves null and restores raw mode when input ends', 
   setImmediate(() => tty.raw.end());
   assert.equal(await p, null);
   assert.deepEqual(tty.rawCalls, [true, false]);
+});
+
+test('tokenizeArgs keeps quoted phrases together', () => {
+  assert.deepEqual(tokenizeArgs('/issues --search "foo bar" baz'), ['/issues', '--search', 'foo bar', 'baz']);
+  assert.deepEqual(tokenizeArgs("/x 'a b'  c"), ['/x', 'a b', 'c']);
+});
+
+test('runAppShell exits non-zero for a failing piped session and records only slash history', async () => {
+  const home = makeTempDir('sdlc-pipe-home-');
+  const proj = makeTempDir('sdlc-pipe-proj-');
+  fs.mkdirSync(path.join(home, '.sdlc-kit'), { recursive: true });
+  fs.writeFileSync(path.join(home, '.sdlc-kit', 'history'), '/old\n');
+  const script = ['hello world', '/check absent', '/exit'];
+  let idx = 0;
+  const out: string[] = [];
+  const code = await runAppShell({
+    cwd: proj,
+    homeDir: home,
+    packageRoot: DEFAULT_PACKAGE_ROOT,
+    write: (line) => out.push(line),
+    readLine: async () => script[idx++] ?? null,
+  });
+  assert.equal(code, 1);
+  const hist = fs.readFileSync(path.join(home, '.sdlc-kit', 'history'), 'utf8').split('\n');
+  assert.ok(hist.includes('/old'));
+  assert.ok(hist.includes('/check absent'));
+  assert.ok(!hist.includes('hello world'));
 });
