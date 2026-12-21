@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Doctor honors gitignore negation order (#87 B-M16).
 - Bare `--uninstall` also removes a local-only install (#86 B-L1).
 - QA/ship guidance now says to use `set -o pipefail` so `| tail` does not mask a failing gate (#97 E-M4).
+- Review/QA/ship commands inspect staged diffs and tracked sensitive files, the default-branch fallback in `/sdlc-review` now works, the orchestrator demo uses `/run <slug> --all`, and orchestrator references name artifacts by step id (#97 E-M5, E-M6, E-L5, E-L6).
 
 
 ## [0.17.0] - 2026-12-21
