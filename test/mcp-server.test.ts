@@ -26,7 +26,10 @@ test('handleMcpMessage supports initialize, ping, tools/list, and tools/call', (
   fs.writeFileSync(path.join(proj, 'go.mod'), 'module example.com/app\n');
   const ctx = { cwd: proj, homeDir: home, packageRoot: DEFAULT_PACKAGE_ROOT };
 
-  const init = handleMcpMessage({ jsonrpc: '2.0', id: 1, method: 'initialize' }, ctx);
+  const init = handleMcpMessage(
+    { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05', capabilities: {} } },
+    ctx,
+  );
   assert.equal(init?.id, 1);
   assert.equal((init?.result as { serverInfo?: { name?: string } } | undefined)?.serverInfo?.name, 'sdlc-kit');
 
@@ -66,7 +69,7 @@ test('handleMcpMessage supports initialize, ping, tools/list, and tools/call', (
     { jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'nope', arguments: {} } },
     ctx,
   );
-  assert.equal(unknownTool?.error?.code, -32601);
+  assert.equal(unknownTool?.error?.code, -32602);
 });
 
 test('CLI mcp stdio server handles newline JSON-RPC requests cleanly', () => {
@@ -74,7 +77,12 @@ test('CLI mcp stdio server handles newline JSON-RPC requests cleanly', () => {
   fs.writeFileSync(path.join(proj, 'package.json'), JSON.stringify({ name: 'demo', scripts: { test: 'node -v' } }));
   const cliPath = path.join(DEFAULT_PACKAGE_ROOT, 'dist', 'bin', 'cli.js');
   const input = `${[
-    JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize' }),
+    JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: { protocolVersion: '2024-11-05', capabilities: {} },
+    }),
     JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'sdlc_inspect', arguments: {} } }),
   ].join('\n')}\n`;
 
@@ -232,4 +240,34 @@ test('handleMcpMessage rejects wrong JSON-RPC version, bad ids and non-object to
   );
   assert.equal(numArgs?.error?.code, -32602);
   assert.equal(handleMcpMessage({ jsonrpc: '2.0', id: 3, method: 'ping' }, ctx)?.error, undefined);
+});
+
+test('handleMcpMessage gates requests until initialize and validates its params', () => {
+  const ctx = {
+    cwd: makeTempDir('sdlc-mcp-gate-'),
+    homeDir: makeTempDir('sdlc-mcp-gate-home-'),
+    packageRoot: DEFAULT_PACKAGE_ROOT,
+    session: { initialized: false },
+  };
+  const early = handleMcpMessage({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, ctx);
+  assert.equal(early?.error?.code, -32002);
+  assert.ok(handleMcpMessage({ jsonrpc: '2.0', id: 2, method: 'ping' }, ctx)?.result);
+  assert.equal(handleMcpMessage({ jsonrpc: '2.0', id: 3, method: 'initialize' }, ctx)?.error?.code, -32602);
+  assert.equal(ctx.session.initialized, false);
+  const ok = handleMcpMessage(
+    {
+      jsonrpc: '2.0',
+      id: 4,
+      method: 'initialize',
+      params: { protocolVersion: '2024-11-05', capabilities: {} },
+    },
+    ctx,
+  );
+  assert.ok(ok?.result);
+  assert.ok(handleMcpMessage({ jsonrpc: '2.0', id: 5, method: 'tools/list' }, ctx)?.result);
+  const unknown = handleMcpMessage(
+    { jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'nope', arguments: {} } },
+    ctx,
+  );
+  assert.equal(unknown?.error?.code, -32602);
 });

@@ -42,6 +42,8 @@ export interface McpServerContext {
   cwd: string;
   homeDir: string;
   packageRoot: string;
+  /** Connection state. When present, requests other than initialize/ping are rejected until initialize succeeds. */
+  session?: { initialized: boolean };
 }
 
 export const MCP_TOOLS: readonly McpToolDefinition[] = [
@@ -352,6 +354,15 @@ export function handleMcpMessage(msg: JsonRpcRequest, ctx: McpServerContext): Js
   }
 
   if (msg.method === 'initialize') {
+    const p = msg.params;
+    if (!p || typeof p.protocolVersion !== 'string' || !p.capabilities || typeof p.capabilities !== 'object') {
+      return {
+        jsonrpc: '2.0',
+        id,
+        error: { code: -32602, message: 'Invalid params: protocolVersion and capabilities are required' },
+      };
+    }
+    if (ctx.session) ctx.session.initialized = true;
     return {
       jsonrpc: '2.0',
       id,
@@ -365,6 +376,10 @@ export function handleMcpMessage(msg: JsonRpcRequest, ctx: McpServerContext): Js
 
   if (msg.method === 'ping') {
     return { jsonrpc: '2.0', id, result: {} };
+  }
+
+  if (ctx.session && !ctx.session.initialized) {
+    return { jsonrpc: '2.0', id, error: { code: -32002, message: 'Server not initialized' } };
   }
 
   if (msg.method === 'tools/list') {
@@ -384,7 +399,7 @@ export function handleMcpMessage(msg: JsonRpcRequest, ctx: McpServerContext): Js
     try {
       const out = callMcpTool(name, args, ctx);
       if (!out) {
-        return { jsonrpc: '2.0', id, error: { code: -32601, message: `Unknown tool: ${name}` } };
+        return { jsonrpc: '2.0', id, error: { code: -32602, message: `Unknown tool: ${name}` } };
       }
       return { jsonrpc: '2.0', id, result: out };
     } catch (err) {
@@ -418,14 +433,30 @@ export function startMcpServer(
     cwd: path.resolve(opts.cwd ?? process.cwd()),
     homeDir: opts.homeDir ?? os.homedir(),
     packageRoot: opts.packageRoot ?? DEFAULT_PACKAGE_ROOT,
+    session: { initialized: false },
   };
   const input = opts.input ?? process.stdin;
   const output = opts.output ?? process.stdout;
 
   return new Promise((resolve) => {
     let buffer: Buffer = Buffer.alloc(0);
+    let finished = false;
+    const finish = (): void => {
+      if (finished) return;
+      processJsonText(buffer.toString('utf8'));
+      finished = true;
+      resolve();
+    };
+    // Honor backpressure: stop reading until the writable drains.
+    const send = (text: string): void => {
+      if (finished) return;
+      if (output.write(text) === false) {
+        input.pause();
+        output.once('drain', () => input.resume());
+      }
+    };
     const writeError = (id: string | number | null, code: number, message: string): void => {
-      output.write(`${JSON.stringify({ jsonrpc: '2.0', id, error: { code, message } })}\n`);
+      send(`${JSON.stringify({ jsonrpc: '2.0', id, error: { code, message } })}\n`);
     };
 
     const processJsonText = (raw: string): void => {
@@ -445,7 +476,7 @@ export function startMcpServer(
       try {
         const resp = handleMcpMessage(msg, ctx);
         if (resp) {
-          output.write(`${JSON.stringify(resp)}\n`);
+          send(`${JSON.stringify(resp)}\n`);
         }
       } catch (err) {
         writeError(msg.id ?? null, -32603, `Internal error: ${err instanceof Error ? err.message : String(err)}`);
@@ -491,9 +522,8 @@ export function startMcpServer(
       buffer = Buffer.concat([buffer, typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk]);
       drain();
     });
-    input.on('end', () => {
-      processJsonText(buffer.toString('utf8'));
-      resolve();
-    });
+    input.on('end', finish);
+    input.on('close', finish);
+    input.on('error', finish);
   });
 }
