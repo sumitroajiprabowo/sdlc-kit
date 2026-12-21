@@ -399,6 +399,9 @@ export function handleMcpMessage(msg: JsonRpcRequest, ctx: McpServerContext): Js
   return { jsonrpc: '2.0', id, error: { code: -32601, message: `Method not found: ${msg.method}` } };
 }
 
+/** Largest accepted JSON-RPC frame (bytes); larger input is rejected instead of buffered without bound. */
+const MAX_FRAME_BYTES = 8 * 1024 * 1024;
+
 /**
  * Start the stdio MCP server (accepts both newline-delimited JSON and `Content-Length:` framed JSON-RPC 2.0).
  */
@@ -457,15 +460,26 @@ export function startMcpServer(
           if (headerEnd === -1) break;
           const header = buffer.subarray(0, headerEnd).toString('latin1');
           const lenMatch = /Content-Length:\s*(\d+)/i.exec(header);
-          const len = lenMatch?.[1] ? Number.parseInt(lenMatch[1], 10) : 0;
+          const len = lenMatch?.[1] ? Number.parseInt(lenMatch[1], 10) : -1;
           const bodyStart = headerEnd + 4;
+          if (len < 0 || len > MAX_FRAME_BYTES) {
+            writeError(null, -32600, len < 0 ? 'Invalid Content-Length header' : 'Frame too large');
+            buffer = buffer.subarray(len < 0 ? bodyStart : buffer.length);
+            continue;
+          }
           if (buffer.length < bodyStart + len) break;
           const body = buffer.subarray(bodyStart, bodyStart + len).toString('utf8');
           buffer = buffer.subarray(bodyStart + len);
           processJsonText(body);
         } else {
           const nl = buffer.indexOf('\n');
-          if (nl === -1) break;
+          if (nl === -1) {
+            if (buffer.length > MAX_FRAME_BYTES) {
+              writeError(null, -32600, 'Frame too large');
+              buffer = Buffer.alloc(0);
+            }
+            break;
+          }
           const line = buffer.subarray(0, nl).toString('utf8');
           buffer = buffer.subarray(nl + 1);
           processJsonText(line);

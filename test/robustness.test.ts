@@ -199,3 +199,25 @@ test('loadManifest rejects corrupt JSON and ignores malformed ownership records'
   fs.writeFileSync(file, JSON.stringify({ files: [] }));
   assert.deepEqual(loadManifest(home).files, {});
 });
+
+test('MCP stdio rejects oversized and malformed Content-Length frames and keeps serving', async () => {
+  const proj = makeTempDir('sdlc-bigframe-');
+  const input = new PassThrough();
+  const output = new PassThrough();
+  let out = '';
+  output.on('data', (d: Buffer) => {
+    out += d.toString('utf8');
+  });
+  const done = startMcpServer({ cwd: proj, homeDir: proj, input, output });
+  input.write('Content-Length: 999999999\r\n\r\n');
+  input.write('Content-Length: abc\r\n\r\n{"jsonrpc":"2.0","id":9,"method":"ping"}\n');
+  input.end();
+  await done;
+  const replies = out
+    .trim()
+    .split('\n')
+    .map((l) => JSON.parse(l));
+  assert.equal(replies[0].error.code, -32600);
+  assert.equal(replies[1].error.code, -32600);
+  assert.equal(replies.at(-1).id, 9);
+});
