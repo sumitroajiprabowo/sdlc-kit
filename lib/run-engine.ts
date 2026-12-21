@@ -553,13 +553,6 @@ function matchesOwnedPrefix(file: string, prefixRaw: string): boolean {
   return file === prefix || file.startsWith(`${prefix}/`);
 }
 
-function unquoteGitPath(p: string): string {
-  if (p.length >= 2 && p.startsWith('"') && p.endsWith('"')) {
-    return p.slice(1, -1).replace(/\\(["\\])/g, '$1');
-  }
-  return p;
-}
-
 /**
  * Resolve a role's target git directory when running in a multi-repo umbrella workspace.
  */
@@ -582,28 +575,29 @@ export function verifyOwnedPaths(
     throw new Error(`Invalid baseRef "${opts.baseRef}"`);
   }
   const files = new Set<string>();
-  const statusOut = execFileSync('git', ['-c', 'core.quotepath=false', 'status', '--porcelain', '-uall'], {
+  const statusOut = execFileSync('git', ['status', '--porcelain', '-z', '-uall'], {
     cwd: worktreeDir,
     encoding: 'utf8',
   });
-  for (const raw of statusOut.split(/\r?\n/)) {
-    if (!raw.trim()) continue;
-    const entry = raw.slice(3).trim();
-    const target = entry.includes(' -> ') ? (entry.split(' -> ').pop() ?? '').trim() : entry;
-    if (target) files.add(normalizePath(unquoteGitPath(target)));
+  // NUL-delimited: "XY path" entries; renames/copies carry the source path as the next field.
+  const fields = statusOut.split('\0');
+  for (let i = 0; i < fields.length; i++) {
+    const raw = fields[i] ?? '';
+    if (raw.length < 4) continue;
+    const code = raw.slice(0, 2);
+    files.add(normalizePath(raw.slice(3)));
+    if (/[RC]/.test(code)) {
+      const from = fields[++i];
+      if (from) files.add(normalizePath(from));
+    }
   }
   if (opts.baseRef) {
-    const diffOut = execFileSync(
-      'git',
-      ['-c', 'core.quotepath=false', 'diff', '--name-only', `${opts.baseRef}...HEAD`],
-      {
-        cwd: worktreeDir,
-        encoding: 'utf8',
-      },
-    );
-    for (const raw of diffOut.split(/\r?\n/)) {
-      const trimmed = raw.trim();
-      if (trimmed) files.add(normalizePath(unquoteGitPath(trimmed)));
+    const diffOut = execFileSync('git', ['diff', '--name-only', '--no-renames', '-z', `${opts.baseRef}...HEAD`], {
+      cwd: worktreeDir,
+      encoding: 'utf8',
+    });
+    for (const raw of diffOut.split('\0')) {
+      if (raw) files.add(normalizePath(raw));
     }
   }
 
@@ -1074,12 +1068,67 @@ export function setupRoleWorktree(
   const worktreeDir = path.resolve(repoDir, '..', `${repoName}-${roleName}`);
 
   if (fs.existsSync(worktreeDir)) {
-    return { worktreeDir, repoDir, branch, created: false };
+    const reg = assertManagedWorktree(repoDir, worktreeDir);
+    if (!reg) throw new Error(`${worktreeDir} has a detached HEAD; refusing to reuse it`);
+    return { worktreeDir, repoDir, branch: reg, created: false };
   }
 
   const args = ['worktree', 'add', worktreeDir, '-b', branch, ...(opts.baseRef ? [opts.baseRef] : [])];
   execFileSync('git', args, { cwd: repoDir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
   return { worktreeDir, repoDir, branch, created: true };
+}
+
+function canonical(p: string): string {
+  try {
+    return fs.realpathSync(p);
+  } catch {
+    return path.resolve(p);
+  }
+}
+
+/** Worktrees registered in `repoDir`'s git metadata: canonical path → short branch name ('' if detached). */
+function registeredWorktrees(repoDir: string): Map<string, string> {
+  const out = execFileSync('git', ['worktree', 'list', '--porcelain'], {
+    cwd: repoDir,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const map = new Map<string, string>();
+  let cur: string | null = null;
+  for (const line of out.split(/\r?\n/)) {
+    if (line.startsWith('worktree ')) {
+      cur = canonical(line.slice('worktree '.length));
+      map.set(cur, '');
+    } else if (line.startsWith('branch ') && cur) {
+      map.set(cur, line.slice('branch '.length).replace(/^refs\/heads\//, ''));
+    }
+  }
+  return map;
+}
+
+/** Throws unless `worktreeDir` is a real (non-symlink) linked worktree of `repoDir`; returns its branch ('' if detached). */
+function assertManagedWorktree(repoDir: string, worktreeDir: string): string {
+  const fail = (why: string): never => {
+    throw new Error(`${worktreeDir} is not a git worktree of ${repoDir} (${why}); refusing to use it`);
+  };
+  if (fs.lstatSync(worktreeDir).isSymbolicLink()) return fail('symlink');
+  const real = canonical(worktreeDir);
+  if (real === canonical(repoDir)) return fail('main checkout');
+  const branch = registeredWorktrees(repoDir).get(real);
+  if (branch === undefined) return fail('not registered');
+  const common = (dir: string) =>
+    canonical(
+      path.resolve(
+        dir,
+        execFileSync('git', ['rev-parse', '--git-common-dir'], {
+          cwd: dir,
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'pipe'],
+        }).trim(),
+      ),
+    );
+  if (common(worktreeDir) !== common(repoDir)) return fail('different repository');
+  return branch;
 }
 
 /**
@@ -1090,7 +1139,9 @@ export function cleanRoleWorktrees(
   roles: string[],
   opts: { homeDir?: string; cwd?: string; repo?: string } = {},
 ): { removed: string[] } {
-  const roster = loadRoster(targetDir, opts.homeDir ?? os.homedir(), [], undefined, opts.cwd ?? targetDir);
+  const rosterErrors: string[] = [];
+  const roster = loadRoster(targetDir, opts.homeDir ?? os.homedir(), rosterErrors, undefined, opts.cwd ?? targetDir);
+  if (rosterErrors.length > 0) throw new Error(rosterErrors.join('; '));
   if (opts.repo !== undefined) assertTargetRepo(targetDir, opts.repo);
   const removed: string[] = [];
   const failed: string[] = [];
@@ -1101,7 +1152,14 @@ export function cleanRoleWorktrees(
     const worktreeDir = path.resolve(repoDir, '..', `${path.basename(repoDir)}-${roleName}`);
     if (!fs.existsSync(worktreeDir)) continue;
     try {
-      execFileSync('git', ['worktree', 'remove', '--force', worktreeDir], {
+      assertManagedWorktree(repoDir, worktreeDir);
+      const dirty = execFileSync('git', ['status', '--porcelain', '-uall'], {
+        cwd: worktreeDir,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      }).trim();
+      if (dirty) throw new Error('worktree has uncommitted changes; commit, stash or discard them first');
+      execFileSync('git', ['worktree', 'remove', worktreeDir], {
         cwd: repoDir,
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'pipe'],
