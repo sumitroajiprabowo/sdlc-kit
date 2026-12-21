@@ -1644,6 +1644,21 @@ async function runStepClaimed(
   if (!cli) {
     throw new Error(`No CLI configured for role "${resolvedRole}" in team.json`);
   }
+  if (roleCfg.enabled === false || (state.skipRoles ?? []).includes(resolvedRole)) {
+    throw new Error(
+      `Role "${resolvedRole}" is disabled or skipped for this run; refusing to dispatch step "${stepId}"`,
+    );
+  }
+  if (
+    step.role &&
+    step.role !== 'owner' &&
+    step.role !== 'panel' &&
+    isReadOnlyRole(step.role) !== isReadOnlyRole(resolvedRole)
+  ) {
+    throw new Error(
+      `Step "${stepId}" is a ${isReadOnlyRole(step.role) ? 'read-only' : 'write'} step; role "${resolvedRole}" cannot replace "${step.role}"`,
+    );
+  }
 
   const preRunState = readRunState(taskDir);
   const existingSession = preRunState.sessions?.[resolvedRole]?.id;

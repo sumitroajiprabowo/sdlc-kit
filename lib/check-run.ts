@@ -134,8 +134,8 @@ export function findSeparationViolations(roster: Map<string, RosterRole>): strin
   const writeRoles: Array<{ role: string; cli: string; model: string }> = [];
   for (const [role, cfg] of roster.entries()) {
     if (NON_WRITE_ROLES.has(role) || cfg.enabled === false) continue;
-    if (typeof cfg.cli === 'string' && cfg.cli.trim() && typeof cfg.model === 'string' && cfg.model.trim()) {
-      writeRoles.push({ role, cli: cfg.cli.trim(), model: cfg.model.trim() });
+    if (typeof cfg.cli === 'string' && cfg.cli.trim()) {
+      writeRoles.push({ role, cli: cfg.cli.trim(), model: typeof cfg.model === 'string' ? cfg.model.trim() : '' });
     }
   }
 
@@ -143,15 +143,14 @@ export function findSeparationViolations(roster: Map<string, RosterRole>): strin
   for (const reviewRole of READ_ONLY_ROLES) {
     const cfg = roster.get(reviewRole);
     if (!cfg || cfg.enabled === false) continue;
-    if (typeof cfg.cli !== 'string' || !cfg.cli.trim() || typeof cfg.model !== 'string' || !cfg.model.trim()) {
-      continue;
-    }
+    if (typeof cfg.cli !== 'string' || !cfg.cli.trim()) continue;
     const cli = cfg.cli.trim();
-    const model = cfg.model.trim();
+    const model = typeof cfg.model === 'string' ? cfg.model.trim() : '';
     for (const writer of writeRoles) {
-      if (writer.cli === cli && writer.model === model) {
+      // An unspecified model means the CLI default, so treat it as possibly identical (conservative).
+      if (writer.cli === cli && (writer.model === model || !writer.model || !model)) {
         violations.push(
-          `separation of duties: "${reviewRole}" shares ${cli}/${model} with write role "${writer.role}" (give "${reviewRole}" a different CLI or model in team.json, e.g. sdlc-kit team --role ${reviewRole})`,
+          `separation of duties: "${reviewRole}" shares ${cli}/${model || 'default'} with write role "${writer.role}" (give "${reviewRole}" a different CLI or model in team.json, e.g. sdlc-kit team --role ${reviewRole})`,
         );
       }
     }

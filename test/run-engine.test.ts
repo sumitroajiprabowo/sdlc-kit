@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
-import { checkRun } from '../lib/check-run.js';
+import { checkRun, findSeparationViolations } from '../lib/check-run.js';
 import { parseArgs } from '../lib/installer.js';
 import { DEFAULT_PACKAGE_ROOT } from '../lib/manifest.js';
 import { runProcess } from '../lib/proc.js';
@@ -1708,4 +1708,26 @@ test('cleanRoleWorktrees surfaces roster errors instead of cleaning nothing', ()
   fs.mkdirSync(path.join(repo, '.sdlc'), { recursive: true });
   fs.writeFileSync(path.join(repo, '.sdlc/team.json'), '{ not json');
   assert.throws(() => cleanRoleWorktrees(repo, ['backend'], { homeDir: repo, cwd: repo }));
+});
+
+test('dispatch rejects disabled roles and read-only/write step role swaps', async () => {
+  const { taskDir } = writeTask([{ id: 'rev', type: 'agent', role: 'reviewer' }], {
+    reviewer: { cli: 'claude', model: 'opus', enabled: true },
+    backend: { cli: 'codex', model: 'gpt', enabled: true },
+    qa: { cli: 'claude', model: 'sonnet', enabled: false },
+  });
+  const base = {
+    asyncRunner: async () => okRun(),
+    rosterPath: path.join(taskDir, '..', '..', '..', '.sdlc', 'team.json'),
+  };
+  await assert.rejects(() => runStepAsync(taskDir, 'rev', { ...base, role: 'backend', force: true }), /cannot replace/);
+  await assert.rejects(() => runStepAsync(taskDir, 'rev', { ...base, role: 'qa', force: true }), /disabled or skipped/);
+});
+
+test('separation of duties treats an unspecified model as the CLI default', () => {
+  const roster = new Map([
+    ['backend', { cli: 'codex', enabled: true }],
+    ['reviewer', { cli: 'codex', enabled: true }],
+  ]);
+  assert.equal(findSeparationViolations(roster).length, 1);
 });

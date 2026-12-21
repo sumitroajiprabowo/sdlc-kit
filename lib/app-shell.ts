@@ -1182,8 +1182,8 @@ export async function executeShellCommand(rawLine: string, ctx: AppShellContext)
     }
     const roster = loadRoster(ctx.cwd, ctx.homeDir, [], undefined, ctx.cwd);
     const lead = roster?.get('tech-lead');
-    if (!lead?.cli) {
-      ctx.write('No tech-lead CLI configured. Run /team first.');
+    if (!lead?.cli || lead.enabled === false) {
+      ctx.write('No enabled tech-lead CLI configured. Run /team first.');
       return 'continue';
     }
     let spec: ReturnType<typeof buildDispatchCommand>;
