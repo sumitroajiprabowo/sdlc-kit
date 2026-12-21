@@ -255,8 +255,17 @@ export function runDoctor(
   if (fs.existsSync(path.join(cwd, '.git'))) {
     const giPath = path.join(cwd, '.gitignore');
     const gi = fs.existsSync(giPath) ? fs.readFileSync(giPath, 'utf8') : '';
-    const giLines = new Set(gi.split(/\r?\n/).map((l) => l.trim()));
-    const missing = PROJECT_GITIGNORE_ENTRIES.filter((e) => !giLines.has(e));
+    const giLines = gi.split(/\r?\n/).map((l) => l.trim());
+    // Later lines win: an entry only counts when no subsequent `!entry` re-includes it.
+    const effective = (e: string): boolean => {
+      let ignored = false;
+      for (const l of giLines) {
+        if (l === e) ignored = true;
+        else if (l === `!${e}`) ignored = false;
+      }
+      return ignored;
+    };
+    const missing = PROJECT_GITIGNORE_ENTRIES.filter((e) => !effective(e));
     if (missing.length > 0) {
       add('WARN', 'project-gitignore', `.gitignore is missing ${missing.join(', ')} (run --project to add safely)`);
     } else {
