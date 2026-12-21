@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `run-engine`: a stale `run.lock` takeover verifies the moved lock still matches what was seen stale, so a live owner's fresh lock is never discarded.
+- `run-engine`: a direct `--run-step` retry folds the failed attempt's spend into the run total instead of overwriting it.
+- `run-engine`: `--run-all` no longer schedules a step that already holds a fresh claim.
+- `run-engine`: worker logs, reports and board entries are written only under a verified claim, so a superseded worker leaves nothing behind.
+- `check-run`: strikes are counted per attempt; `--rerun-from` writes a `# rerun:` marker to `board.md` that restarts the count.
+- `run-engine`: a rejected `--role` override is refused before artifact baselines are refreshed.
+- cockpit: Backspace removes a whole emoji instead of half of a surrogate pair, and `/ask` is stored in history without its free-text argument.
+
 - Review hardening: MCP bounds unterminated headers and oversized newline frames; piped `[FAILED]`/`[BLOCKED-*]` results exit non-zero; history file is re-chmodded to 0600; `--prepare-step` rejects `--dry-run`; `--search` accepts values like `-label:x`.
 - Uninstall keeps the statusline script while a preserved `statusLine` setting still runs it, and legacy statusline migration no longer redirects to an unmanaged script.
 - `join: any_success` no longer runs early when one branch is skipped and another is still pending; a blocked step makes a re-run report `failed` instead of `idle`.
