@@ -630,8 +630,12 @@ export async function readInteractiveLine(opts: {
 
       if (key?.name === 'backspace') {
         if (state.cursor > 0) {
-          state.buffer = state.buffer.slice(0, state.cursor - 1) + state.buffer.slice(state.cursor);
-          state.cursor -= 1;
+          // Step back one code point so an emoji's surrogate pair is never split.
+          const before = state.buffer.charCodeAt(state.cursor - 1);
+          const high = state.cursor > 1 ? state.buffer.charCodeAt(state.cursor - 2) : 0;
+          const pair = before >= 0xdc00 && before <= 0xdfff && high >= 0xd800 && high <= 0xdbff ? 2 : 1;
+          state.buffer = state.buffer.slice(0, state.cursor - pair) + state.buffer.slice(state.cursor);
+          state.cursor -= pair;
           state.selectedIndex = 0;
           draw();
         }
@@ -685,7 +689,7 @@ export function tokenizeArgs(line: string): string[] {
 
 /** Lines the shell prints when a command did not succeed; used to report a failing non-interactive session. */
 const FAILURE_LINE =
-  /^\s*(Error:|\[ERROR\]|Setup cancelled|Unknown command|Task directory not found|No (board\.md|log or report))/;
+  /^\s*(Error:|\[ERROR\]|Setup cancelled|Unknown command|Task directory not found|No (board\.md|log or report)|\[(FAILED|BLOCKED[A-Z-]*)\])/;
 
 /**
  * Execute a single slash command or user input inside the interactive app shell.
@@ -1407,9 +1411,11 @@ export async function runAppShell(opts: AppShellOptions = {}): Promise<number> {
     if (raw === null) break;
     const trimmed = raw.trim();
     // Only slash commands are remembered; free-text prompts may contain secrets.
-    if (trimmed.startsWith('/') && history[history.length - 1] !== trimmed) {
-      history.push(trimmed);
-      newHistory.push(trimmed);
+    // `/ask` keeps only the command name: its argument is free text.
+    const remembered = /^\/ask(\s|$)/i.test(trimmed) ? '/ask' : trimmed;
+    if (trimmed.startsWith('/') && history[history.length - 1] !== remembered) {
+      history.push(remembered);
+      newHistory.push(remembered);
       if (history.length > 200) history.shift();
     }
     const action = await executeShellCommand(raw, ctx);
@@ -1432,6 +1438,7 @@ export async function runAppShell(opts: AppShellOptions = {}): Promise<number> {
       const merged = [...onDisk, ...newHistory].filter((l, i, all) => all[i - 1] !== l);
       fs.mkdirSync(path.dirname(historyPath), { recursive: true });
       fs.writeFileSync(historyPath, `${merged.slice(-200).join('\n')}\n`, { encoding: 'utf8', mode: 0o600 });
+      fs.chmodSync(historyPath, 0o600);
     }
   } catch {
     // ignore history write errors on read-only homes

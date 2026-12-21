@@ -488,7 +488,13 @@ export function startMcpServer(
       while (buffer.length > 0) {
         if (buffer.subarray(0, 15).toString('latin1') === 'Content-Length:') {
           const headerEnd = buffer.indexOf('\r\n\r\n');
-          if (headerEnd === -1) break;
+          if (headerEnd === -1) {
+            if (buffer.length > MAX_FRAME_BYTES) {
+              writeError(null, -32600, 'Frame too large');
+              buffer = Buffer.alloc(0);
+            }
+            break;
+          }
           const header = buffer.subarray(0, headerEnd).toString('latin1');
           const lenMatch = /Content-Length:\s*(\d+)/i.exec(header);
           const len = lenMatch?.[1] ? Number.parseInt(lenMatch[1], 10) : -1;
@@ -510,6 +516,11 @@ export function startMcpServer(
               buffer = Buffer.alloc(0);
             }
             break;
+          }
+          if (nl > MAX_FRAME_BYTES) {
+            writeError(null, -32600, 'Frame too large');
+            buffer = buffer.subarray(nl + 1);
+            continue;
           }
           const line = buffer.subarray(0, nl).toString('utf8');
           buffer = buffer.subarray(nl + 1);

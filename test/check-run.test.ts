@@ -728,6 +728,31 @@ test('checkRun invalidates a report when two strikes are recorded for the same s
     `expected report invalidation error for 2 strikes in one report, got: ${JSON.stringify(sameReport.errors)}`,
   );
 
+  // A rerun marker starts a new attempt: one strike before and one after is not two strikes in one report
+  fs.writeFileSync(
+    path.join(taskDir, 'board.md'),
+    '[design] backend → all: BLOCKER missing spec (strike: unknown TYPE)\n' +
+      '# rerun: design\n' +
+      '[design] backend → frontend: CONTRACT v2 (strike: rerouted)\n',
+  );
+  const afterRerun = checkRun(taskDir, { homeDir: home });
+  assert.equal(
+    afterRerun.errors.some((e) => /invalid after 2 strikes/.test(e)),
+    false,
+  );
+
+  // Two strikes, then a rerun marker: the earlier invalidation no longer blocks the rerun
+  fs.writeFileSync(
+    path.join(taskDir, 'board.md'),
+    '[design] backend → all: BLOCKER missing spec (strike: unknown TYPE)\n' +
+      '[design] backend → frontend: CONTRACT v2 (strike: rerouted)\n' +
+      '# rerun: design\n',
+  );
+  assert.equal(
+    checkRun(taskDir, { homeDir: home }).errors.some((e) => /invalid after 2 strikes/.test(e)),
+    false,
+  );
+
   // Two strikes across different reports (different senders) remain warnings/strikes without invalidating either report
   fs.writeFileSync(
     path.join(taskDir, 'board.md'),

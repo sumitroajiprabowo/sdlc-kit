@@ -98,10 +98,60 @@ function sleepSync(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
+/** Whether the `pid-random` owner token names a process that is still running (unparsable tokens count as dead). */
+function ownerAlive(token: string): boolean {
+  const pid = Number.parseInt(token, 10);
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+/**
+ * Remove a lock seen as stale. Takers are serialized by a short-lived mutex and re-verify the lock (mtime and
+ * content) under it, so the only thing ever unlinked is the exact dead lock that was observed.
+ */
+function takeOverStaleLock(lockPath: string, takeoverPath: string, seen: fs.Stats, owner: string): void {
+  try {
+    const held = fs.readFileSync(takeoverPath, 'utf8');
+    const age = Date.now() - fs.statSync(takeoverPath).mtimeMs;
+    // An empty file is a taker between create and write: give it time before judging it dead.
+    if (age > 10_000 || (held !== '' && !ownerAlive(held))) fs.rmSync(takeoverPath, { force: true }); // crashed taker
+  } catch {
+    // no mutex yet
+  }
+  try {
+    fs.writeFileSync(takeoverPath, owner, { flag: 'wx' });
+  } catch {
+    return; // another contender is taking over
+  }
+  try {
+    const observed = fs.readFileSync(lockPath, 'utf8');
+    // A live pid may just be slow, but a lock held for 10 minutes is a reused pid, not a short section.
+    if (ownerAlive(observed) && Date.now() - seen.mtimeMs < 600_000) return;
+    const now = fs.statSync(lockPath);
+    if (now.mtimeMs === seen.mtimeMs && now.ino === seen.ino) {
+      if (fs.readFileSync(lockPath, 'utf8') === observed) fs.rmSync(lockPath, { force: true });
+    }
+  } catch {
+    // lock vanished meanwhile
+  } finally {
+    try {
+      if (fs.readFileSync(takeoverPath, 'utf8') === owner) fs.rmSync(takeoverPath, { force: true });
+    } catch {
+      // already gone
+    }
+  }
+}
+
 /** Take the per-run mutation lock (`run.lock`, O_EXCL). Only ever held across short synchronous sections. */
 function lockRun(taskDir: string): () => void {
   const lockPath = path.join(taskDir, 'run.lock');
   if (heldRunLocks.has(lockPath)) return () => {};
+  const takeoverPath = `${lockPath}.takeover`;
   const owner = `${process.pid}-${Math.random().toString(36).slice(2, 10)}`;
   const deadline = Date.now() + 10_000;
   for (;;) {
@@ -113,13 +163,8 @@ function lockRun(taskDir: string): () => void {
     }
     if (Date.now() > deadline) throw new Error(`Timed out waiting for run lock ${lockPath}`);
     try {
-      // Stale takeover: rename is atomic, so only one contender can move the dead lock aside.
-      if (Date.now() - fs.statSync(lockPath).mtimeMs > 30_000) {
-        const aside = `${lockPath}.stale-${owner}`;
-        fs.renameSync(lockPath, aside);
-        fs.rmSync(aside, { force: true });
-        continue;
-      }
+      const seen = fs.statSync(lockPath);
+      if (Date.now() - seen.mtimeMs > 30_000) takeOverStaleLock(lockPath, takeoverPath, seen, owner);
     } catch {
       // lock vanished or was taken over meanwhile; retry
     }
@@ -184,6 +229,37 @@ function releaseClaim(taskDir: string, stepId: string, token: string): void {
 function claimIsCurrent(taskDir: string, stepId: string, token: string): boolean {
   if (!token) return true;
   return readRunState(taskDir).steps[stepId]?.claim?.id === token;
+}
+
+/** Reject a role that cannot run the step (no CLI, disabled/skipped, or read-only vs write mismatch). */
+function assertRoleDispatchable(
+  stepId: string,
+  step: { role?: string },
+  role: string,
+  roster: Map<string, RosterRole> | null | undefined,
+  state: RunState,
+): void {
+  const roleCfg = roster?.get(role);
+  if (!roleCfg?.cli) throw new Error(`No CLI configured for role "${role}" in team.json`);
+  if (roleCfg.enabled === false || (state.skipRoles ?? []).includes(role)) {
+    throw new Error(`Role "${role}" is disabled or skipped for this run; refusing to dispatch step "${stepId}"`);
+  }
+  if (
+    step.role &&
+    step.role !== 'owner' &&
+    step.role !== 'panel' &&
+    isReadOnlyRole(step.role) !== isReadOnlyRole(role)
+  ) {
+    throw new Error(
+      `Step "${stepId}" is a ${isReadOnlyRole(step.role) ? 'read-only' : 'write'} step; role "${role}" cannot replace "${step.role}"`,
+    );
+  }
+}
+
+/** Fold a finished attempt's spend into the run total before a retry overwrites the step's tokens. */
+function carryPriorCost(state: RunState, stepId: string): void {
+  const cost = state.steps[stepId]?.tokens?.costUsd;
+  if (typeof cost === 'number') state.carriedCostUsd = Number(((state.carriedCostUsd ?? 0) + cost).toFixed(6));
 }
 
 /** Apply a worker result only if its claim is still current; a reset or superseded attempt is discarded. */
@@ -553,6 +629,13 @@ function rerunFromStepLocked(
     reason: opts.reason ?? 'rerun requested',
   });
   writeRunState(taskDir, state);
+  // Marker so check-run counts strikes per attempt rather than across the whole board history.
+  const boardPath = path.join(taskDir, 'board.md');
+  if (fs.existsSync(boardPath)) {
+    const body = fs.readFileSync(boardPath, 'utf8');
+    const lead = body.length > 0 && !body.endsWith('\n') ? '\n' : '';
+    fs.appendFileSync(boardPath, `${lead}# rerun: ${[...resetSet].join(',')}\n`, 'utf8');
+  }
   return { resetSteps: [...resetSet] };
 }
 
@@ -879,7 +962,10 @@ function unmetPrerequisites(stepId: string, state: RunState, byId: Map<string, W
     state.steps[dep]?.status === 'done' && (byId.get(dep)?.type !== 'gate' || state.steps[dep]?.approvedBy === 'user');
   const unmet = needs.filter((dep) => !settled(dep));
   if (step.join === 'any_success' && needs.length > 0) {
-    return needs.some(settled) ? [] : needs;
+    // A skipped branch is not a success and must not be replaced by its (done) upstream.
+    const live = (step.needs ?? []).filter((dep) => state.steps[dep]?.status !== 'skipped');
+    const pool = live.length > 0 ? live : needs;
+    return pool.some(settled) ? [] : pool;
   }
   return unmet;
 }
@@ -906,6 +992,8 @@ export function getRunStatus(
   for (const [id, step] of byId.entries()) {
     const cur = state.steps[id];
     if (cur?.status !== 'pending') continue;
+    // A step another worker is already running must not be scheduled a second time.
+    if (cur.claim && Date.now() - cur.claim.at < cur.claim.ttlMs) continue;
     if (!matchesWhenCondition(step, state.steps as unknown as Record<string, unknown>)) continue;
     if (unmetPrerequisites(id, state, byId).length > 0) continue;
     readySteps.push(id);
@@ -1517,6 +1605,13 @@ async function runStepClaimed(
   }
 
   const briefPath = path.join(taskDir, `${stepId}-brief.md`);
+  if (opts.role && step.role !== 'panel') {
+    // Reject a bad role override before prepareStep refreshes artifact baselines.
+    const earlyErrors: string[] = [];
+    const earlyRoster = loadRoster(taskDir, homeDir, earlyErrors, opts.rosterPath, opts.cwd ?? process.cwd());
+    if (earlyErrors.length > 0) throw new Error(earlyErrors.join('; '));
+    assertRoleDispatchable(stepId, step, opts.role, earlyRoster, state);
+  }
   if (opts.prepare !== false) {
     prepareStep(taskDir, stepId, {
       packageRoot,
@@ -1576,8 +1671,9 @@ async function runStepClaimed(
           ...(opts.onData ? { onData: opts.onData } : {}),
         });
         const extracted = extractWorkerOutput(cfg.cli, out.stdout, { stderr: out.stderr });
-        const logPath = writeWorkerLog(taskDir, `${stepId}-${member}`, spec.command, workDir, out);
-        return { member, cli: cfg.cli, out, extracted, logPath };
+        // The log is written later, inside commitStep, once the claim is verified, so a reset leaves nothing behind.
+        const logPath = path.join(taskDir, `${stepId}-${member}.log`);
+        return { member, cli: cfg.cli, out, extracted, logPath, command: spec.command, workDir };
       }),
     );
     const durationMs = Date.now() - start;
@@ -1590,11 +1686,17 @@ async function runStepClaimed(
     let costSum = 0;
     let anyTimedOut = false;
     const sessionUpdates: Record<string, { cli: string; id: string }> = {};
+    const boardEntries: Array<{ member: string; body: string }> = [];
+    const fulfilled = settled.flatMap((r) => (r.status === 'fulfilled' ? [r.value] : []));
     if (!claimIsCurrent(taskDir, stepId, token)) {
       throw new Error(`Step "${stepId}" was reset or superseded while running; its result was discarded`);
     }
 
     // allSettled: every panelist finishes first, and one that cannot be dispatched fails only its own section.
+    const ownFiles = [step.artifacts?.[0] ?? '', `${stepId}-report.md`, ...(step.artifacts ?? [])].map((f) =>
+      path.join(taskDir, f).toLowerCase(),
+    );
+    const logCollides = (logPath: string): boolean => ownFiles.includes(logPath.toLowerCase());
     for (const [index, result] of settled.entries()) {
       if (result.status === 'rejected') {
         const member = activeMembers[index] as string;
@@ -1608,7 +1710,8 @@ async function runStepClaimed(
       const code = pr.out.status ?? 1;
       const rawBody = pr.extracted.reportText || pr.out.stderr.trim() || 'Status: FAIL';
       const noStatus = !pr.extracted.hasStatusLine;
-      const body = noStatus ? `Status: FAIL - no status line (see ${path.basename(pr.logPath)})\n${rawBody}` : rawBody;
+      const logRef = logCollides(pr.logPath) ? '' : ` (see ${path.basename(pr.logPath)})`;
+      const body = noStatus ? `Status: FAIL - no status line${logRef}\n${rawBody}` : rawBody;
       if (pr.extracted.status === 'BLOCKED') anyBlocked = true;
       if (
         code !== 0 ||
@@ -1625,7 +1728,7 @@ async function runStepClaimed(
       }
       anyTimedOut ||= Boolean(pr.out.timedOut);
       combinedSections.push(`## ${pr.member} (${pr.cli})\n${body}\n`);
-      routeMessagesToBoard(taskDir, stepId, pr.member, body);
+      boardEntries.push({ member: pr.member, body });
       if (pr.extracted.sessionId) sessionUpdates[pr.member] = { cli: pr.cli, id: pr.extracted.sessionId };
       inSum += pr.extracted.tokens?.input ?? 0;
       outSum += pr.extracted.tokens?.output ?? 0;
@@ -1636,12 +1739,25 @@ async function runStepClaimed(
       step.artifacts?.[0] && isSafeRelativeArtifact(step.artifacts[0]) ? step.artifacts[0] : `${stepId}-report.md`;
     const reportPath = path.join(taskDir, artifactRel);
     const reportBody = combinedSections.join('\n');
-    fs.writeFileSync(reportPath, `${reportBody}\n`, 'utf8');
 
     const nextStatus = allOk ? 'done' : anyBlocked && !anyHardFail ? 'blocked' : 'failed';
     commitStep(taskDir, stepId, token, (latest) => {
+      // Written under the run lock, after the claim is verified, so a superseded worker leaves nothing behind.
+      fs.writeFileSync(reportPath, `${reportBody}\n`, 'utf8');
+      for (const pr of fulfilled) {
+        // Best effort, and never over the step's own report or artifacts.
+        if (logCollides(pr.logPath)) continue;
+        try {
+          writeWorkerLog(taskDir, `${stepId}-${pr.member}`, pr.command, pr.workDir, pr.out);
+        } catch {
+          // a member log that cannot be written must not abort the commit
+        }
+      }
+      for (const entry of boardEntries) routeMessagesToBoard(taskDir, stepId, entry.member, entry.body);
+      carryPriorCost(latest, stepId);
       latest.steps[stepId] = {
         ...prev,
+        tokens: undefined,
         status: nextStatus,
         attempts: (prev.attempts ?? 0) + 1,
         durationMs,
@@ -1670,26 +1786,9 @@ async function runStepClaimed(
 
   const resolvedRole =
     opts.role ?? (step.role === 'owner' ? resolveOwnerRoles(taskDir, roster)[0] : step.role) ?? 'tech-lead';
-  const roleCfg = roster?.get(resolvedRole);
-  const cli = roleCfg?.cli;
-  if (!cli) {
-    throw new Error(`No CLI configured for role "${resolvedRole}" in team.json`);
-  }
-  if (roleCfg.enabled === false || (state.skipRoles ?? []).includes(resolvedRole)) {
-    throw new Error(
-      `Role "${resolvedRole}" is disabled or skipped for this run; refusing to dispatch step "${stepId}"`,
-    );
-  }
-  if (
-    step.role &&
-    step.role !== 'owner' &&
-    step.role !== 'panel' &&
-    isReadOnlyRole(step.role) !== isReadOnlyRole(resolvedRole)
-  ) {
-    throw new Error(
-      `Step "${stepId}" is a ${isReadOnlyRole(step.role) ? 'read-only' : 'write'} step; role "${resolvedRole}" cannot replace "${step.role}"`,
-    );
-  }
+  assertRoleDispatchable(stepId, step, resolvedRole, roster, state);
+  const roleCfg = roster?.get(resolvedRole) as RosterRole;
+  const cli = roleCfg.cli as string;
 
   const preRunState = readRunState(taskDir);
   const existingSession = preRunState.sessions?.[resolvedRole]?.id;
@@ -1720,15 +1819,9 @@ async function runStepClaimed(
   }
   const extracted = extractWorkerOutput(cli, runOut.stdout, { stderr: runOut.stderr });
   const exitCode = runOut.status ?? (runOut.timedOut ? 124 : 1);
-  const workerLog = writeWorkerLog(taskDir, stepId, spec.command, workDir, runOut);
-
   const reportBody =
-    extracted.reportText ||
-    runOut.stderr.trim() ||
-    `Status: FAIL\n- No output produced (see ${path.basename(workerLog)}).\n`;
+    extracted.reportText || runOut.stderr.trim() || `Status: FAIL\n- No output produced (see ${stepId}.log).\n`;
   const reportPath = path.join(taskDir, `${stepId}-report.md`);
-  fs.writeFileSync(reportPath, `${reportBody}\n`, 'utf8');
-  routeMessagesToBoard(taskDir, stepId, resolvedRole, reportBody);
 
   const blocked = extracted.status === 'BLOCKED';
   const failed =
@@ -1737,8 +1830,14 @@ async function runStepClaimed(
 
   // Re-read after the await: sibling steps of the same parallel wave may have written run.json meanwhile.
   commitStep(taskDir, stepId, token, (latestState) => {
+    // Written under the run lock, after the claim is verified, so a superseded worker leaves nothing behind.
+    writeWorkerLog(taskDir, stepId, spec.command, workDir, runOut);
+    fs.writeFileSync(reportPath, `${reportBody}\n`, 'utf8');
+    routeMessagesToBoard(taskDir, stepId, resolvedRole, reportBody);
+    carryPriorCost(latestState, stepId);
     latestState.steps[stepId] = {
       ...prev,
+      tokens: undefined,
       status: nextStatus,
       attempts: (prev.attempts ?? 0) + 1,
       role: resolvedRole,
@@ -1827,7 +1926,7 @@ export async function runNextWave(taskDir: string, opts: RunStepAsyncOptions = {
   }
   if (st.readySteps.length === 0) {
     // Nothing runnable: a failed step means the run is stuck, not idle.
-    const hasFailed = Object.values(st.steps).some((v) => v?.status === 'failed');
+    const hasFailed = Object.values(st.steps).some((v) => v?.status === 'failed' || v?.status === 'blocked');
     return {
       status: allSettled ? 'completed' : hasFailed ? 'failed' : 'idle',
       readySteps: [],

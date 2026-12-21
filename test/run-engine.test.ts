@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -1747,6 +1747,8 @@ test('parseArgs rejects conflicting actions, flag-like values, bad limits and dr
   assert.throws(() => parseArgs(['--init-run', '-h']), /requires a value/);
   assert.throws(() => parseArgs(['issues', '--limit', '3abc']), /--limit must be/);
   assert.throws(() => parseArgs(['--worktree-clean', 'd', '--dry-run']), /--dry-run is not supported/);
+  assert.throws(() => parseArgs(['--prepare-step', 'd', 's', '--dry-run']), /--dry-run is not supported/);
+  assert.equal(parseArgs(['--issues', '--search', '-label:wontfix']).search, '-label:wontfix');
   assert.throws(() => parseArgs(['--setup-team', '-g', '-p']), /either -g/);
 });
 
@@ -1781,4 +1783,213 @@ test('runProcess never rejects on invalid arguments', async () => {
   const res = await runProcess(process.execPath, ['-e', '1', 'bad\0arg'], { timeoutMs: 5000 });
   assert.equal(res.status, 1);
   assert.match(res.stderr, /NUL|null bytes|invalid/i);
+});
+
+test('a stale run.lock is taken over, a fresh one is never removed', async () => {
+  const { proj, taskDir } = writeTask([{ id: 'checks', type: 'script', run: 'node -e ""' }]);
+  const lock = path.join(taskDir, 'run.lock');
+  fs.writeFileSync(lock, 'dead-owner');
+  const old = new Date(Date.now() - 120_000);
+  fs.utimesSync(lock, old, old);
+  const runner = async () => ({ status: 0, stdout: 'ok', stderr: '' });
+  const res = await runStepAsync(taskDir, 'checks', { cwd: proj, asyncRunner: runner });
+  assert.equal(res.status, 'done');
+  assert.equal(fs.existsSync(lock), false);
+  assert.deepEqual(
+    fs.readdirSync(taskDir).filter((f) => f.startsWith('run.lock.stale-')),
+    [],
+  );
+});
+
+test('a direct step retry keeps the spend of the failed attempt', async () => {
+  const { proj, taskDir } = writeTask([{ id: 'plan', type: 'agent', role: 'tech-lead' }], {
+    'tech-lead': { cli: 'claude', model: 'opus', enabled: true },
+  });
+  const asyncRunner = async () => ({
+    status: 0,
+    stdout: JSON.stringify({ result: 'Status: FAIL', total_cost_usd: 0.5 }),
+    stderr: '',
+  });
+  await runStepAsync(taskDir, 'plan', { cwd: proj, homeDir: proj, asyncRunner });
+  await runStepAsync(taskDir, 'plan', { cwd: proj, homeDir: proj, asyncRunner, force: true });
+  const run = JSON.parse(fs.readFileSync(path.join(taskDir, 'run.json'), 'utf8'));
+  assert.equal(run.carriedCostUsd, 0.5);
+  assert.equal(getRunStatus(taskDir, { homeDir: proj }).totals.costUsd, 1);
+});
+
+test('a step holding a fresh claim is not offered as ready', () => {
+  const { taskDir } = writeTask([{ id: 'checks', type: 'script', run: 'node -e ""' }]);
+  const runPath = path.join(taskDir, 'run.json');
+  const state = JSON.parse(fs.readFileSync(runPath, 'utf8'));
+  state.steps.checks = { status: 'pending', attempts: 0, claim: { id: 'w1', at: Date.now(), ttlMs: 60_000 } };
+  fs.writeFileSync(runPath, JSON.stringify(state));
+  assert.deepEqual(getRunStatus(taskDir, {}).readySteps, []);
+  state.steps.checks.claim.at = Date.now() - 120_000;
+  fs.writeFileSync(runPath, JSON.stringify(state));
+  assert.deepEqual(getRunStatus(taskDir, {}).readySteps, ['checks']);
+});
+
+test('a superseded agent worker leaves no log, report or board entry behind', async () => {
+  const { proj, taskDir } = writeTask([{ id: 'plan', type: 'agent', role: 'tech-lead' }], {
+    'tech-lead': { cli: 'claude', model: 'opus', enabled: true },
+  });
+  const board = path.join(taskDir, 'board.md');
+  const before = fs.existsSync(board) ? fs.readFileSync(board, 'utf8') : '';
+  const asyncRunner = async () => {
+    rerunFromStep(taskDir, 'plan', { homeDir: proj });
+    return okRun('Status: DONE\nMESSAGE tech-lead -> backend: hello');
+  };
+  await assert.rejects(runStepAsync(taskDir, 'plan', { cwd: proj, homeDir: proj, asyncRunner }), /superseded/);
+  assert.equal(fs.existsSync(path.join(taskDir, 'plan-report.md')), false);
+  assert.equal(fs.existsSync(path.join(taskDir, 'plan.log')), false);
+  assert.equal(fs.existsSync(board) ? fs.readFileSync(board, 'utf8') : '', before);
+});
+
+test('rerunFromStep marks the board so strikes restart for the new attempt', () => {
+  const home = makeTempDir('sdlc-rr-home-');
+  const proj = makeTempDir('sdlc-rr-proj-');
+  const taskDir = path.join(proj, '.claude', 'tasks', 'rr');
+  initRun(taskDir, 'feature', { homeDir: home, cwd: proj });
+  rerunFromStep(taskDir, 'clarify', { homeDir: home });
+  assert.match(fs.readFileSync(path.join(taskDir, 'board.md'), 'utf8'), /^# rerun: .*clarify/m);
+});
+
+test('a rejected role override leaves artifact baselines untouched', async () => {
+  const { proj, taskDir } = writeTask([{ id: 'plan', type: 'agent', role: 'tech-lead', artifacts: ['plan.md'] }], {
+    'tech-lead': { cli: 'claude', model: 'opus', enabled: true },
+  });
+  const before = JSON.parse(fs.readFileSync(path.join(taskDir, 'run.json'), 'utf8')).artifactBaselines ?? {};
+  await assert.rejects(
+    runStepAsync(taskDir, 'plan', {
+      cwd: proj,
+      homeDir: proj,
+      role: 'ghost',
+      asyncRunner: async () => okRun(),
+    }),
+    /No CLI configured/,
+  );
+  const after = JSON.parse(fs.readFileSync(path.join(taskDir, 'run.json'), 'utf8')).artifactBaselines ?? {};
+  assert.deepEqual(after, before);
+});
+
+test('the rerun marker starts on its own line even without a trailing newline', () => {
+  const home = makeTempDir('sdlc-rr2-home-');
+  const proj = makeTempDir('sdlc-rr2-proj-');
+  const taskDir = path.join(proj, '.claude', 'tasks', 'rr2');
+  initRun(taskDir, 'feature', { homeDir: home, cwd: proj });
+  fs.appendFileSync(path.join(taskDir, 'board.md'), '[x] a → b: NOTE no newline');
+  rerunFromStep(taskDir, 'clarify', { homeDir: home });
+  assert.match(fs.readFileSync(path.join(taskDir, 'board.md'), 'utf8'), /\n# rerun: .*clarify/);
+});
+
+test('a lock refreshed by a live owner is not taken over as stale', async () => {
+  const { proj, taskDir } = writeTask([{ id: 'checks', type: 'script', run: 'node -e ""' }]);
+  const lock = path.join(taskDir, 'run.lock');
+  fs.writeFileSync(lock, 'live-owner');
+  // Fresh mtime: the contender must wait, then time out, and must never delete the live lock.
+  // The wait is synchronous, so the live owner is simulated by a separate process releasing the lock.
+  spawn(
+    process.execPath,
+    ['-e', `setTimeout(() => require('fs').rmSync(${JSON.stringify(lock)}, { force: true }), 300)`],
+    {
+      stdio: 'ignore',
+    },
+  ).unref();
+  const started = Date.now();
+  const res = runStepAsync(taskDir, 'checks', {
+    cwd: proj,
+    asyncRunner: async () => ({ status: 0, stdout: 'ok', stderr: '' }),
+  });
+  assert.equal((await res).status, 'done');
+  assert.ok(Date.now() - started >= 250, 'waited for the live owner instead of taking over');
+  assert.equal(fs.readdirSync(taskDir).filter((f) => f.includes('.stale-')).length, 0);
+});
+
+test('a superseded panel step leaves no member logs behind', async () => {
+  const { proj, taskDir } = writeTask([{ id: 'review', type: 'agent', role: 'panel', panel: ['reviewer'] }], {
+    reviewer: { cli: 'claude', model: 'opus', enabled: true },
+  });
+  const asyncRunner = async () => {
+    rerunFromStep(taskDir, 'review', { homeDir: proj });
+    return okRun('Status: PASS');
+  };
+  await assert.rejects(runStepAsync(taskDir, 'review', { cwd: proj, homeDir: proj, asyncRunner }), /superseded/);
+  assert.equal(fs.existsSync(path.join(taskDir, 'review-reviewer.log')), false);
+  assert.equal(fs.existsSync(path.join(taskDir, 'review-report.md')), false);
+});
+
+test('a fast panelist finishing before a reset leaves no member log behind', async () => {
+  const { proj, taskDir } = writeTask([{ id: 'review', type: 'agent', role: 'panel', panel: ['reviewer', 'qa'] }], {
+    reviewer: { cli: 'claude', model: 'opus', enabled: true },
+    qa: { cli: 'claude', model: 'sonnet', enabled: true },
+  });
+  let calls = 0;
+  const asyncRunner = async () => {
+    calls += 1;
+    if (calls === 1) return okRun('Status: PASS');
+    await new Promise((r) => setTimeout(r, 50));
+    rerunFromStep(taskDir, 'review', { homeDir: proj });
+    return okRun('Status: PASS');
+  };
+  await assert.rejects(runStepAsync(taskDir, 'review', { cwd: proj, homeDir: proj, asyncRunner }), /superseded/);
+  assert.deepEqual(
+    fs.readdirSync(taskDir).filter((f) => f.endsWith('.log')),
+    [],
+  );
+});
+
+test('a stale lock is taken over, and a crashed taker mutex does not block the run', async () => {
+  const { proj, taskDir } = writeTask([{ id: 'checks', type: 'script', run: 'node -e ""' }]);
+  const lock = path.join(taskDir, 'run.lock');
+  const mutex = `${lock}.takeover`;
+  const old = new Date(Date.now() - 120_000);
+  fs.writeFileSync(lock, 'dead-owner');
+  fs.utimesSync(lock, old, old);
+  fs.writeFileSync(mutex, 'dead-taker');
+  fs.utimesSync(mutex, old, old);
+  const res = await runStepAsync(taskDir, 'checks', {
+    cwd: proj,
+    asyncRunner: async () => ({ status: 0, stdout: 'ok', stderr: '' }),
+  });
+  assert.equal(res.status, 'done');
+  assert.deepEqual(
+    fs.readdirSync(taskDir).filter((f) => f.includes('.stale-') || f.endsWith('.takeover')),
+    [],
+  );
+});
+
+test('a stale lock is not taken over while another taker holds a fresh mutex', async () => {
+  const { proj, taskDir } = writeTask([{ id: 'checks', type: 'script', run: 'node -e ""' }]);
+  const lock = path.join(taskDir, 'run.lock');
+  const mutex = `${lock}.takeover`;
+  const old = new Date(Date.now() - 120_000);
+  fs.writeFileSync(lock, 'dead-owner');
+  fs.utimesSync(lock, old, old);
+  fs.writeFileSync(mutex, `${process.pid}-taker`);
+  spawn(
+    process.execPath,
+    ['-e', `setTimeout(() => require('fs').rmSync(${JSON.stringify(mutex)}, { force: true }), 300)`],
+    { stdio: 'ignore' },
+  ).unref();
+  const started = Date.now();
+  const res = await runStepAsync(taskDir, 'checks', {
+    cwd: proj,
+    asyncRunner: async () => ({ status: 0, stdout: 'ok', stderr: '' }),
+  });
+  assert.equal(res.status, 'done');
+  assert.ok(Date.now() - started >= 250, 'waited for the other taker to finish');
+});
+
+test('a panel log never overwrites a step artifact of the same name', async () => {
+  const { proj, taskDir } = writeTask(
+    [{ id: 'review', type: 'agent', role: 'panel', panel: ['reviewer'], artifacts: ['review-reviewer.log'] }],
+    { reviewer: { cli: 'claude', model: 'opus', enabled: true } },
+  );
+  const res = await runStepAsync(taskDir, 'review', {
+    cwd: proj,
+    homeDir: proj,
+    asyncRunner: async () => okRun('Status: PASS'),
+  });
+  assert.equal(res.status, 'done');
+  assert.match(fs.readFileSync(path.join(taskDir, 'review-reviewer.log'), 'utf8'), /Panel Review/);
 });

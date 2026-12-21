@@ -343,3 +343,32 @@ test('runAppShell exits non-zero for a failing piped session and records only sl
   assert.ok(hist.includes('/check absent'));
   assert.ok(!hist.includes('hello world'));
 });
+
+test('runAppShell history keeps /ask without its free-text argument', async () => {
+  const home = makeTempDir('sdlc-ask-home-');
+  const proj = makeTempDir('sdlc-ask-proj-');
+  const script = ['/ask my password is hunter2', '/exit'];
+  let idx = 0;
+  await runAppShell({
+    cwd: proj,
+    homeDir: home,
+    packageRoot: DEFAULT_PACKAGE_ROOT,
+    write: () => {},
+    readLine: async () => script[idx++] ?? null,
+  });
+  const text = fs.readFileSync(path.join(home, '.sdlc-kit', 'history'), 'utf8');
+  assert.ok(text.split('\n').includes('/ask'));
+  assert.ok(!text.includes('hunter2'));
+});
+
+test('readInteractiveLine Backspace removes a whole emoji, not half of it', async () => {
+  const cmds = getAppSlashCommands(DEFAULT_PACKAGE_ROOT);
+  const tty = createMockTty();
+  const p = readInteractiveLine({ prompt: '> ', commands: cmds, history: [], input: tty.input, output: tty.output });
+  setImmediate(() => {
+    tty.raw.write('a😀');
+    tty.raw.write('\x7f');
+    tty.raw.write('\r');
+  });
+  assert.equal(await p, 'a');
+});

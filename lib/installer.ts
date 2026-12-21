@@ -113,6 +113,8 @@ interface Context {
   actions: string[];
   warnings: string[];
   manifest: Manifest;
+  /** Set when a kept statusLine setting still points at the managed statusline script. */
+  keepStatuslineScript?: boolean;
 }
 
 // Pre-0.2.0 unprefixed names; removed on install/uninstall when still unmodified.
@@ -274,7 +276,7 @@ export function parseArgs(argv: string[]): InstallerOptions {
   let i = 0;
   const takeValue = (flag: string): string => {
     const val = argv[++i];
-    if (!val || /^-[A-Za-z-]/.test(val)) {
+    if (!val || /^-{1,2}[A-Za-z][A-Za-z0-9-]*$/.test(val)) {
       throw new Error(`${flag} requires a value`);
     }
     return val;
@@ -570,6 +572,7 @@ export function parseArgs(argv: string[]): InstallerOptions {
     '--worktree-setup',
     '--worktree-clean',
     '--rerun-from',
+    '--prepare-step',
   ].find((f) => chosen[0] === f);
   if (dryRun && dryRunUnsupported) {
     throw new Error(`--dry-run is not supported with ${dryRunUnsupported}`);
@@ -955,7 +958,11 @@ function applyClaudeOptimize(ctx: Context): void {
 
   const statuslineInstalled = installManagedFile(ctx, statuslineSrc, statuslineDst);
   uninstallManagedFile(ctx, null, path.join(claudeDir, PRE_RENAME_STATUSLINE_FILE));
-  if (rec.statusLine && settings.statusLine?.command === statuslineCommand(ctx.homeDir, PRE_RENAME_STATUSLINE_FILE)) {
+  if (
+    statuslineInstalled &&
+    rec.statusLine &&
+    settings.statusLine?.command === statuslineCommand(ctx.homeDir, PRE_RENAME_STATUSLINE_FILE)
+  ) {
     settings.statusLine.command = statuslineCommand(ctx.homeDir);
   }
   if (!settings.statusLine && statuslineInstalled) {
@@ -996,6 +1003,7 @@ function revertClaudeOptimize(ctx: Context): void {
     const slExtraKeys = Object.keys(settings.statusLine ?? {}).filter((k) => k !== 'type' && k !== 'command');
     if (rec.statusLine && slExtraKeys.length > 0) {
       ctx.warnings.push(`Kept statusLine in ${settingsPath}: it has user-added keys (${slExtraKeys.join(', ')}).`);
+      ctx.keepStatuslineScript = true;
     } else if (
       rec.statusLine &&
       (slCommand === statuslineCommand(ctx.homeDir) ||
@@ -1232,13 +1240,17 @@ export function runInstall(options: RunOptions = {}): RunResult {
       syncAgents();
       if (uninstall) {
         revertClaudeOptimize(ctx);
-        uninstallManagedFile(
-          ctx,
-          path.join(packageRoot, 'dist', 'lib', 'statusline.js'),
-          path.join(homeDir, '.claude', STATUSLINE_FILE),
-        );
-        uninstallManagedFile(ctx, null, path.join(homeDir, '.claude', PRE_RENAME_STATUSLINE_FILE));
-        uninstallManagedFile(ctx, null, path.join(homeDir, '.claude', LEGACY_STATUSLINE_FILE));
+        if (ctx.keepStatuslineScript) {
+          ctx.warnings.push(`Kept ${STATUSLINE_FILE}: the preserved statusLine setting still runs it.`);
+        } else {
+          uninstallManagedFile(
+            ctx,
+            path.join(packageRoot, 'dist', 'lib', 'statusline.js'),
+            path.join(homeDir, '.claude', STATUSLINE_FILE),
+          );
+          uninstallManagedFile(ctx, null, path.join(homeDir, '.claude', PRE_RENAME_STATUSLINE_FILE));
+          uninstallManagedFile(ctx, null, path.join(homeDir, '.claude', LEGACY_STATUSLINE_FILE));
+        }
       } else if (optimize) {
         applyClaudeOptimize(ctx);
       }

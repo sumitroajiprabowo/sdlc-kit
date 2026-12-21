@@ -8,7 +8,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **run-engine**: an empty takeover mutex is not mistaken for a dead taker, and a lock held by a live-but-reused pid is recoverable after 10 minutes (#123).
+- **run-engine**: a stale lock is only taken over when its owner pid is dead; panel log collisions are checked case-insensitively and the log reference is omitted when no log is written (#122).
+- **run-engine**: panel member logs are best-effort and never overwrite the step's own report or artifacts (#121).
+- **run-engine**: stale-lock takeover is serialized by a `run.lock.takeover` mutex; takers re-verify the lock under it and unlink only the exact dead lock, with no move-and-restore step that could leave two owners (#118, #120).
+- **run-engine**: panel member logs are written inside `commitStep` after the claim is verified, so a fast panelist cannot leave a log behind when a reset supersedes the step (#119).
 
+- `run-engine`: stale `run.lock` takeover fingerprints the lock (content and mtime), re-checks before the move and restores a live lock atomically.
+- `run-engine`: panel member logs are written under the run lock after the claim check.
+
+- `run-engine`: a stale `run.lock` takeover verifies the moved lock still matches what was seen stale, so a live owner's fresh lock is never discarded.
+- `run-engine`: a direct `--run-step` retry folds the failed attempt's spend into the run total instead of overwriting it.
+- `run-engine`: `--run-all` no longer schedules a step that already holds a fresh claim.
+- `run-engine`: worker logs, reports and board entries are written only under a verified claim, so a superseded worker leaves nothing behind.
+- `check-run`: strikes are counted per attempt; `--rerun-from` writes a `# rerun:` marker to `board.md` that restarts the count.
+- `run-engine`: a rejected `--role` override is refused before artifact baselines are refreshed.
+- cockpit: Backspace removes a whole emoji instead of half of a surrogate pair, and `/ask` is stored in history without its free-text argument.
+
+- Review hardening: MCP bounds unterminated headers and oversized newline frames; piped `[FAILED]`/`[BLOCKED-*]` results exit non-zero; history file is re-chmodded to 0600; `--prepare-step` rejects `--dry-run`; `--search` accepts values like `-label:x`.
+- Uninstall keeps the statusline script while a preserved `statusLine` setting still runs it, and legacy statusline migration no longer redirects to an unmanaged script.
+- `join: any_success` no longer runs early when one branch is skipped and another is still pending; a blocked step makes a re-run report `failed` instead of `idle`.
 - Team setup gives up after three empty answers for a custom CLI model instead of looping forever (#89 C-M15).
 - TUI truncation is code-point safe and non-ASCII input is accepted (#90 C-L3, C-L4).
 - MCP server rejects oversized and malformed frames (#91 C-L7).

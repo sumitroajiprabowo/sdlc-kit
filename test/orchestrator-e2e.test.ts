@@ -408,6 +408,12 @@ test('orchestrator E2E: hotfix workflow and custom routed when/join workflow', (
   });
   assert.deepEqual(getRunStatus(rtDir, { homeDir: home }).readySteps, ['fast']);
 
+  // A skipped branch is not a success: the any_success join must wait for the live branch.
+  updateRunJson(rtDir, (d) => {
+    (d.steps as Record<string, unknown>).full = { status: 'skipped', attempts: 0 };
+  });
+  assert.deepEqual(getRunStatus(rtDir, { homeDir: home }).readySteps, ['fast']);
+
   updateRunJson(rtDir, (d) => {
     const steps = d.steps as Record<string, unknown>;
     steps.fast = { status: 'done', attempts: 1 };

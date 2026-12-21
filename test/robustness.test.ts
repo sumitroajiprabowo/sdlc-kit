@@ -221,3 +221,24 @@ test('MCP stdio rejects oversized and malformed Content-Length frames and keeps 
   assert.equal(replies[1].error.code, -32600);
   assert.equal(replies.at(-1).id, 9);
 });
+
+test('MCP stdio bounds an unterminated header and an oversized newline frame', async () => {
+  const proj = makeTempDir('sdlc-bigline-');
+  const input = new PassThrough();
+  const output = new PassThrough();
+  let out = '';
+  output.on('data', (d: Buffer) => {
+    out += d.toString('utf8');
+  });
+  const done = startMcpServer({ cwd: proj, homeDir: proj, input, output });
+  input.write(`Content-Length: 5${'x'.repeat(9 * 1024 * 1024)}`);
+  input.write(`${'y'.repeat(9 * 1024 * 1024)}\n{"jsonrpc":"2.0","id":4,"method":"ping"}\n`);
+  input.end();
+  await done;
+  const replies = out
+    .trim()
+    .split('\n')
+    .map((l) => JSON.parse(l));
+  assert.ok(replies.filter((r) => r.error?.code === -32600).length >= 2);
+  assert.equal(replies.at(-1).id, 4);
+});
