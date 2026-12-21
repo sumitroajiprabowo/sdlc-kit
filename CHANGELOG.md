@@ -13,6 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A panel is `blocked`/`failed` when any panelist reports `BLOCKED`/`FAIL`, and is rejected when an enabled panelist has no configured CLI (#79).
 - Panelists only receive board messages addressed to them, `all` or `tech-lead`, not each other's private messages (#79).
 - `--check-run` reports an error when the same sender records two strikes in one step, invalidating that report (#79).
+- A step or gate is only ready when its prerequisites are done (or skipped), so `gate-accept` can no longer be approved or `--run-step` run before the work it depends on. Behaviour change: such calls now fail with "not ready: waiting for ..." (#74).
+- `--approve-gate` validates the run before recording approval and reverts it on any error, and `--run-all` stops with the validation errors instead of continuing on an invalid board. A run only completes when every step is settled and each gate is approved by the user (#74).
+- `--check-run` rejects `__proto__`, `constructor` and `prototype` as step ids and rejects a skipped gate, including a conditional one (#74).
 
 ## [0.16.5] - 2026-12-21
 

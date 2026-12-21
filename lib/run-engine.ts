@@ -721,6 +721,40 @@ export function runScriptStep(
 /**
  * Compute run status, ready steps (respecting when/join), validation errors, and telemetry totals.
  */
+/** Needs of a step with skipped dependencies replaced by their own needs, so a skipped role never lifts a prerequisite. */
+function effectiveNeeds(
+  stepId: string,
+  state: RunState,
+  byId: Map<string, WorkflowStep>,
+  seen: Set<string> = new Set(),
+): string[] {
+  const out: string[] = [];
+  for (const dep of byId.get(stepId)?.needs ?? []) {
+    if (seen.has(dep)) continue;
+    if (state.steps[dep]?.status === 'skipped') {
+      seen.add(dep);
+      out.push(...effectiveNeeds(dep, state, byId, seen));
+    } else {
+      out.push(dep);
+    }
+  }
+  return [...new Set(out)];
+}
+
+/** Prerequisites of `stepId` that are not satisfied yet (empty means the step may run or be approved). */
+function unmetPrerequisites(stepId: string, state: RunState, byId: Map<string, WorkflowStep>): string[] {
+  const step = byId.get(stepId);
+  if (!step) return [];
+  const needs = effectiveNeeds(stepId, state, byId);
+  const settled = (dep: string): boolean =>
+    state.steps[dep]?.status === 'done' && (byId.get(dep)?.type !== 'gate' || state.steps[dep]?.approvedBy === 'user');
+  const unmet = needs.filter((dep) => !settled(dep));
+  if (step.join === 'any_success' && needs.length > 0) {
+    return needs.some(settled) ? [] : needs;
+  }
+  return unmet;
+}
+
 export function getRunStatus(
   taskDir: string,
   opts: { packageRoot?: string; homeDir?: string; rosterPath?: string } = {},
@@ -744,19 +778,7 @@ export function getRunStatus(
     const cur = state.steps[id];
     if (cur?.status !== 'pending') continue;
     if (!matchesWhenCondition(step, state.steps as unknown as Record<string, unknown>)) continue;
-    const needs = step.needs ?? [];
-    let doneCount = 0;
-    let allSettled = true;
-    for (const dep of needs) {
-      const depStatus = state.steps[dep]?.status;
-      if (depStatus === 'done') doneCount += 1;
-      if (depStatus !== 'done' && depStatus !== 'skipped') {
-        allSettled = false;
-        break;
-      }
-    }
-    if (!allSettled) continue;
-    if (step.join === 'any_success' && needs.length > 0 && doneCount === 0) continue;
+    if (unmetPrerequisites(id, state, byId).length > 0) continue;
     readySteps.push(id);
   }
 
@@ -836,6 +858,14 @@ export function approveGate(
     throw new Error(`Step "${stepId}" is not a gate step in workflow "${state.workflow}"`);
   }
 
+  const unmet = unmetPrerequisites(stepId, state, byId);
+  if (unmet.length > 0) {
+    return { ok: false, errors: [`gate "${stepId}" is not ready: waiting for ${unmet.join(', ')}`], dissents: [] };
+  }
+  // Validate the run before recording approval, so errors hidden by a closed run still block it.
+  const before = checkRun(taskDir, opts);
+  if (before.errors.length > 0) return { ok: false, errors: before.errors, dissents: before.dissents };
+
   const prev = state.steps[stepId] ?? { status: 'pending', attempts: 0 };
   state.steps[stepId] = {
     ...prev,
@@ -845,7 +875,14 @@ export function approveGate(
   };
   writeRunState(taskDir, state);
 
-  const report = checkRun(taskDir, opts);
+  let report: ReturnType<typeof checkRun>;
+  try {
+    report = checkRun(taskDir, opts);
+  } catch (err) {
+    state.steps[stepId] = prev;
+    writeRunState(taskDir, state);
+    throw err;
+  }
   if (report.errors.length > 0) {
     state.steps[stepId] = prev;
     writeRunState(taskDir, state);
@@ -855,8 +892,14 @@ export function approveGate(
   const boardPath = path.join(taskDir, 'board.md');
   const note = opts.note ? ` (${opts.note})` : '';
   const line = `[${stepId}] user → tech-lead: DECISION approved${note}\n`;
-  if (fs.existsSync(boardPath)) {
-    fs.appendFileSync(boardPath, line, 'utf8');
+  try {
+    if (fs.existsSync(boardPath)) {
+      fs.appendFileSync(boardPath, line, 'utf8');
+    }
+  } catch (err) {
+    state.steps[stepId] = prev;
+    writeRunState(taskDir, state);
+    throw err;
   }
 
   return { ok: true, errors: [], dissents: report.dissents };
@@ -1145,6 +1188,13 @@ export async function runStepAsync(
   if (!step) throw new Error(`Unknown step "${stepId}" in workflow "${state.workflow}"`);
   if (step.type === 'gate') {
     throw new Error(`Gate step "${stepId}" requires human approval via --approve-gate <dir> ${stepId}`);
+  }
+  if (step.when && !matchesWhenCondition(step, state.steps as unknown as Record<string, unknown>)) {
+    throw new Error(`Step "${stepId}" is not ready: its "when" condition is not met`);
+  }
+  const unmet = unmetPrerequisites(stepId, state, byId);
+  if (unmet.length > 0) {
+    throw new Error(`Step "${stepId}" is not ready: waiting for ${unmet.join(', ')}`);
   }
 
   const maxCost = state.budget?.maxCostUsd;
@@ -1472,6 +1522,8 @@ export interface WaveResult {
   gateSteps: string[];
   results: RunStepResult[];
   dissents: string[];
+  /** Run validation errors that stopped the wave. */
+  errors?: string[];
 }
 
 /**
@@ -1485,11 +1537,31 @@ export async function runNextWave(taskDir: string, opts: RunStepAsyncOptions = {
     ...(opts.rosterPath ? { rosterPath: opts.rosterPath } : {}),
   });
 
+  if (st.errors.length > 0) {
+    return {
+      status: 'failed',
+      readySteps: st.readySteps,
+      gateSteps: [],
+      results: [],
+      dissents: st.dissents,
+      errors: st.errors,
+    };
+  }
   if (st.budgetExceeded) {
     return { status: 'blocked-budget', readySteps: st.readySteps, gateSteps: [], results: [], dissents: st.dissents };
   }
   if (st.readySteps.length === 0) {
-    const allSettled = Object.values(st.steps).every((s) => s.status === 'done' || s.status === 'skipped');
+    const wf = loadValidatedWorkflow(packageRoot, taskDir, st.workflow);
+    const allSettled = [...wf.values()].every((w) => {
+      const cur = st.steps[w.id];
+      if (w.type === 'gate') {
+        if (cur?.status === 'skipped') {
+          return !!w.when && !matchesWhenCondition(w, st.steps as unknown as Record<string, unknown>);
+        }
+        return cur?.status === 'done' && cur.approvedBy === 'user';
+      }
+      return cur?.status === 'done' || cur?.status === 'skipped';
+    });
     return {
       status: allSettled ? 'completed' : 'idle',
       readySteps: [],
@@ -1531,6 +1603,7 @@ export async function runUntilGate(
   gateSteps: string[];
   results: RunStepResult[];
   dissents: string[];
+  errors: string[];
   totals: { durationMs: number; inputTokens: number; outputTokens: number; costUsd: number };
 }> {
   const maxWaves = opts.maxWaves ?? 20;
@@ -1557,6 +1630,7 @@ export async function runUntilGate(
     gateSteps: lastWave.gateSteps,
     results: allResults,
     dissents: finalStatus.dissents,
+    errors: lastWave.errors ?? [],
     totals: finalStatus.totals,
   };
 }

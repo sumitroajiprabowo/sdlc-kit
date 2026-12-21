@@ -223,6 +223,10 @@ export function validateWorkflow(
       errors.push(`workflow "${workflowName}": step missing non-empty "id"`);
       continue;
     }
+    if (['__proto__', 'constructor', 'prototype'].includes(step.id)) {
+      errors.push(`workflow "${workflowName}": reserved step id "${step.id}"`);
+      continue;
+    }
     if (byId.has(step.id)) {
       errors.push(`workflow "${workflowName}": duplicate step "${step.id}"`);
       continue;
@@ -502,6 +506,8 @@ export function checkRun(
       if (wfStep && stepVal.status === 'skipped') {
         if (wfStep.when && !matchesWhenCondition(wfStep, stepsObj)) {
           // conditional branch not taken: allowed to be skipped
+        } else if (wfStep.type === 'gate') {
+          errors.push(`run.json: gate step "${stepId}" cannot be skipped`);
         } else if (wfStep.conditional === true) {
           if (typeof stepVal.skipReason !== 'string' || stepVal.skipReason.trim().length === 0) {
             errors.push(`run.json: conditional step "${stepId}" is skipped without a non-empty "skipReason"`);

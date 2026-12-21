@@ -738,3 +738,55 @@ test('checkRun invalidates a report when two strikes are recorded for the same s
   assert.equal(splitReports.strikes.length, 2);
   assert.deepEqual(splitReports.errors, []);
 });
+
+test('checkRun rejects reserved step ids and never lets a gate be skipped', () => {
+  const home = makeTempDir('sdlc-cr-gate-home-');
+  const proj = makeTempDir('sdlc-cr-gate-proj-');
+  const wfDir = path.join(proj, '.sdlc', 'workflows');
+  const taskDir = path.join(proj, '.claude', 'tasks', 't');
+  fs.mkdirSync(wfDir, { recursive: true });
+  fs.mkdirSync(taskDir, { recursive: true });
+
+  fs.writeFileSync(
+    path.join(wfDir, 'proto.json'),
+    JSON.stringify({
+      name: 'proto',
+      steps: [
+        { id: 'plan', type: 'agent', role: 'tech-lead', needs: [] },
+        { id: '__proto__', type: 'gate', needs: ['plan'] },
+      ],
+    }),
+  );
+  fs.writeFileSync(path.join(taskDir, 'run.json'), JSON.stringify({ workflow: 'proto', steps: {} }));
+  const protoRes = checkRun(taskDir, { homeDir: home });
+  assert.ok(
+    protoRes.errors.some((e) => /reserved step id/.test(e)),
+    JSON.stringify(protoRes.errors),
+  );
+
+  fs.writeFileSync(
+    path.join(wfDir, 'condgate.json'),
+    JSON.stringify({
+      name: 'condgate',
+      steps: [
+        { id: 'plan', type: 'agent', role: 'tech-lead', needs: [] },
+        { id: 'gate-go', type: 'gate', needs: ['plan'], conditional: true },
+      ],
+    }),
+  );
+  fs.writeFileSync(
+    path.join(taskDir, 'run.json'),
+    JSON.stringify({
+      workflow: 'condgate',
+      steps: {
+        plan: { status: 'done', attempts: 1 },
+        'gate-go': { status: 'skipped', skipReason: 'not needed' },
+      },
+    }),
+  );
+  const skipRes = checkRun(taskDir, { homeDir: home });
+  assert.ok(
+    skipRes.errors.some((e) => /gate step "gate-go" cannot be skipped/.test(e)),
+    JSON.stringify(skipRes.errors),
+  );
+});
