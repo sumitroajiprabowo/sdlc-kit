@@ -198,6 +198,31 @@ function claimIsCurrent(taskDir: string, stepId: string, token: string): boolean
   return readRunState(taskDir).steps[stepId]?.claim?.id === token;
 }
 
+/** Reject a role that cannot run the step (no CLI, disabled/skipped, or read-only vs write mismatch). */
+function assertRoleDispatchable(
+  stepId: string,
+  step: { role?: string },
+  role: string,
+  roster: Map<string, RosterRole> | null | undefined,
+  state: RunState,
+): void {
+  const roleCfg = roster?.get(role);
+  if (!roleCfg?.cli) throw new Error(`No CLI configured for role "${role}" in team.json`);
+  if (roleCfg.enabled === false || (state.skipRoles ?? []).includes(role)) {
+    throw new Error(`Role "${role}" is disabled or skipped for this run; refusing to dispatch step "${stepId}"`);
+  }
+  if (
+    step.role &&
+    step.role !== 'owner' &&
+    step.role !== 'panel' &&
+    isReadOnlyRole(step.role) !== isReadOnlyRole(role)
+  ) {
+    throw new Error(
+      `Step "${stepId}" is a ${isReadOnlyRole(step.role) ? 'read-only' : 'write'} step; role "${role}" cannot replace "${step.role}"`,
+    );
+  }
+}
+
 /** Fold a finished attempt's spend into the run total before a retry overwrites the step's tokens. */
 function carryPriorCost(state: RunState, stepId: string): void {
   const cost = state.steps[stepId]?.tokens?.costUsd;
@@ -1543,6 +1568,13 @@ async function runStepClaimed(
   }
 
   const briefPath = path.join(taskDir, `${stepId}-brief.md`);
+  if (opts.role && step.role !== 'panel') {
+    // Reject a bad role override before prepareStep refreshes artifact baselines.
+    const earlyErrors: string[] = [];
+    const earlyRoster = loadRoster(taskDir, homeDir, earlyErrors, opts.rosterPath, opts.cwd ?? process.cwd());
+    if (earlyErrors.length > 0) throw new Error(earlyErrors.join('; '));
+    assertRoleDispatchable(stepId, step, opts.role, earlyRoster, state);
+  }
   if (opts.prepare !== false) {
     prepareStep(taskDir, stepId, {
       packageRoot,
@@ -1704,26 +1736,9 @@ async function runStepClaimed(
 
   const resolvedRole =
     opts.role ?? (step.role === 'owner' ? resolveOwnerRoles(taskDir, roster)[0] : step.role) ?? 'tech-lead';
-  const roleCfg = roster?.get(resolvedRole);
-  const cli = roleCfg?.cli;
-  if (!cli) {
-    throw new Error(`No CLI configured for role "${resolvedRole}" in team.json`);
-  }
-  if (roleCfg.enabled === false || (state.skipRoles ?? []).includes(resolvedRole)) {
-    throw new Error(
-      `Role "${resolvedRole}" is disabled or skipped for this run; refusing to dispatch step "${stepId}"`,
-    );
-  }
-  if (
-    step.role &&
-    step.role !== 'owner' &&
-    step.role !== 'panel' &&
-    isReadOnlyRole(step.role) !== isReadOnlyRole(resolvedRole)
-  ) {
-    throw new Error(
-      `Step "${stepId}" is a ${isReadOnlyRole(step.role) ? 'read-only' : 'write'} step; role "${resolvedRole}" cannot replace "${step.role}"`,
-    );
-  }
+  assertRoleDispatchable(stepId, step, resolvedRole, roster, state);
+  const roleCfg = roster?.get(resolvedRole) as RosterRole;
+  const cli = roleCfg.cli as string;
 
   const preRunState = readRunState(taskDir);
   const existingSession = preRunState.sessions?.[resolvedRole]?.id;

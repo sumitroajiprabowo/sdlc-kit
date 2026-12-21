@@ -1853,3 +1853,21 @@ test('rerunFromStep marks the board so strikes restart for the new attempt', () 
   rerunFromStep(taskDir, 'clarify', { homeDir: home });
   assert.match(fs.readFileSync(path.join(taskDir, 'board.md'), 'utf8'), /^# rerun: .*clarify/m);
 });
+
+test('a rejected role override leaves artifact baselines untouched', async () => {
+  const { proj, taskDir } = writeTask([{ id: 'plan', type: 'agent', role: 'tech-lead', artifacts: ['plan.md'] }], {
+    'tech-lead': { cli: 'claude', model: 'opus', enabled: true },
+  });
+  const before = JSON.parse(fs.readFileSync(path.join(taskDir, 'run.json'), 'utf8')).artifactBaselines ?? {};
+  await assert.rejects(
+    runStepAsync(taskDir, 'plan', {
+      cwd: proj,
+      homeDir: proj,
+      role: 'ghost',
+      asyncRunner: async () => okRun(),
+    }),
+    /No CLI configured/,
+  );
+  const after = JSON.parse(fs.readFileSync(path.join(taskDir, 'run.json'), 'utf8')).artifactBaselines ?? {};
+  assert.deepEqual(after, before);
+});
