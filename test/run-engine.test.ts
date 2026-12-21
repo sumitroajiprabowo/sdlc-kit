@@ -2009,3 +2009,21 @@ test('a panel log whose name differs from an artifact only by case is kept on a 
   if (files.length === 1) return; // case-insensitive filesystem: the artifact is protected, nothing to compare
   assert.deepEqual(files.sort(), ['Review-Reviewer.log', 'review-reviewer.log']);
 });
+
+test('a dead taker mutex is cleared and leaves no temp files behind', async () => {
+  const { proj, taskDir } = writeTask([{ id: 'checks', type: 'script', run: 'node -e ""' }]);
+  const lock = path.join(taskDir, 'run.lock');
+  const old = new Date(Date.now() - 120_000);
+  fs.writeFileSync(lock, 'dead-owner');
+  fs.utimesSync(lock, old, old);
+  fs.writeFileSync(`${lock}.takeover`, 'dead-taker');
+  const res = await runStepAsync(taskDir, 'checks', {
+    cwd: proj,
+    asyncRunner: async () => ({ status: 0, stdout: 'ok', stderr: '' }),
+  });
+  assert.equal(res.status, 'done');
+  assert.deepEqual(
+    fs.readdirSync(taskDir).filter((f) => /\.(tmp|dead-|takeover)/.test(f)),
+    [],
+  );
+});

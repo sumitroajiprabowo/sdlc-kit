@@ -124,23 +124,55 @@ function ownerAlive(token: string): boolean {
 }
 
 /**
+ * Create the takeover mutex atomically: the token is written to a private file first and hard-linked into place,
+ * so the mutex is never observable empty. A dead mutex (crashed taker) is moved aside and its token verified, and
+ * put back if what was moved turns out to be a live taker's.
+ */
+function acquireTakeoverMutex(takeoverPath: string, owner: string): boolean {
+  const tmp = `${takeoverPath}.${owner}.tmp`;
+  try {
+    fs.writeFileSync(tmp, owner);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        fs.linkSync(tmp, takeoverPath);
+        return true;
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'EEXIST') return false;
+      }
+      try {
+        const held = fs.readFileSync(takeoverPath, 'utf8');
+        const age = Date.now() - fs.statSync(takeoverPath).mtimeMs;
+        if (!(age > 10_000 || !ownerAlive(held))) return false; // a live taker holds it
+        const aside = `${takeoverPath}.dead-${owner}`;
+        fs.renameSync(takeoverPath, aside);
+        if (fs.readFileSync(aside, 'utf8') !== held) {
+          try {
+            fs.linkSync(aside, takeoverPath); // we moved a live taker's mutex: put it back
+          } catch {
+            // someone else already holds a mutex
+          }
+          fs.rmSync(aside, { force: true });
+          return false;
+        }
+        fs.rmSync(aside, { force: true });
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  } catch {
+    return false;
+  } finally {
+    fs.rmSync(tmp, { force: true });
+  }
+}
+
+/**
  * Remove a lock seen as stale. Takers are serialized by a short-lived mutex and re-verify the lock (mtime and
  * content) under it, so the only thing ever unlinked is the exact dead lock that was observed.
  */
 function takeOverStaleLock(lockPath: string, takeoverPath: string, seen: fs.Stats, owner: string): void {
-  try {
-    const held = fs.readFileSync(takeoverPath, 'utf8');
-    const age = Date.now() - fs.statSync(takeoverPath).mtimeMs;
-    // An empty file is a taker between create and write: give it time before judging it dead.
-    if (age > 10_000 || (held !== '' && !ownerAlive(held))) fs.rmSync(takeoverPath, { force: true }); // crashed taker
-  } catch {
-    // no mutex yet
-  }
-  try {
-    fs.writeFileSync(takeoverPath, owner, { flag: 'wx' });
-  } catch {
-    return; // another contender is taking over
-  }
+  if (!acquireTakeoverMutex(takeoverPath, owner)) return; // another contender is taking over
   try {
     const observed = fs.readFileSync(lockPath, 'utf8');
     // A live pid may just be slow, but a lock held for 10 minutes is a reused pid, not a short section.
