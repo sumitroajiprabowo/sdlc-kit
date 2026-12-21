@@ -38,6 +38,14 @@ export interface DoctorResult {
 /**
  * Run a read-only health and token-efficiency audit across global and current-project configs.
  */
+function isKitCodexSkill(file: string): boolean {
+  try {
+    return fs.readFileSync(file, 'utf8').includes('Invoked explicitly as');
+  } catch {
+    return false;
+  }
+}
+
 export function runDoctor(
   options: { homeDir?: string; cwd?: string; packageRoot?: string; envPath?: string } = {},
 ): DoctorResult {
@@ -106,7 +114,7 @@ export function runDoctor(
   const codexDir = path.join(homeDir, '.codex');
   if (fs.existsSync(codexDir)) {
     const codexCount = COMMAND_FILES.filter((f) =>
-      fs.existsSync(path.join(codexDir, 'skills', f.replace(/\.md$/, ''), 'SKILL.md')),
+      isKitCodexSkill(path.join(codexDir, 'skills', f.replace(/\.md$/, ''), 'SKILL.md')),
     ).length;
     add(
       codexCount === COMMAND_FILES.length ? 'OK' : 'WARN',

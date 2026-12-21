@@ -1374,3 +1374,22 @@ test('gemini commands are TOML with {{args}} and old kit-owned markdown is migra
   assert.equal(fs.existsSync(legacy), false);
   assert.ok(fs.existsSync(path.join(dir, 'sdlc-start.toml')));
 });
+
+test('detectTargets ignores a kit-created ~/.agents and a preserved user Codex skill gets no policy file', () => {
+  const home = makeTempDir('sdlc-kit-b13-');
+  fs.mkdirSync(path.join(home, '.codex'));
+  runInstall({ targets: ['codex'], homeDir: home });
+  assert.deepEqual(detectTargets(home), ['codex']);
+  fs.mkdirSync(path.join(home, '.agents/other'), { recursive: true });
+  assert.ok(detectTargets(home).includes('antigravity'));
+
+  const home2 = makeTempDir('sdlc-kit-b14-');
+  const own = path.join(home2, '.codex/skills/sdlc-start');
+  fs.mkdirSync(own, { recursive: true });
+  fs.writeFileSync(path.join(own, 'SKILL.md'), 'mine');
+  runInstall({ targets: ['codex'], homeDir: home2 });
+  assert.equal(fs.readFileSync(path.join(own, 'SKILL.md'), 'utf8'), 'mine');
+  assert.equal(fs.existsSync(path.join(own, 'agents', 'openai.yaml')), false);
+  const codex = runDoctor({ homeDir: home2, cwd: home2 }).checks.find((c) => c.area === 'codex-commands');
+  assert.match(codex?.message ?? '', /^12\//);
+});

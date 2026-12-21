@@ -688,11 +688,33 @@ export function parseArgs(argv: string[]): InstallerOptions {
  * Auto-detect installed AI agent directories under homeDir.
  * Falls back to ['antigravity'] (~/.agents/skills) when none are found.
  */
+// ~/.agents is shared: a Codex/OpenCode install creates ~/.agents/skills with only our skills,
+// which must not make detection believe Antigravity is present.
+function hasForeignAgentsDir(homeDir: string): boolean {
+  const dir = path.join(homeDir, '.agents');
+  if (!fs.existsSync(dir)) return false;
+  const kit = new Set<string>(SKILL_NAMES);
+  let entries: string[];
+  try {
+    entries = fs.readdirSync(dir);
+  } catch {
+    return true;
+  }
+  return entries.some((entry) => {
+    if (entry !== 'skills') return true;
+    try {
+      return fs.readdirSync(path.join(dir, 'skills')).some((n) => !kit.has(n));
+    } catch {
+      return true;
+    }
+  });
+}
+
 export function detectTargets(homeDir: string = os.homedir()): Target[] {
   const detected: Target[] = [];
   if (fs.existsSync(path.join(homeDir, '.claude'))) detected.push('claude');
   if (fs.existsSync(path.join(homeDir, '.codex'))) detected.push('codex');
-  if (fs.existsSync(path.join(homeDir, '.agents')) || fs.existsSync(path.join(homeDir, '.gemini'))) {
+  if (hasForeignAgentsDir(homeDir) || fs.existsSync(path.join(homeDir, '.gemini'))) {
     detected.push('antigravity');
   }
   if (
@@ -723,13 +745,13 @@ function installManagedFile(ctx: Context, src: string, dst: string): boolean {
 }
 
 /** Write generated content to a managed file, with the same ownership rules as installManagedFile. */
-function installManagedContent(ctx: Context, content: string, dst: string): void {
+function installManagedContent(ctx: Context, content: string, dst: string): boolean {
   const hash = crypto.createHash('sha256').update(content).digest('hex');
   if (fs.existsSync(dst)) {
     const cur = sha256(dst);
     if (cur !== hash && cur !== ctx.manifest.files[dst] && !ctx.force) {
       ctx.warnings.push(`Skipped ${dst}: exists and was not installed by sdlc-kit (use --force to overwrite)`);
-      return;
+      return false;
     }
   }
   if (!ctx.dryRun) {
@@ -738,6 +760,7 @@ function installManagedContent(ctx: Context, content: string, dst: string): void
   }
   ctx.actions.push(`${ctx.dryRun ? '[dry-run] ' : ''}install ${dst}`);
   ctx.manifest.files[dst] = hash;
+  return true;
 }
 
 /** Remove a managed file only if it is still exactly what we installed. */
@@ -1156,8 +1179,9 @@ export function runInstall(options: RunOptions = {}): RunResult {
         const dst = path.join(dir, rel);
         if (uninstall) {
           uninstallManagedFile(ctx, null, dst);
-        } else {
-          installManagedContent(ctx, content, dst);
+        } else if (!installManagedContent(ctx, content, dst) && rel === 'SKILL.md') {
+          // A user-owned SKILL.md stays untouched; do not attach our policy file to it.
+          break;
         }
       }
       if (uninstall) removeEmptyDirs(dir, ctx.dryRun);
