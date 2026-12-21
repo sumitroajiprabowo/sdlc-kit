@@ -692,17 +692,18 @@ export function detectTargets(homeDir: string = os.homedir()): Target[] {
 }
 
 /** Copy a managed file unless it exists with content we did not write (unless --force). */
-function installManagedFile(ctx: Context, src: string, dst: string): void {
+function installManagedFile(ctx: Context, src: string, dst: string): boolean {
   const srcHash = sha256(src);
   if (fs.existsSync(dst)) {
     const cur = sha256(dst);
     if (cur !== srcHash && cur !== ctx.manifest.files[dst] && !ctx.force) {
       ctx.warnings.push(`Skipped ${dst}: exists and was not installed by sdlc-kit (use --force to overwrite)`);
-      return;
+      return false;
     }
   }
   copyFileAction(src, dst, ctx.dryRun, ctx.actions);
   ctx.manifest.files[dst] = srcHash;
+  return true;
 }
 
 /** Write generated content to a managed file, with the same ownership rules as installManagedFile. */
@@ -842,6 +843,10 @@ function applyClaudeOptimize(ctx: Context): void {
       warnings.push(`Skipped --optimize on ${settingsPath}: existing file is not valid JSON.`);
       return;
     }
+    if (!settings || typeof settings !== 'object' || Array.isArray(settings)) {
+      warnings.push(`Skipped --optimize on ${settingsPath}: existing file is not a JSON object.`);
+      return;
+    }
     if (!fs.existsSync(backupPath) && !fs.existsSync(preRenameBackupPath)) {
       if (!dryRun) {
         fs.writeFileSync(backupPath, raw, 'utf8');
@@ -871,12 +876,12 @@ function applyClaudeOptimize(ctx: Context): void {
     }
   }
 
-  installManagedFile(ctx, statuslineSrc, statuslineDst);
+  const statuslineInstalled = installManagedFile(ctx, statuslineSrc, statuslineDst);
   uninstallManagedFile(ctx, null, path.join(claudeDir, PRE_RENAME_STATUSLINE_FILE));
   if (rec.statusLine && settings.statusLine?.command === statuslineCommand(ctx.homeDir, PRE_RENAME_STATUSLINE_FILE)) {
     settings.statusLine.command = statuslineCommand(ctx.homeDir);
   }
-  if (!settings.statusLine) {
+  if (!settings.statusLine && statuslineInstalled) {
     settings.statusLine = {
       type: 'command',
       command: statuslineCommand(ctx.homeDir),
@@ -911,7 +916,10 @@ function revertClaudeOptimize(ctx: Context): void {
     }
     if (settings.env && Object.keys(settings.env).length === 0) delete settings.env;
     const slCommand = settings.statusLine?.command;
-    if (
+    const slExtraKeys = Object.keys(settings.statusLine ?? {}).filter((k) => k !== 'type' && k !== 'command');
+    if (rec.statusLine && slExtraKeys.length > 0) {
+      ctx.warnings.push(`Kept statusLine in ${settingsPath}: it has user-added keys (${slExtraKeys.join(', ')}).`);
+    } else if (
       rec.statusLine &&
       (slCommand === statuslineCommand(ctx.homeDir) ||
         slCommand === statuslineCommand(ctx.homeDir, PRE_RENAME_STATUSLINE_FILE) ||
