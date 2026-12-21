@@ -98,37 +98,35 @@ function sleepSync(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
-/** Move a lock seen as stale aside under the takeover mutex, putting it back if it was refreshed meanwhile. */
-function takeOverStaleLock(lockPath: string, takeoverPath: string, seenMtimeMs: number, owner: string): void {
+/**
+ * Remove a lock seen as stale. Takers are serialized by a short-lived mutex and re-verify the lock (mtime and
+ * content) under it, so the only thing ever unlinked is the exact dead lock that was observed.
+ */
+function takeOverStaleLock(lockPath: string, takeoverPath: string, seen: fs.Stats, owner: string): void {
+  try {
+    if (Date.now() - fs.statSync(takeoverPath).mtimeMs > 60_000) fs.rmSync(takeoverPath, { force: true });
+  } catch {
+    // no mutex yet
+  }
   try {
     fs.writeFileSync(takeoverPath, owner, { flag: 'wx' });
   } catch {
     return; // another contender is taking over
   }
   try {
-    if (fs.statSync(lockPath).mtimeMs !== seenMtimeMs) return;
     const observed = fs.readFileSync(lockPath, 'utf8');
-    const aside = `${lockPath}.stale-${owner}`;
-    fs.renameSync(lockPath, aside);
-    const moved = fs.statSync(aside);
-    if (fs.readFileSync(aside, 'utf8') !== observed || moved.mtimeMs !== seenMtimeMs) {
-      // We moved a live lock: restore it. Newcomers back off while the mutex exists, so this converges.
-      const until = Date.now() + 1_000;
-      for (;;) {
-        try {
-          fs.linkSync(aside, lockPath);
-          break;
-        } catch (err) {
-          if ((err as NodeJS.ErrnoException).code !== 'EEXIST' || Date.now() > until) break;
-          sleepSync(2);
-        }
-      }
+    const now = fs.statSync(lockPath);
+    if (now.mtimeMs === seen.mtimeMs && now.ino === seen.ino) {
+      if (fs.readFileSync(lockPath, 'utf8') === observed) fs.rmSync(lockPath, { force: true });
     }
-    fs.rmSync(aside, { force: true });
   } catch {
     // lock vanished meanwhile
   } finally {
-    fs.rmSync(takeoverPath, { force: true });
+    try {
+      if (fs.readFileSync(takeoverPath, 'utf8') === owner) fs.rmSync(takeoverPath, { force: true });
+    } catch {
+      // already gone
+    }
   }
 }
 
@@ -136,44 +134,20 @@ function takeOverStaleLock(lockPath: string, takeoverPath: string, seenMtimeMs: 
 function lockRun(taskDir: string): () => void {
   const lockPath = path.join(taskDir, 'run.lock');
   if (heldRunLocks.has(lockPath)) return () => {};
-  // Takeover mutex: while it exists nobody keeps a fresh lock, so the stale lock can be moved aside and,
-  // when it turns out to be live after all, put back without a third party slipping in between.
   const takeoverPath = `${lockPath}.takeover`;
   const owner = `${process.pid}-${Math.random().toString(36).slice(2, 10)}`;
   const deadline = Date.now() + 10_000;
-  const takeoverActive = (): boolean => {
-    try {
-      if (Date.now() - fs.statSync(takeoverPath).mtimeMs > 10_000) {
-        fs.rmSync(takeoverPath, { force: true }); // a crashed taker left it behind
-        return false;
-      }
-      return true;
-    } catch {
-      return false;
-    }
-  };
   for (;;) {
-    if (Date.now() > deadline) throw new Error(`Timed out waiting for run lock ${lockPath}`);
-    if (takeoverActive()) {
-      sleepSync(5);
-      continue;
-    }
     try {
       fs.writeFileSync(lockPath, owner, { flag: 'wx' });
-      // A takeover that began after the check above must not find our fresh lock: back off and retry.
-      if (!takeoverActive()) break;
-      try {
-        if (fs.readFileSync(lockPath, 'utf8') === owner) fs.rmSync(lockPath, { force: true });
-      } catch {
-        // already gone
-      }
-      continue;
+      break;
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
     }
+    if (Date.now() > deadline) throw new Error(`Timed out waiting for run lock ${lockPath}`);
     try {
       const seen = fs.statSync(lockPath);
-      if (Date.now() - seen.mtimeMs > 30_000) takeOverStaleLock(lockPath, takeoverPath, seen.mtimeMs, owner);
+      if (Date.now() - seen.mtimeMs > 30_000) takeOverStaleLock(lockPath, takeoverPath, seen, owner);
     } catch {
       // lock vanished or was taken over meanwhile; retry
     }
@@ -1748,7 +1722,16 @@ async function runStepClaimed(
     commitStep(taskDir, stepId, token, (latest) => {
       // Written under the run lock, after the claim is verified, so a superseded worker leaves nothing behind.
       fs.writeFileSync(reportPath, `${reportBody}\n`, 'utf8');
-      for (const pr of fulfilled) writeWorkerLog(taskDir, `${stepId}-${pr.member}`, pr.command, pr.workDir, pr.out);
+      for (const pr of fulfilled) {
+        // Best effort, and never over the step's own report or artifacts.
+        if (pr.logPath === reportPath || (step.artifacts ?? []).some((a) => path.join(taskDir, a) === pr.logPath))
+          continue;
+        try {
+          writeWorkerLog(taskDir, `${stepId}-${pr.member}`, pr.command, pr.workDir, pr.out);
+        } catch {
+          // a member log that cannot be written must not abort the commit
+        }
+      }
       for (const entry of boardEntries) routeMessagesToBoard(taskDir, stepId, entry.member, entry.body);
       carryPriorCost(latest, stepId);
       latest.steps[stepId] = {

@@ -8,7 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
-- **run-engine**: stale-lock takeover is serialized by a `run.lock.takeover` mutex that newcomers respect, closing the window where a live lock could be moved away and two owners end up active (#118).
+- **run-engine**: panel member logs are best-effort and never overwrite the step's own report or artifacts (#121).
+- **run-engine**: stale-lock takeover is serialized by a `run.lock.takeover` mutex; takers re-verify the lock under it and unlink only the exact dead lock, with no move-and-restore step that could leave two owners (#118, #120).
 - **run-engine**: panel member logs are written inside `commitStep` after the claim is verified, so a fast panelist cannot leave a log behind when a reset supersedes the step (#119).
 
 - `run-engine`: stale `run.lock` takeover fingerprints the lock (content and mtime), re-checks before the move and restores a live lock atomically.

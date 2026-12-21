@@ -1958,9 +1958,13 @@ test('a stale lock is taken over, and a crashed taker mutex does not block the r
   );
 });
 
-test('a fresh takeover mutex makes newcomers wait instead of acquiring the lock', async () => {
+test('a stale lock is not taken over while another taker holds a fresh mutex', async () => {
   const { proj, taskDir } = writeTask([{ id: 'checks', type: 'script', run: 'node -e ""' }]);
-  const mutex = path.join(taskDir, 'run.lock.takeover');
+  const lock = path.join(taskDir, 'run.lock');
+  const mutex = `${lock}.takeover`;
+  const old = new Date(Date.now() - 120_000);
+  fs.writeFileSync(lock, 'dead-owner');
+  fs.utimesSync(lock, old, old);
   fs.writeFileSync(mutex, 'taker');
   spawn(
     process.execPath,
@@ -1973,5 +1977,19 @@ test('a fresh takeover mutex makes newcomers wait instead of acquiring the lock'
     asyncRunner: async () => ({ status: 0, stdout: 'ok', stderr: '' }),
   });
   assert.equal(res.status, 'done');
-  assert.ok(Date.now() - started >= 250, 'waited for the takeover to finish');
+  assert.ok(Date.now() - started >= 250, 'waited for the other taker to finish');
+});
+
+test('a panel log never overwrites a step artifact of the same name', async () => {
+  const { proj, taskDir } = writeTask(
+    [{ id: 'review', type: 'agent', role: 'panel', panel: ['reviewer'], artifacts: ['review-reviewer.log'] }],
+    { reviewer: { cli: 'claude', model: 'opus', enabled: true } },
+  );
+  const res = await runStepAsync(taskDir, 'review', {
+    cwd: proj,
+    homeDir: proj,
+    asyncRunner: async () => okRun('Status: PASS'),
+  });
+  assert.equal(res.status, 'done');
+  assert.match(fs.readFileSync(path.join(taskDir, 'review-reviewer.log'), 'utf8'), /Panel Review/);
 });
