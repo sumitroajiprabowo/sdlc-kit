@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/sumitroajiprabowo/sdlc-kit/security/advisories/new
+    about: Please report security problems privately, never in a public issue.
+  - name: Usage question or troubleshooting
+    url: https://github.com/sumitroajiprabowo/sdlc-kit#troubleshooting
+    about: Check the README troubleshooting section and run `sdlc-kit --doctor` first.

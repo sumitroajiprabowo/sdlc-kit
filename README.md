@@ -18,7 +18,7 @@
 
 `sdlc` / `npx sdlc-kit` · works with Claude Code, Codex, Antigravity, GitHub Copilot CLI, Cursor, OpenCode, Gemini CLI, Aider, Goose, Cline, Roo Code, Plandex, Amp & local LLMs
 
-⭐ If this saves you tokens, a star helps others find it.
+If this saves you tokens, a star on GitHub helps other people find it.
 
 </div>
 
@@ -34,7 +34,7 @@ Long sessions, bloated global instructions, full test logs, and whole chat histo
 - **Existing-project & multi-repo root readiness**: `sdlc-kit audit` (`/sdlc-audit`) scores brownfield repos or multi-repo root folders (`0–100`, `P0`/`P1`/`P2` across secrets/`.env`, CI/CD, tests, lockfiles, SQL migrations, and `>4 KB` instruction bloat), while `sdlc-kit issues` (`/sdlc-issues`) reads & triages GitHub (`gh`), GitLab (`glab`), and local `.claude/tasks/` issues across single or multi-repo workspaces.
 - **Covers repo setup to production**: milestone slicing, 5-state frontend checklist, QA pyramid, bugfix vs production hotfix, CI/CD, and Expand & Contract database migrations.
 - **Size routing, spec gates, and resumable state**: `/sdlc-start` classifies tasks as S/M/L, `/sdlc-spec` pauses at an explicit approval gate before issue breakdown, and `.claude/HANDOFF.md` (`Task | Stage | Size`) plus gitignored `.claude/tasks/<slug>/` artifacts resume cleanly across `/clear`.
-- **Orchestrator protocol (Multi-LLM per division)**: fresh-context worker briefings and `<30-line` reports, plus `/sdlc-start-orchestration` and the interactive App CLI (`sdlc` / `sdlc-kit`) let **each SDLC division pick its own CLI, model & reasoning effort** across **12 terminal coding agents (+ Custom CLI)** (`Claude Code`, `Codex`, `Antigravity (agy)`, `GitHub Copilot CLI`, `OpenCode`, `Gemini CLI`, `Aider`, `Goose`, `Cline`, `Roo Code`, `Plandex`, `Amp`) in isolated git worktrees. Includes a zero-dependency arrow-key TUI (`role > CLI > model > effort`), live local model & effort discovery, `team.json` overwrite confirmation with `/refresh` (`/sdlc-refresh`), live `/` English slash palette, streaming cockpit commands (`/init`, `/audit`, `/issues`, `/dag`, `/board`, `/logs`, `/stats`), autonomous parallel DAG execution (`--run-all`, `--run-step`, `--approve-gate`), stdio MCP server (`sdlc-kit mcp`, 11 tools), design-review panel, user-only gates, conditional routing (`when`/`join`), anti-cheat artifact baselines, and deterministic CLI helpers (`clis`, `team`, `refresh`, `/`, `inspect`, `audit`, `issues`, `stats`, `mcp`, `--init-run`, `--prepare-step`, `--check-paths`, `--check-run`, `--run-status`, `--rerun-from`) (see [Multi-LLM team](#multi-llm-team-pick-your-model-per-division)).
+- **Multi-LLM orchestration**: each SDLC division (backend, frontend, QA, ...) can use its own CLI, model and reasoning effort, across 12 terminal coding agents plus a custom CLI: Claude Code, Codex, Antigravity (`agy`), GitHub Copilot CLI, OpenCode, Gemini CLI, Aider, Goose, Cline, Roo Code, Plandex and Amp. Workers run in isolated git worktrees, get a fresh-context briefing and send back a report of under 30 lines. You drive it from `/sdlc-start-orchestration`, the interactive cockpit (`sdlc`), or the deterministic helpers (`--init-run`, `--run-all`, `--approve-gate`, `--rerun-from`, `--check-run`, and more). It also ships a stdio MCP server (`sdlc-kit mcp`, 11 tools), a design-review panel, user-only gates and conditional routing (`when`/`join`). See [Multi-LLM team](#multi-llm-team-pick-your-model-per-division).
 
 ---
 
@@ -292,6 +292,15 @@ npx sdlc-kit --rerun-from .claude/tasks/<slug> backend --from qa --reason "fix e
 npx sdlc-kit stats --json                                                # aggregate runs, tokens, cost & sendbacks
 ```
 
+### Concurrency & safety
+
+`--run-all` and `--run-step` are safe to run from several processes at once:
+
+- `run.json` is revision-checked; a stale writer is rejected instead of overwriting newer state.
+- A step claim fences the worker: if the step was reset, superseded, or its dependents already progressed, the stale worker's commit is refused.
+- A gate cannot be approved while one of its prerequisites (direct or transitive) is being retried.
+- Re-running a `done` step whose dependents already progressed fails closed with a hint; use `--rerun-from` to reset the step and everything downstream.
+
 ### MCP Server (`sdlc-kit mcp`)
 
 Expose all 11 structured orchestration & workspace tools (`sdlc_inspect`, `sdlc_doctor`, `sdlc_audit`, `sdlc_issues`, `sdlc_list_clis`, `sdlc_init_run`, `sdlc_prepare_step`, `sdlc_run_status`, `sdlc_check_paths`, `sdlc_check_run`, `sdlc_rerun_from`) over stdio JSON-RPC 2.0 with zero runtime dependencies:
@@ -327,21 +336,21 @@ JSON Schemas for `team.json` and workflow files ship in [`schemas/`](schemas/). 
 
 ## Included Playbooks & Docs
 
-- **[sdlc-workflow](skills/sdlc-workflow/SKILL.md)** — 0 → Production SDLC playbook with 9 on-demand references:
-  - [architecture-checklist.md](skills/sdlc-workflow/references/architecture-checklist.md) — Idempotency, failure design, backward compatibility, data integrity
-  - [monolith-and-microservices.md](skills/sdlc-workflow/references/monolith-and-microservices.md) — Modular monolith boundaries, service extraction, outbox, tracing, sagas
-  - [clean-code.md](skills/sdlc-workflow/references/clean-code.md) — Coding discipline, layer boundaries, error handling, simplicity
-  - [quality-gates.md](skills/sdlc-workflow/references/quality-gates.md) — Auto-detect format, lint, vulncheck, secret scan, API QA & load/stress testing
-  - [security-checklist.md](skills/sdlc-workflow/references/security-checklist.md) — Multi-tenant isolation, session hygiene, OWASP, PII masking, audit logs
-  - [ai-security-checklist.md](skills/sdlc-workflow/references/ai-security-checklist.md) — LLM/agent security: OWASP LLM & Agentic Top 10, prompt injection, guardrails, red teaming, model supply chain
-  - [database-hygiene.md](skills/sdlc-workflow/references/database-hygiene.md) — Query plans, lock-safe migrations, pooling, short transactions, backups
-  - [incident-response.md](skills/sdlc-workflow/references/incident-response.md) — SEV1–SEV4 tiers, 5-minute mitigation rule, comms, post-mortems
-  - [developer-habits.md](skills/sdlc-workflow/references/developer-habits.md) — Observability, blameless post-mortems, code deletion, tech debt budget, DoD
-- **[sdlc-orchestrator](skills/sdlc-orchestrator/SKILL.md)** — Token-safe multi-agent briefing & handoff protocol:
-  - [team-protocol.md](skills/sdlc-orchestrator/references/team-protocol.md) — Board format, routing, gates, `run.json`, resume
-  - [team-dispatch.md](skills/sdlc-orchestrator/references/team-dispatch.md) — Role catalog, roster, model probe, headless CLI invocations, report extraction
-  - [team-debate.md](skills/sdlc-orchestrator/references/team-debate.md) — Design review, threads, dissent, live threads, message enum
-  - [workflows/](skills/sdlc-orchestrator/references/workflows/) — Built-in `feature`, `bugfix`, and `hotfix` step graphs
+- **[sdlc-workflow](skills/sdlc-workflow/SKILL.md)**: SDLC playbook from repo setup to production with 9 on-demand references:
+  - [architecture-checklist.md](skills/sdlc-workflow/references/architecture-checklist.md): Idempotency, failure design, backward compatibility, data integrity
+  - [monolith-and-microservices.md](skills/sdlc-workflow/references/monolith-and-microservices.md): Modular monolith boundaries, service extraction, outbox, tracing, sagas
+  - [clean-code.md](skills/sdlc-workflow/references/clean-code.md): Coding discipline, layer boundaries, error handling, simplicity
+  - [quality-gates.md](skills/sdlc-workflow/references/quality-gates.md): Auto-detect format, lint, vulncheck, secret scan, API QA & load/stress testing
+  - [security-checklist.md](skills/sdlc-workflow/references/security-checklist.md): Multi-tenant isolation, session hygiene, OWASP, PII masking, audit logs
+  - [ai-security-checklist.md](skills/sdlc-workflow/references/ai-security-checklist.md): LLM/agent security: OWASP LLM & Agentic Top 10, prompt injection, guardrails, red teaming, model supply chain
+  - [database-hygiene.md](skills/sdlc-workflow/references/database-hygiene.md): Query plans, lock-safe migrations, pooling, short transactions, backups
+  - [incident-response.md](skills/sdlc-workflow/references/incident-response.md): SEV1–SEV4 tiers, 5-minute mitigation rule, comms, post-mortems
+  - [developer-habits.md](skills/sdlc-workflow/references/developer-habits.md): Observability, blameless post-mortems, code deletion, tech debt budget, DoD
+- **[sdlc-orchestrator](skills/sdlc-orchestrator/SKILL.md)**: multi-agent briefing and handoff protocol that keeps token use low:
+  - [team-protocol.md](skills/sdlc-orchestrator/references/team-protocol.md): Board format, routing, gates, `run.json`, resume
+  - [team-dispatch.md](skills/sdlc-orchestrator/references/team-dispatch.md): Role catalog, roster, model probe, headless CLI invocations, report extraction
+  - [team-debate.md](skills/sdlc-orchestrator/references/team-debate.md): Design review, threads, dissent, live threads, message enum
+  - [workflows/](skills/sdlc-orchestrator/references/workflows/): Built-in `feature`, `bugfix`, and `hotfix` step graphs
 - **[CHANGELOG.md](CHANGELOG.md)** & **[CONTRIBUTING.md](CONTRIBUTING.md)**
 
 ---
@@ -404,7 +413,7 @@ npm test                                                                        
 node dist/bin/cli.js --dry-run --all                                                             # preview install without writing
 ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) before opening a PR.
+See [CONTRIBUTING.md](CONTRIBUTING.md) before opening a PR. This project follows the [Code of Conduct](CODE_OF_CONDUCT.md); report vulnerabilities via [SECURITY.md](SECURITY.md).
 
 ## License
 
