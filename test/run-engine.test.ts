@@ -4887,3 +4887,206 @@ test('fencing: a chain of skipped prerequisites is fenced, and a skipped join do
     /prerequisite was redone: a/,
   );
 });
+
+test('fencing: an expired retry of done A cannot overwrite it after a dependent consumed it and failed', () => {
+  const steps = [
+    { id: 'a', type: 'script', run: 'true' },
+    { id: 'b', type: 'script', run: 'true', needs: ['a'] },
+    { id: 'g', type: 'gate', needs: ['b'] },
+  ];
+  const { proj, taskDir } = writeTask(steps);
+  fs.writeFileSync(path.join(proj, '.sdlc', 'workflows', 't.json'), JSON.stringify({ name: 't', steps }));
+  initRun(taskDir, 't', { cwd: proj, homeDir: proj, force: true });
+  _runStateTestSeam.updateRunState(taskDir, (st) => {
+    st.steps.a = { status: 'done', attempts: 1 };
+  });
+  const byId = new Map(steps.map((s) => [s.id, s])) as never;
+  const runId = _runStateTestSeam.readRunState(taskDir).runId;
+  const token = _runStateTestSeam.claimStep(taskDir, 'a', 60_000, { runId }, byId);
+  _runStateTestSeam.updateRunState(taskDir, (st) => {
+    st.steps.b = { status: 'failed', attempts: 1 };
+  });
+  assert.throws(
+    () =>
+      _runStateTestSeam.commitStep(taskDir, 'a', token, (st) => {
+        Object.assign(st.steps.a as object, { status: 'done', attempts: 2 });
+      }),
+    /dependent already progressed: b/,
+  );
+});
+
+test('fencing: a live retry of a skipped branch under a skipped any_success join blocks gate approval', () => {
+  const steps = [
+    { id: 'a', type: 'agent', role: 'off' },
+    { id: 'b', type: 'agent', role: 'off', needs: ['a'] },
+    { id: 'x', type: 'script', run: 'true' },
+    { id: 'j', type: 'agent', role: 'off', needs: ['b', 'x'], join: 'any_success' },
+    { id: 'g', type: 'gate', needs: ['j'] },
+  ];
+  const { proj, taskDir } = writeTask(steps);
+  fs.writeFileSync(path.join(proj, '.sdlc', 'workflows', 't.json'), JSON.stringify({ name: 't', steps }));
+  initRun(taskDir, 't', { cwd: proj, homeDir: proj, force: true });
+  _runStateTestSeam.updateRunState(taskDir, (st) => {
+    st.steps.a = { status: 'skipped', attempts: 0, claim: { id: 'live', at: Date.now(), ttlMs: 60_000 } };
+    st.steps.b = { status: 'skipped', attempts: 0 };
+    st.steps.x = { status: 'done', attempts: 1 };
+    st.steps.j = { status: 'skipped', attempts: 0 };
+  });
+  assert.equal(approveGate(taskDir, 'g', { homeDir: proj }).ok, false);
+});
+
+test('fencing: an expired role-override run of a skipped step cannot commit after its dependent failed', () => {
+  const steps = [
+    { id: 'a', type: 'agent', role: 'off' },
+    { id: 'b', type: 'script', run: 'true', needs: ['a'] },
+    { id: 'g', type: 'gate', needs: ['b'] },
+  ];
+  const { proj, taskDir } = writeTask(steps);
+  fs.writeFileSync(path.join(proj, '.sdlc', 'workflows', 't.json'), JSON.stringify({ name: 't', steps }));
+  initRun(taskDir, 't', { cwd: proj, homeDir: proj, force: true });
+  _runStateTestSeam.updateRunState(taskDir, (st) => {
+    st.steps.a = { status: 'skipped', attempts: 0 };
+  });
+  const byId = new Map(steps.map((s) => [s.id, s])) as never;
+  const runId = _runStateTestSeam.readRunState(taskDir).runId;
+  const token = _runStateTestSeam.claimStep(taskDir, 'a', 60_000, { runId }, byId);
+  _runStateTestSeam.updateRunState(taskDir, (st) => {
+    st.steps.b = { status: 'failed', attempts: 1 };
+  });
+  assert.throws(
+    () =>
+      _runStateTestSeam.commitStep(taskDir, 'a', token, (st) => {
+        Object.assign(st.steps.a as object, { status: 'done', attempts: 1 });
+      }),
+    /dependent already progressed: b/,
+  );
+});
+
+test('fencing: a live retry beneath a when step blocks an any_success gate even when another branch is done', () => {
+  const steps = [
+    { id: 'u', type: 'script', run: 'true' },
+    { id: 'a', type: 'script', run: 'true', needs: ['u'] },
+    { id: 'b', type: 'script', run: 'true' },
+    { id: 'g', type: 'gate', needs: ['a', 'b'], join: 'any_success', when: { step: 'a', route: 'x' } },
+  ];
+  const { proj, taskDir } = writeTask(steps);
+  fs.writeFileSync(path.join(proj, '.sdlc', 'workflows', 't.json'), JSON.stringify({ name: 't', steps }));
+  initRun(taskDir, 't', { cwd: proj, homeDir: proj, force: true });
+  _runStateTestSeam.updateRunState(taskDir, (st) => {
+    st.steps.u = { status: 'done', attempts: 1, claim: { id: 'live', at: Date.now(), ttlMs: 60_000 } };
+    st.steps.a = { status: 'done', attempts: 1 };
+    st.steps.b = { status: 'done', attempts: 1 };
+  });
+  assert.equal(approveGate(taskDir, 'g', { homeDir: proj }).ok, false);
+});
+
+test('fencing: an any_success join satisfied only later does not hide that it consumed the retried step', () => {
+  const steps = [
+    { id: 'a', type: 'script', run: 'true' },
+    { id: 'b', type: 'script', run: 'true' },
+    { id: 'j', type: 'script', run: 'true', needs: ['a', 'b'], join: 'any_success' },
+    { id: 'g', type: 'gate', needs: ['j'] },
+  ];
+  const { proj, taskDir } = writeTask(steps);
+  fs.writeFileSync(path.join(proj, '.sdlc', 'workflows', 't.json'), JSON.stringify({ name: 't', steps }));
+  initRun(taskDir, 't', { cwd: proj, homeDir: proj, force: true });
+  _runStateTestSeam.updateRunState(taskDir, (st) => {
+    st.steps.a = { status: 'done', attempts: 1 };
+  });
+  const byId = new Map(steps.map((s) => [s.id, s])) as never;
+  const runId = _runStateTestSeam.readRunState(taskDir).runId;
+  const token = _runStateTestSeam.claimStep(taskDir, 'a', 60_000, { runId }, byId);
+  _runStateTestSeam.updateRunState(taskDir, (st) => {
+    st.steps.j = { status: 'failed', attempts: 1 };
+    st.steps.b = { status: 'done', attempts: 1 };
+  });
+  assert.throws(
+    () =>
+      _runStateTestSeam.commitStep(taskDir, 'a', token, (st) => {
+        Object.assign(st.steps.a as object, { status: 'done', attempts: 2 });
+      }),
+    /dependent already progressed: j/,
+  );
+});
+
+test('fencing: a dependent that ran during the retry fails the commit closed, even below a join satisfied elsewhere', () => {
+  const steps = [
+    { id: 'u', type: 'script', run: 'true' },
+    { id: 'a', type: 'agent', role: 'off', needs: ['u'] },
+    { id: 'b', type: 'script', run: 'true' },
+    { id: 'j', type: 'script', run: 'true', needs: ['a', 'b'], join: 'any_success' },
+    { id: 'd', type: 'script', run: 'true', needs: ['j'] },
+    { id: 'g', type: 'gate', needs: ['d'] },
+  ];
+  const { proj, taskDir } = writeTask(steps);
+  fs.writeFileSync(path.join(proj, '.sdlc', 'workflows', 't.json'), JSON.stringify({ name: 't', steps }));
+  initRun(taskDir, 't', { cwd: proj, homeDir: proj, force: true });
+  _runStateTestSeam.updateRunState(taskDir, (st) => {
+    st.steps.u = { status: 'done', attempts: 1 };
+    st.steps.a = { status: 'skipped', attempts: 0 };
+    st.steps.b = { status: 'done', attempts: 1 };
+  });
+  const byId = new Map(steps.map((s) => [s.id, s])) as never;
+  const runId = _runStateTestSeam.readRunState(taskDir).runId;
+  const token = _runStateTestSeam.claimStep(taskDir, 'u', 60_000, { runId }, byId);
+  _runStateTestSeam.updateRunState(taskDir, (st) => {
+    st.steps.j = { status: 'done', attempts: 1 };
+    st.steps.d = { status: 'done', attempts: 1 };
+  });
+  assert.throws(
+    () =>
+      _runStateTestSeam.commitStep(taskDir, 'u', token, (st) => {
+        Object.assign(st.steps.u as object, { status: 'done', attempts: 2 });
+      }),
+    /dependent already progressed/,
+  );
+});
+
+test('fencing: re-approving a gate during a retry discards the stale commit', () => {
+  const steps = [
+    { id: 'a', type: 'script', run: 'true' },
+    { id: 'g', type: 'gate', needs: ['a'] },
+  ];
+  const { proj, taskDir } = writeTask(steps);
+  fs.writeFileSync(path.join(proj, '.sdlc', 'workflows', 't.json'), JSON.stringify({ name: 't', steps }));
+  initRun(taskDir, 't', { cwd: proj, homeDir: proj, force: true });
+  _runStateTestSeam.updateRunState(taskDir, (st) => {
+    st.steps.a = { status: 'skipped', attempts: 0 };
+  });
+  const byId = new Map(steps.map((s) => [s.id, s])) as never;
+  const runId = _runStateTestSeam.readRunState(taskDir).runId;
+  const token = _runStateTestSeam.claimStep(taskDir, 'a', 60_000, { runId }, byId);
+  _runStateTestSeam.updateRunState(taskDir, (st) => {
+    st.steps.g = { status: 'done', attempts: 0, approvedBy: 'user' };
+  });
+  assert.throws(
+    () =>
+      _runStateTestSeam.commitStep(taskDir, 'a', token, (st) => {
+        Object.assign(st.steps.a as object, { status: 'failed', attempts: 1 });
+      }),
+    /dependent already progressed: g/,
+  );
+});
+
+test('retryingAncestors stays fast on a long linear chain of when links', () => {
+  const steps: Array<Record<string, unknown>> = [{ id: 's0', type: 'script', run: 'true' }];
+  for (let i = 1; i <= 40; i++) {
+    steps.push({
+      id: `s${i}`,
+      type: 'script',
+      run: 'true',
+      needs: [`s${i - 1}`],
+      when: { step: `s${i - 1}`, route: 'x' },
+    });
+  }
+  steps.push({ id: 'g', type: 'gate', needs: ['s40'] });
+  const { proj, taskDir } = writeTask(steps);
+  fs.writeFileSync(path.join(proj, '.sdlc', 'workflows', 't.json'), JSON.stringify({ name: 't', steps }));
+  initRun(taskDir, 't', { cwd: proj, homeDir: proj, force: true });
+  _runStateTestSeam.updateRunState(taskDir, (st) => {
+    st.steps.s0 = { status: 'done', attempts: 1, claim: { id: 'live', at: Date.now(), ttlMs: 60_000 } };
+  });
+  const t0 = Date.now();
+  approveGate(taskDir, 'g', { homeDir: proj });
+  assert.ok(Date.now() - t0 < 3000);
+});

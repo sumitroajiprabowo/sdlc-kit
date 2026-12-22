@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.17.8] - 2026-12-22
+
+### Fixed
+- `run-engine`: final fencing hardening after another Codex review pass. Retrying a `done` or `skipped` step now fails closed at commit if any transitive dependent progressed meanwhile (attempt count, or `ver` for gates, so a gate re-approval is seen), including dependents that failed or blocked after consuming the old result; there is deliberately no `any_success` exemption there, so redo such a step with `--rerun-from <id>`. Gate readiness now sees live retries beneath a `when` step and under skipped `any_success` joins, and a skipped step run by role override counts as a live prerequisite. A retry of a failed or blocked branch is no longer treated as a first attempt. Ancestor and dependent traversals are memoized/indexed, fixing exponential time on long `when` chains under the run lock (#171, #172, #173, #174, #175, #176, #177).
+
 ## [0.17.7] - 2026-12-22
 
 ### Fixed

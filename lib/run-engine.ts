@@ -646,6 +646,39 @@ export interface ExpectedStepSelection {
 }
 
 /** Per-process: claim token -> prerequisites that were already done (with their ver/attempts) when claimed. */
+/**
+ * Per-process: claim token -> attempt counts of every transitive dependent when claimed. Deliberately no
+ * any_success exemption: any dependent that ran while we were retrying may have consumed our old result, so the
+ * commit fails closed and the operator redoes it with --rerun-from.
+ */
+const claimDependents = new Map<string, Map<string, string>>();
+
+/** Progress marker of a dependent: its attempt count, plus `ver` for gates (an approval does not bump attempts). */
+function progressMark(st: StepState | undefined, isGate: boolean): string {
+  return `${st?.attempts ?? 0}:${isGate ? (st?.ver ?? 0) : ''}`;
+}
+
+function transitiveDependentIds(stepId: string, byId: Map<string, WorkflowStep>): string[] {
+  const dependents = new Map<string, string[]>();
+  for (const [id, st] of byId) {
+    for (const need of st.needs ?? []) {
+      const list = dependents.get(need);
+      if (list) list.push(id);
+      else dependents.set(need, [id]);
+    }
+  }
+  const out = new Set<string>();
+  const queue = [stepId];
+  while (queue.length > 0) {
+    for (const id of dependents.get(queue.pop() as string) ?? []) {
+      if (out.has(id) || id === stepId) continue;
+      out.add(id);
+      queue.push(id);
+    }
+  }
+  return [...out];
+}
+
 const claimInputs = new Map<string, Map<string, number | 'skipped' | undefined>>();
 
 /** Prerequisites this worker built on that were redone (new attempt or reset) since its claim. */
@@ -738,6 +771,17 @@ function claimStep(
         };
         skipWalk(stepId);
         claimInputs.set(token, seen);
+        // Only a retry of a finished step consults this snapshot at commit.
+        if (cur.status === 'done' || cur.status === 'skipped')
+          claimDependents.set(
+            token,
+            new Map(
+              transitiveDependentIds(stepId, byId).map((id) => [
+                id,
+                progressMark(state.steps[id], byId.get(id)?.type === 'gate'),
+              ]),
+            ),
+          );
       }
     },
     DEFAULT_CAS_MAX_ATTEMPTS,
@@ -749,6 +793,7 @@ function claimStep(
 function releaseClaim(taskDir: string, stepId: string, token: string): void {
   if (!token) return;
   claimInputs.delete(token);
+  claimDependents.delete(token);
   try {
     withRunLock(taskDir, () => {
       runWithCasRetry(taskDir, (state) => {
@@ -935,6 +980,18 @@ function commitStep(
             );
           }
         }
+        if (newStatus !== 'skipped' && (prevStatus === 'done' || prevStatus === 'skipped')) {
+          // A dependent consumed this step's result (and may have failed or blocked) since the claim.
+          const downstream = claimDependents.get(token) ?? new Map<string, string>();
+          const movedOn = [...downstream]
+            .filter(([id, was]) => progressMark(state.steps[id], wf?.get(id)?.type === 'gate') !== was)
+            .map(([id]) => id);
+          if (movedOn.length > 0) {
+            throw new Error(
+              `Step "${stepId}" was reset or superseded while running (dependent already progressed: ${movedOn.join(', ')}); its result was discarded`,
+            );
+          }
+        }
         if (
           wf &&
           newStatus !== 'skipped' &&
@@ -942,7 +999,12 @@ function commitStep(
         ) {
           // Never replace progressed work: an expired worker resuming after another worker completed the step
           // and its dependents progressed (or a gate was approved) must not publish over them.
-          const progressed = doneDependents(state, stepId, wf, prevStatus !== 'done');
+          const progressed = doneDependents(
+            state,
+            stepId,
+            wf,
+            prevStatus === undefined || prevStatus === 'pending' || prevStatus === 'skipped',
+          );
           if (progressed.length > 0) {
             throw new Error(
               `Step "${stepId}" was reset or superseded while running (dependent already progressed: ${progressed.join(', ')}); its result was discarded`,
@@ -2021,7 +2083,11 @@ function retryingPrerequisites(stepId: string, state: RunState, byId: Map<string
 function retryingAncestors(stepId: string, state: RunState, byId: Map<string, WorkflowStep>): string[] {
   const out = new Set<string>();
   const visiting = new Set<string>();
+  // Workflows are acyclic (`when.step` must be in `needs`), so a node's result never depends on the path to it.
+  const memo = new Map<string, string[]>();
   const walk = (id: string): string[] => {
+    const cached = memo.get(id);
+    if (cached) return cached;
     if (visiting.has(id)) return [];
     visiting.add(id);
     const step = byId.get(id);
@@ -2032,7 +2098,10 @@ function retryingAncestors(stepId: string, state: RunState, byId: Map<string, Wo
     };
     let result: string[];
     if (step?.join === 'any_success') {
-      const live = needs.filter((dep) => state.steps[dep]?.status !== 'skipped' || hasLiveClaim(state.steps[dep]));
+      const skippedJoin = state.steps[id]?.status === 'skipped';
+      const live = needs.filter(
+        (dep) => skippedJoin || state.steps[dep]?.status !== 'skipped' || hasLiveClaim(state.steps[dep]),
+      );
       const perBranch = live.map((dep) => ({ dep, bad: branch(dep) }));
       const good = perBranch.some((b) => state.steps[b.dep]?.status === 'done' && b.bad.length === 0);
       // A skipped join is already decided: another branch's success cannot hide a retry running under it.
@@ -2044,7 +2113,12 @@ function retryingAncestors(stepId: string, state: RunState, byId: Map<string, Wo
     }
     visiting.delete(id);
     const whenId = (step?.when as { step?: string } | undefined)?.step;
-    if (whenId && hasLiveClaim(state.steps[whenId])) result = [...result, whenId];
+    if (whenId) {
+      // The route of a `when` step depends on everything that step built on, not only on the step itself.
+      result = [...result, ...(hasLiveClaim(state.steps[whenId]) ? [whenId] : []), ...walk(whenId)];
+    }
+    result = [...new Set(result)];
+    memo.set(id, result);
     return result;
   };
   for (const r of walk(stepId)) out.add(r);
