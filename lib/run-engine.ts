@@ -123,52 +123,145 @@ function ownerAlive(token: string): boolean {
   }
 }
 
+/** Reset a just-published file's mtime so lease and staleness ages count from publication, not from the tmp write. */
+function touchNow(file: string): void {
+  try {
+    const now = new Date();
+    fs.utimesSync(file, now, now);
+  } catch {
+    // best effort
+  }
+}
+
+/** A fully written `pid-random` owner token; anything else (empty, truncated) may be a write in progress. */
+function isCompleteToken(token: string): boolean {
+  return /^\d+-[a-z0-9]+$/.test(token);
+}
+
+const LOCK_STALE_MS = 30_000;
+const LOCK_LEASE_MS = 600_000;
+
+/** Whether a claim file is still held by a live contender (empty/unreadable claims stay live until LOCK_LEASE_MS). */
+function isClaimLive(claimPath: string): boolean {
+  let age: number;
+  try {
+    age = Date.now() - fs.statSync(claimPath).mtimeMs;
+  } catch {
+    return true;
+  }
+  let token: string;
+  try {
+    token = fs.readFileSync(claimPath, 'utf8');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return true;
+    return age <= LOCK_LEASE_MS;
+  }
+  if (!isCompleteToken(token)) return age <= LOCK_LEASE_MS; // possibly a partially written token
+  return ownerAlive(token) && age <= LOCK_LEASE_MS;
+}
+
 /**
- * Create the takeover mutex atomically: the token is written to a private file first and hard-linked into place,
- * so the mutex is never observable empty. A dead mutex (crashed taker) is moved aside and its token verified, and
- * put back if what was moved turns out to be a live taker's.
+ * Take over a stale `run.lock` using identity-keyed claims (`run.lock.claim-<ino>-<mtimeMs>-<gen>`).
+ *
+ * Why this is race-free: a stale lock's owner is dead, newcomers' atomic creates fail while it exists,
+ * and only one contender wins each claim generation (atomic hard-link, or O_EXCL fallback). The winner
+ * re-verifies the lock's inode, mtime, and content before atomically replacing it with `renameSync`.
+ *
+ * Assumptions:
+ * - Mutual exclusion holds unless a process is suspended longer than the 10-minute lease
+ *   (`LOCK_LEASE_MS`) inside a short critical section (lease assumption).
+ * - Owner liveness is a pid probe, so contenders must share one PID namespace (one host or container).
+ * - Old-version (`<=0.17.4`) processes using the legacy takeover protocol must not run concurrently
+ *   against the same task directory during upgrade.
  */
-function acquireTakeoverMutex(takeoverPath: string, owner: string): boolean {
-  const tmp = `${takeoverPath}.${owner}.tmp`;
+function claimStaleLock(lockPath: string, seen: fs.Stats, owner: string): boolean {
+  const identity = `${seen.ino}-${seen.mtimeMs}`;
+  const age = Date.now() - seen.mtimeMs;
+  let observed: string | null = null;
+  try {
+    observed = fs.readFileSync(lockPath, 'utf8');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    if (age <= LOCK_LEASE_MS) return false;
+  }
+  if (age <= LOCK_LEASE_MS && (observed === null || !isCompleteToken(observed) || ownerAlive(observed))) return false;
+
+  const tmp = `${lockPath}.${owner}.tmp`;
+  const claimPrefix = `${lockPath}.claim-${identity}-`;
   try {
     fs.writeFileSync(tmp, owner);
-    for (let attempt = 0; attempt < 2; attempt++) {
+    let n = 0;
+    for (; ; n++) {
+      const candidate = `${claimPrefix}${n}`;
+      let created = false;
       try {
-        fs.linkSync(tmp, takeoverPath);
-        return true;
+        fs.linkSync(tmp, candidate);
+        touchNow(candidate); // the tmp file's mtime predates publication; the lease starts now
+        created = true;
       } catch (err) {
         const code = (err as NodeJS.ErrnoException).code;
         if (code === 'EPERM' || code === 'ENOTSUP' || code === 'ENOSYS' || code === 'EXDEV') {
-          // No hard links on this filesystem: fall back to an exclusive create.
           try {
-            fs.writeFileSync(takeoverPath, owner, { flag: 'wx' });
-            return true;
+            fs.writeFileSync(candidate, owner, { flag: 'wx' });
+            created = true;
           } catch (e2) {
             if ((e2 as NodeJS.ErrnoException).code !== 'EEXIST') return false;
           }
-        } else if (code !== 'EEXIST') return false;
-      }
-      try {
-        const held = fs.readFileSync(takeoverPath, 'utf8');
-        const age = Date.now() - fs.statSync(takeoverPath).mtimeMs;
-        if (!(age > 10_000 || !ownerAlive(held))) return false; // a live taker holds it
-        const aside = `${takeoverPath}.dead-${owner}`;
-        fs.renameSync(takeoverPath, aside);
-        if (fs.readFileSync(aside, 'utf8') !== held) {
-          try {
-            fs.linkSync(aside, takeoverPath); // we moved a live taker's mutex: put it back
-          } catch {
-            // someone else already holds a mutex
-          }
-          fs.rmSync(aside, { force: true });
+        } else if (code !== 'EEXIST') {
           return false;
         }
-        fs.rmSync(aside, { force: true });
-      } catch {
-        return false;
       }
+      if (created) {
+        break;
+      }
+      try {
+        if (
+          fs.readFileSync(candidate, 'utf8') === owner &&
+          Date.now() - fs.statSync(candidate).mtimeMs <= LOCK_LEASE_MS / 2
+        ) {
+          break; // our own claim from an earlier aborted attempt: resume it
+        }
+      } catch {
+        // fall through to the liveness check
+      }
+      if (isClaimLive(candidate)) return false;
     }
-    return false;
+
+    let matches = false;
+    let replaced = false; // the lock is confirmed gone or different: identity X can never come back
+    try {
+      const cur = fs.statSync(lockPath);
+      if (cur.ino === seen.ino && cur.mtimeMs === seen.mtimeMs) {
+        matches = observed === null ? true : fs.readFileSync(lockPath, 'utf8') === observed;
+      } else replaced = true;
+    } catch (err) {
+      replaced = (err as NodeJS.ErrnoException).code === 'ENOENT';
+    }
+    if (!matches) {
+      // Only a confirmed replacement may drop the claim; after a transient error the generation must stay occupied
+      // so a second contender cannot win it again.
+      if (replaced) fs.rmSync(`${claimPrefix}${n}`, { force: true });
+      return false;
+    }
+
+    // Fresh tmp inode so `lockPath` never shares an inode with `claimPath`, then atomic overwrite.
+    fs.rmSync(tmp, { force: true });
+    fs.writeFileSync(tmp, owner);
+    // The claim must still be well inside its lease, or a successor generation may already be installing.
+    if (Date.now() - fs.statSync(`${claimPrefix}${n}`).mtimeMs > LOCK_LEASE_MS / 2) return false;
+    touchNow(tmp); // the lease counts from publication, not from the tmp write
+    fs.renameSync(tmp, lockPath);
+
+    const dir = path.dirname(lockPath);
+    const claimBase = `${path.basename(lockPath)}.claim-${identity}-`;
+    try {
+      for (const entry of fs.readdirSync(dir)) {
+        if (entry.startsWith(claimBase)) fs.rmSync(path.join(dir, entry), { force: true });
+      }
+    } catch {
+      // best-effort cleanup
+    }
+    return true;
   } catch {
     return false;
   } finally {
@@ -176,49 +269,46 @@ function acquireTakeoverMutex(takeoverPath: string, owner: string): boolean {
   }
 }
 
-/**
- * Remove a lock seen as stale. Takers are serialized by a short-lived mutex and re-verify the lock (mtime and
- * content) under it, so the only thing ever unlinked is the exact dead lock that was observed.
- */
-function takeOverStaleLock(lockPath: string, takeoverPath: string, seen: fs.Stats, owner: string): void {
-  if (!acquireTakeoverMutex(takeoverPath, owner)) return; // another contender is taking over
+/** Atomically create `lockPath` with `owner` via hard-link from a private tmp file (O_EXCL fallback). */
+function tryCreateLock(lockPath: string, owner: string): boolean {
+  const tmp = `${lockPath}.${owner}.tmp`;
   try {
-    const observed = fs.readFileSync(lockPath, 'utf8');
-    // A live pid may just be slow, but a lock held for 10 minutes is a reused pid, not a short section.
-    if (ownerAlive(observed) && Date.now() - seen.mtimeMs < 600_000) return;
-    const now = fs.statSync(lockPath);
-    if (now.mtimeMs === seen.mtimeMs && now.ino === seen.ino) {
-      if (fs.readFileSync(lockPath, 'utf8') === observed) fs.rmSync(lockPath, { force: true });
-    }
-  } catch {
-    // lock vanished meanwhile
-  } finally {
+    fs.writeFileSync(tmp, owner);
     try {
-      if (fs.readFileSync(takeoverPath, 'utf8') === owner) fs.rmSync(takeoverPath, { force: true });
-    } catch {
-      // already gone
+      fs.linkSync(tmp, lockPath);
+      touchNow(lockPath); // the tmp file's mtime predates publication; the lease starts now
+      return true;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === 'EEXIST') return false;
+      if (code === 'EPERM' || code === 'ENOTSUP' || code === 'ENOSYS' || code === 'EXDEV') {
+        try {
+          fs.writeFileSync(lockPath, owner, { flag: 'wx' });
+          return true;
+        } catch (e2) {
+          if ((e2 as NodeJS.ErrnoException).code === 'EEXIST') return false;
+          throw e2;
+        }
+      }
+      throw err;
     }
+  } finally {
+    fs.rmSync(tmp, { force: true });
   }
 }
 
-/** Take the per-run mutation lock (`run.lock`, O_EXCL). Only ever held across short synchronous sections. */
+/** Take the per-run mutation lock (`run.lock`). Only ever held across short synchronous sections. */
 function lockRun(taskDir: string): () => void {
   const lockPath = path.join(taskDir, 'run.lock');
   if (heldRunLocks.has(lockPath)) return () => {};
-  const takeoverPath = `${lockPath}.takeover`;
   const owner = `${process.pid}-${Math.random().toString(36).slice(2, 10)}`;
   const deadline = Date.now() + 10_000;
   for (;;) {
-    try {
-      fs.writeFileSync(lockPath, owner, { flag: 'wx' });
-      break;
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
-    }
+    if (tryCreateLock(lockPath, owner)) break;
     if (Date.now() > deadline) throw new Error(`Timed out waiting for run lock ${lockPath}`);
     try {
       const seen = fs.statSync(lockPath);
-      if (Date.now() - seen.mtimeMs > 30_000) takeOverStaleLock(lockPath, takeoverPath, seen, owner);
+      if (Date.now() - seen.mtimeMs > LOCK_STALE_MS && claimStaleLock(lockPath, seen, owner)) break;
     } catch {
       // lock vanished or was taken over meanwhile; retry
     }
@@ -235,7 +325,7 @@ function lockRun(taskDir: string): () => void {
   };
 }
 
-function withRunLock<T>(taskDir: string, fn: () => T): T {
+export function withRunLock<T>(taskDir: string, fn: () => T): T {
   const unlock = lockRun(taskDir);
   try {
     return fn();

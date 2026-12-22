@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { checkRun, findSeparationViolations } from '../lib/check-run.js';
 import { parseArgs } from '../lib/installer.js';
 import { DEFAULT_PACKAGE_ROOT } from '../lib/manifest.js';
@@ -29,6 +30,7 @@ import {
   runUntilGate,
   setupRoleWorktree,
   verifyOwnedPaths,
+  withRunLock,
 } from '../lib/run-engine.js';
 
 const tempDirs: string[] = [];
@@ -1785,18 +1787,20 @@ test('runProcess never rejects on invalid arguments', async () => {
   assert.match(res.stderr, /NUL|null bytes|invalid/i);
 });
 
-test('a stale run.lock is taken over, a fresh one is never removed', async () => {
+test('a stale run.lock with dead owner is taken over and leaves no claim or tmp files', async () => {
   const { proj, taskDir } = writeTask([{ id: 'checks', type: 'script', run: 'node -e ""' }]);
   const lock = path.join(taskDir, 'run.lock');
-  fs.writeFileSync(lock, 'dead-owner');
+  const deadPid = spawnSync(process.execPath, ['-e', '']).pid ?? 999_999;
+  fs.writeFileSync(lock, `${deadPid}-dead`);
   const old = new Date(Date.now() - 120_000);
   fs.utimesSync(lock, old, old);
+
   const runner = async () => ({ status: 0, stdout: 'ok', stderr: '' });
   const res = await runStepAsync(taskDir, 'checks', { cwd: proj, asyncRunner: runner });
   assert.equal(res.status, 'done');
   assert.equal(fs.existsSync(lock), false);
   assert.deepEqual(
-    fs.readdirSync(taskDir).filter((f) => f.startsWith('run.lock.stale-')),
+    fs.readdirSync(taskDir).filter((f) => f.startsWith('run.lock.claim-') || f.endsWith('.tmp')),
     [],
   );
 });
@@ -1938,46 +1942,160 @@ test('a fast panelist finishing before a reset leaves no member log behind', asy
   );
 });
 
-test('a stale lock is taken over, and a crashed taker mutex does not block the run', async () => {
-  const { proj, taskDir } = writeTask([{ id: 'checks', type: 'script', run: 'node -e ""' }]);
+test('withRunLock recovers from a crashed claim (dead-pid token in claim-<X>-0) and acquires the lock', () => {
+  const taskDir = makeTempDir('sdlc-lock-gen1-');
   const lock = path.join(taskDir, 'run.lock');
-  const mutex = `${lock}.takeover`;
+  const deadPid = spawnSync(process.execPath, ['-e', '']).pid ?? 999_999;
   const old = new Date(Date.now() - 120_000);
-  fs.writeFileSync(lock, 'dead-owner');
+  fs.writeFileSync(lock, `${deadPid}-owner`);
   fs.utimesSync(lock, old, old);
-  fs.writeFileSync(mutex, 'dead-taker');
-  fs.utimesSync(mutex, old, old);
-  const res = await runStepAsync(taskDir, 'checks', {
-    cwd: proj,
-    asyncRunner: async () => ({ status: 0, stdout: 'ok', stderr: '' }),
+  const seen = fs.statSync(lock);
+  const identity = `${seen.ino}-${seen.mtimeMs}`;
+  fs.writeFileSync(`${lock}.claim-${identity}-0`, `${deadPid}-crashed`);
+
+  let acquired = false;
+  withRunLock(taskDir, () => {
+    acquired = true;
+    assert.ok(fs.existsSync(lock));
+    // All claims for the stale identity are cleaned up once takeover succeeds.
+    assert.deepEqual(
+      fs.readdirSync(taskDir).filter((f) => f.startsWith('run.lock.claim-') || f.endsWith('.tmp')),
+      [],
+    );
   });
-  assert.equal(res.status, 'done');
-  assert.deepEqual(
-    fs.readdirSync(taskDir).filter((f) => f.includes('.stale-') || f.endsWith('.takeover')),
-    [],
-  );
+  assert.equal(acquired, true);
+  assert.equal(fs.existsSync(lock), false);
 });
 
-test('a stale lock is not taken over while another taker holds a fresh mutex', async () => {
-  const { proj, taskDir } = writeTask([{ id: 'checks', type: 'script', run: 'node -e ""' }]);
+test('a live claim blocks takeover until the lock is removed and acquired via normal creation', () => {
+  const taskDir = makeTempDir('sdlc-lock-live-claim-');
   const lock = path.join(taskDir, 'run.lock');
-  const mutex = `${lock}.takeover`;
+  const removedMarker = path.join(taskDir, 'removed.marker');
+  const deadPid = spawnSync(process.execPath, ['-e', '']).pid ?? 999_999;
   const old = new Date(Date.now() - 120_000);
-  fs.writeFileSync(lock, 'dead-owner');
+  fs.writeFileSync(lock, `${deadPid}-owner`);
   fs.utimesSync(lock, old, old);
-  fs.writeFileSync(mutex, `${process.pid}-taker`);
+  const seen = fs.statSync(lock);
+  const identity = `${seen.ino}-${seen.mtimeMs}`;
+  fs.writeFileSync(`${lock}.claim-${identity}-0`, `${process.pid}-x`);
+
+  // Spawn before the blocking lockRun call; lockRun sleeps synchronously.
   spawn(
     process.execPath,
-    ['-e', `setTimeout(() => require('fs').rmSync(${JSON.stringify(mutex)}, { force: true }), 300)`],
+    [
+      '-e',
+      `setTimeout(() => { const fs = require('fs'); fs.rmSync(${JSON.stringify(lock)}, { force: true }); fs.writeFileSync(${JSON.stringify(removedMarker)}, '1'); }, 300)`,
+    ],
     { stdio: 'ignore' },
   ).unref();
+
   const started = Date.now();
-  const res = await runStepAsync(taskDir, 'checks', {
-    cwd: proj,
-    asyncRunner: async () => ({ status: 0, stdout: 'ok', stderr: '' }),
+  let acquired = false;
+  withRunLock(taskDir, () => {
+    acquired = true;
   });
-  assert.equal(res.status, 'done');
-  assert.ok(Date.now() - started >= 250, 'waited for the other taker to finish');
+  assert.equal(acquired, true);
+  assert.ok(Date.now() - started >= 250, 'waited for the lock to be removed instead of taking over');
+  assert.equal(fs.existsSync(removedMarker), true, 'acquisition happened after child removed run.lock');
+  assert.equal(fs.existsSync(lock), false);
+});
+
+test('an empty run.lock (age > 30s, < lease) is not taken over', () => {
+  const taskDir = makeTempDir('sdlc-lock-empty-');
+  const lock = path.join(taskDir, 'run.lock');
+  const removedMarker = path.join(taskDir, 'removed.marker');
+  fs.writeFileSync(lock, '');
+  const old = new Date(Date.now() - 120_000);
+  fs.utimesSync(lock, old, old);
+
+  spawn(
+    process.execPath,
+    [
+      '-e',
+      `setTimeout(() => { const fs = require('fs'); fs.rmSync(${JSON.stringify(lock)}, { force: true }); fs.writeFileSync(${JSON.stringify(removedMarker)}, '1'); }, 300)`,
+    ],
+    { stdio: 'ignore' },
+  ).unref();
+
+  const started = Date.now();
+  let acquired = false;
+  withRunLock(taskDir, () => {
+    acquired = true;
+  });
+  assert.equal(acquired, true);
+  assert.ok(Date.now() - started >= 250, 'waited for empty run.lock to be removed instead of taking over');
+  assert.equal(fs.existsSync(removedMarker), true, 'acquisition happened after child removed empty run.lock');
+  assert.equal(fs.existsSync(lock), false);
+});
+
+test('an empty claim file is not treated dead after 10s', () => {
+  const taskDir = makeTempDir('sdlc-lock-empty-claim-');
+  const lock = path.join(taskDir, 'run.lock');
+  const removedMarker = path.join(taskDir, 'removed.marker');
+  const deadPid = spawnSync(process.execPath, ['-e', '']).pid ?? 999_999;
+  const old = new Date(Date.now() - 120_000);
+  fs.writeFileSync(lock, `${deadPid}-owner`);
+  fs.utimesSync(lock, old, old);
+  const seen = fs.statSync(lock);
+  const identity = `${seen.ino}-${seen.mtimeMs}`;
+  const claimPath = `${lock}.claim-${identity}-0`;
+  fs.writeFileSync(claimPath, '');
+  const claimOld = new Date(Date.now() - 60_000);
+  fs.utimesSync(claimPath, claimOld, claimOld);
+
+  spawn(
+    process.execPath,
+    [
+      '-e',
+      `setTimeout(() => { const fs = require('fs'); fs.rmSync(${JSON.stringify(lock)}, { force: true }); fs.writeFileSync(${JSON.stringify(removedMarker)}, '1'); }, 300)`,
+    ],
+    { stdio: 'ignore' },
+  ).unref();
+
+  const started = Date.now();
+  let acquired = false;
+  withRunLock(taskDir, () => {
+    acquired = true;
+  });
+  assert.equal(acquired, true);
+  assert.ok(Date.now() - started >= 250, 'waited because empty claim older than 10s stayed live until lease');
+  assert.equal(fs.existsSync(removedMarker), true, 'acquisition happened after child removed run.lock');
+  assert.equal(fs.existsSync(lock), false);
+});
+
+test('a truncated claim token is not treated dead after 10s', () => {
+  const taskDir = makeTempDir('sdlc-lock-trunc-claim-');
+  const lock = path.join(taskDir, 'run.lock');
+  const removedMarker = path.join(taskDir, 'removed.marker');
+  const deadPid = spawnSync(process.execPath, ['-e', '']).pid ?? 999_999;
+  const old = new Date(Date.now() - 120_000);
+  fs.writeFileSync(lock, `${deadPid}-owner`);
+  fs.utimesSync(lock, old, old);
+  const seen = fs.statSync(lock);
+  const identity = `${seen.ino}-${seen.mtimeMs}`;
+  const claimPath = `${lock}.claim-${identity}-0`;
+  fs.writeFileSync(claimPath, String(process.pid).slice(0, -1) || '1'); // partial write: pid prefix only
+  const claimOld = new Date(Date.now() - 60_000);
+  fs.utimesSync(claimPath, claimOld, claimOld);
+
+  spawn(
+    process.execPath,
+    [
+      '-e',
+      `setTimeout(() => { const fs = require('fs'); fs.rmSync(${JSON.stringify(lock)}, { force: true }); fs.writeFileSync(${JSON.stringify(removedMarker)}, '1'); }, 300)`,
+    ],
+    { stdio: 'ignore' },
+  ).unref();
+
+  const started = Date.now();
+  let acquired = false;
+  withRunLock(taskDir, () => {
+    acquired = true;
+  });
+  assert.equal(acquired, true);
+  assert.ok(Date.now() - started >= 250, 'waited because truncated claim older than 10s stayed live until lease');
+  assert.equal(fs.existsSync(removedMarker), true, 'acquisition happened after child removed run.lock');
+  assert.equal(fs.existsSync(lock), false);
 });
 
 test('a panel log never overwrites a step artifact of the same name', async () => {
@@ -2010,20 +2128,78 @@ test('a panel log whose name differs from an artifact only by case is kept on a 
   assert.deepEqual(files.sort(), ['Review-Reviewer.log', 'review-reviewer.log']);
 });
 
-test('a dead taker mutex is cleared and leaves no temp files behind', async () => {
-  const { proj, taskDir } = writeTask([{ id: 'checks', type: 'script', run: 'node -e ""' }]);
+test('stress: 8 processes racing over one stale lock produce exact counter 160 without overlap', async () => {
+  const taskDir = makeTempDir('sdlc-lock-stress-');
   const lock = path.join(taskDir, 'run.lock');
+  const counterPath = path.join(taskDir, 'counter.txt');
+  const markerPath = path.join(taskDir, 'inside.marker');
+  const deadPid = spawnSync(process.execPath, ['-e', '']).pid ?? 999_999;
   const old = new Date(Date.now() - 120_000);
-  fs.writeFileSync(lock, 'dead-owner');
+  fs.writeFileSync(lock, `${deadPid}-stale`);
   fs.utimesSync(lock, old, old);
-  fs.writeFileSync(`${lock}.takeover`, 'dead-taker');
-  const res = await runStepAsync(taskDir, 'checks', {
-    cwd: proj,
-    asyncRunner: async () => ({ status: 0, stdout: 'ok', stderr: '' }),
+  fs.writeFileSync(counterPath, '0');
+
+  const startAt = Date.now() + 400;
+  const engineUrl = pathToFileURL(path.join(DEFAULT_PACKAGE_ROOT, 'dist/lib/run-engine.js')).href;
+  const script = [
+    `import fs from 'node:fs';`,
+    `import path from 'node:path';`,
+    `import { withRunLock } from ${JSON.stringify(engineUrl)};`,
+    `const [taskDir, counterPath, markerPath, startAtStr] = process.argv.slice(1);`,
+    `const startAt = Number(startAtStr);`,
+    `const sab = new Int32Array(new SharedArrayBuffer(4));`,
+    `for (;;) {`,
+    `  const rem = startAt - Date.now();`,
+    `  if (rem <= 0) break;`,
+    `  Atomics.wait(sab, 0, 0, rem);`,
+    `}`,
+    `for (let i = 0; i < 20; i++) {`,
+    `  withRunLock(taskDir, () => {`,
+    `    try {`,
+    `      fs.writeFileSync(markerPath, String(process.pid), { flag: 'wx' });`,
+    `    } catch (err) {`,
+    `      fs.writeFileSync(path.join(taskDir, \`overlap-\${process.pid}-\${i}.fail\`), String(err));`,
+    `      throw err;`,
+    `    }`,
+    `    try {`,
+    `      const n = Number(fs.readFileSync(counterPath, 'utf8'));`,
+    `      fs.writeFileSync(counterPath, String(n + 1));`,
+    `    } finally {`,
+    `      fs.rmSync(markerPath, { force: true });`,
+    `    }`,
+    `  });`,
+    `}`,
+  ].join('\n');
+
+  const workers = Array.from({ length: 8 }, () => {
+    return new Promise<void>((resolve, reject) => {
+      const child = spawn(
+        process.execPath,
+        ['--input-type=module', '-e', script, taskDir, counterPath, markerPath, String(startAt)],
+        { stdio: ['ignore', 'ignore', 'pipe'] },
+      );
+      let stderr = '';
+      child.stderr.on('data', (chunk) => {
+        stderr += String(chunk);
+      });
+      child.on('error', reject);
+      child.on('exit', (code) => {
+        if (code === 0) resolve();
+        else reject(new Error(`worker exited with ${code}: ${stderr}`));
+      });
+    });
   });
-  assert.equal(res.status, 'done');
+
+  await Promise.all(workers);
   assert.deepEqual(
-    fs.readdirSync(taskDir).filter((f) => /\.(tmp|dead-|takeover)/.test(f)),
+    fs.readdirSync(taskDir).filter((f) => f.endsWith('.fail')),
+    [],
+  );
+  assert.equal(fs.existsSync(markerPath), false);
+  assert.equal(Number(fs.readFileSync(counterPath, 'utf8')), 160);
+  assert.equal(fs.existsSync(lock), false);
+  assert.deepEqual(
+    fs.readdirSync(taskDir).filter((f) => f.startsWith('run.lock.claim-') || f.endsWith('.tmp')),
     [],
   );
 });
