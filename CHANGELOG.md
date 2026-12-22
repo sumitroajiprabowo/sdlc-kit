@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.17.5] - 2026-12-22
+
 ### Fixed
 - `run-engine`: stale `run.lock` takeover no longer uses a shared mutex. Contenders claim the takeover through identity-keyed claim files (`run.lock.claim-<ino>-<mtime>-<n>`) created atomically, so no shared file is ever removed to make progress and only one contender wins each generation; lock and claim publication are atomic with the lease counted from publication (#136, #137, #138, #139, #140, #141, #142, #143, #144). Mutual exclusion holds while no process is suspended longer than the 10-minute lease inside a short section and all contenders share one PID namespace; do not run sdlc-kit <=0.17.4 concurrently on the same run during upgrade.
 
