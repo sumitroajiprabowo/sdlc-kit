@@ -292,6 +292,15 @@ npx sdlc-kit --rerun-from .claude/tasks/<slug> backend --from qa --reason "fix e
 npx sdlc-kit stats --json                                                # aggregate runs, tokens, cost & sendbacks
 ```
 
+### Concurrency & safety
+
+`--run-all` and `--run-step` are safe to run from several processes at once:
+
+- `run.json` is revision-checked; a stale writer is rejected instead of overwriting newer state.
+- A step claim fences the worker: if the step was reset, superseded, or its dependents already progressed, the stale worker's commit is refused.
+- A gate cannot be approved while one of its prerequisites (direct or transitive) is being retried.
+- Re-running a `done` step whose dependents already progressed fails closed with a hint; use `--rerun-from` to reset the step and everything downstream.
+
 ### MCP Server (`sdlc-kit mcp`)
 
 Expose all 11 structured orchestration & workspace tools (`sdlc_inspect`, `sdlc_doctor`, `sdlc_audit`, `sdlc_issues`, `sdlc_list_clis`, `sdlc_init_run`, `sdlc_prepare_step`, `sdlc_run_status`, `sdlc_check_paths`, `sdlc_check_run`, `sdlc_rerun_from`) over stdio JSON-RPC 2.0 with zero runtime dependencies:
@@ -404,7 +413,7 @@ npm test                                                                        
 node dist/bin/cli.js --dry-run --all                                                             # preview install without writing
 ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) before opening a PR.
+See [CONTRIBUTING.md](CONTRIBUTING.md) before opening a PR. This project follows the [Code of Conduct](CODE_OF_CONDUCT.md); report vulnerabilities via [SECURITY.md](SECURITY.md).
 
 ## License
 
