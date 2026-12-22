@@ -67,7 +67,7 @@
   "homepage": "https://github.com/sumitroajiprabowo/sdlc-kit#readme",
   "devDependencies": {
     "@biomejs/biome": "2.6.11",
-    "@types/node": "^22.20.8",
+    "@types/node": "^26.6.12",
     "typescript": "~5.9.0"
   }
 }
