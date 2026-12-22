@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.17.7] - 2026-12-22
+
+### Fixed
+- `run-engine`: closes the remaining fencing races left open in 0.17.6. A worker's commit is now validated against the state it built on, not just its claim: a claim records the `done` (and looked-through skipped) prerequisites it started from, and a `done`, `failed` or `blocked` commit is refused if any of them was redone or executed since ("prerequisite was redone"); a commit is also refused when a prerequisite is being retried, or when a dependent already progressed or is claimed in flight. Direct runs fence the step as read (`runId`, `ver`, status, attempts) so a claim taken after another worker finished is rejected, and claiming a `done` step whose dependents already progressed is refused atomically with a `--rerun-from <id>` hint. Gate readiness and scheduling now see live retries of transitive ancestors and of a `when.step`, and handle `any_success` joins and skipped branches (including nested skipped joins and role-overridden skipped steps) consistently (#161, #163, #164, #165, #166, #167).
+- Behaviour change: re-running a `done` step whose dependents already progressed now requires `--rerun-from <id>`.
+- Documented limit: a first-attempt failure of one `any_success` branch after the join already succeeded via another branch is intended semantics and does not invalidate the join.
+
 ## [0.17.6] - 2026-12-22
 
 ### Fixed
