@@ -6,6 +6,7 @@ import { checkRun, findSdlcFile, loadRoster, type RosterRole } from './check-run
 import { buildDispatchCommand, resolveSpawnCommand } from './cli-discovery.js';
 import { inspectContext } from './context-inspector.js';
 import { runDoctor } from './doctor.js';
+import { hasRunState } from './fs-utils.js';
 import { parseArgs, runInstall } from './installer.js';
 import { formatIssuesReport, scanWorkspaceIssues } from './issues-scanner.js';
 import { DEFAULT_PACKAGE_ROOT, readPackageVersion } from './manifest.js';
@@ -14,6 +15,7 @@ import { auditWorkspace, formatAuditReport } from './project-audit.js';
 import {
   approveGate,
   collectRunStats,
+  type ExpectedStepSelection,
   getRunStatus,
   initRun,
   prepareStep,
@@ -302,7 +304,7 @@ export function collectBannerInfo(
   if (fs.existsSync(tasksDir)) {
     try {
       for (const entry of fs.readdirSync(tasksDir, { withFileTypes: true })) {
-        if (entry.isDirectory() && fs.existsSync(path.join(tasksDir, entry.name, 'run.json'))) {
+        if (entry.isDirectory() && hasRunState(path.join(tasksDir, entry.name))) {
           activeRuns.push(entry.name);
         }
       }
@@ -1000,14 +1002,25 @@ export async function executeShellCommand(rawLine: string, ctx: AppShellContext)
       }
 
       let step = args[1];
+      const st = getRunStatus(taskDir, { packageRoot: ctx.packageRoot, homeDir: ctx.homeDir });
       if (!step) {
-        const st = getRunStatus(taskDir, { packageRoot: ctx.packageRoot, homeDir: ctx.homeDir });
         step = st.readySteps[0];
         if (!step) {
           ctx.write(`No ready steps for "${slug}". Run /status ${slug} or /dag ${slug} to inspect.`);
           return 'continue';
         }
       }
+      const snapStep = st.steps[step];
+      const expectedSelection: ExpectedStepSelection = {
+        runId: st.runId,
+        ...(snapStep
+          ? {
+              ver: snapStep.ver,
+              status: snapStep.status,
+              attempts: snapStep.attempts,
+            }
+          : {}),
+      };
       const res = await withSpinner(
         `Running ${slug}/${step}`,
         () =>
@@ -1016,6 +1029,7 @@ export async function executeShellCommand(rawLine: string, ctx: AppShellContext)
             homeDir: ctx.homeDir,
             cwd: ctx.cwd,
             signal: ac.signal,
+            expectedSelection,
           }),
         { ...(ctx.input ? { input: ctx.input } : {}), ...(ctx.output ? { output: ctx.output } : {}) },
       );

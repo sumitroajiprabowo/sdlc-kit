@@ -16,6 +16,7 @@ import {
   tokenizeArgs,
 } from '../lib/app-shell.js';
 import { DEFAULT_PACKAGE_ROOT, parseArgs } from '../lib/installer.js';
+import { _runStateTestSeam, initRun } from '../lib/run-engine.js';
 
 const tempDirs: string[] = [];
 
@@ -371,4 +372,57 @@ test('readInteractiveLine Backspace removes a whole emoji, not half of it', asyn
     tty.raw.write('\r');
   });
   assert.equal(await p, 'a');
+});
+
+test('executeShellCommand /run aborts instead of committing into a force-reinitialized replacement run', async () => {
+  const home = makeTempDir('sdlc-shell-run-home-');
+  const proj = makeTempDir('sdlc-shell-run-proj-');
+  fs.mkdirSync(path.join(proj, '.sdlc', 'workflows'), { recursive: true });
+  fs.writeFileSync(
+    path.join(proj, '.sdlc', 'team.json'),
+    JSON.stringify({ roles: { 'tech-lead': { cli: 'claude', model: 'opus', enabled: true } } }),
+  );
+  fs.writeFileSync(
+    path.join(proj, '.sdlc', 'workflows', 't.json'),
+    JSON.stringify({
+      name: 't',
+      steps: [
+        { id: 'a', type: 'script', run: 'true' },
+        { id: 'g', type: 'gate', needs: ['a'] },
+      ],
+    }),
+  );
+  const taskDir = path.join(proj, '.claude', 'tasks', 't');
+  initRun(taskDir, 't', { cwd: proj, homeDir: home });
+  const oldRunId = _runStateTestSeam.readRunState(taskDir).runId;
+
+  const lines: string[] = [];
+  let replaced = false;
+  const mockOutput = {
+    isTTY: false,
+    write: () => {
+      if (!replaced) {
+        replaced = true;
+        initRun(taskDir, 't', { cwd: proj, homeDir: home, force: true });
+      }
+      return true;
+    },
+  } as unknown as NodeJS.WriteStream;
+
+  await executeShellCommand('/run t', {
+    cwd: proj,
+    homeDir: home,
+    packageRoot: DEFAULT_PACKAGE_ROOT,
+    bannerInfo: () => collectBannerInfo(proj, home, DEFAULT_PACKAGE_ROOT),
+    write: (line) => lines.push(line),
+    output: mockOutput,
+  });
+
+  assert.equal(replaced, true);
+  assert.notEqual(_runStateTestSeam.readRunState(taskDir).runId, oldRunId);
+  assert.ok(lines.some((l) => /re-initialized/i.test(l)));
+  // The replacement run's step "a" must remain untouched (pending, attempts 0).
+  const replacementStep = _runStateTestSeam.readRunState(taskDir).steps.a;
+  assert.equal(replacementStep?.status, 'pending');
+  assert.equal(replacementStep?.attempts, 0);
 });

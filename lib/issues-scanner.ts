@@ -2,6 +2,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { resolveSpawnCommand } from './cli-discovery.js';
+import { hasRunState, isPlainFile, readRunStateRolled } from './fs-utils.js';
 import { createStyle, truncateAnsi } from './tui.js';
 
 /** Strip terminal escape sequences and control characters so scanned text cannot drive the terminal. */
@@ -207,15 +208,6 @@ function discoverGitRepos(
   return { mode: 'single-repo', dirs: [{ name: singleName, dir: rootDir }] };
 }
 
-/** True for a regular file that is not a symlink (a linked task file could point outside the workspace). */
-function isPlainFile(p: string): boolean {
-  try {
-    return fs.lstatSync(p).isFile();
-  } catch {
-    return false;
-  }
-}
-
 function collectLocalTaskItems(repoName: string, repoDir: string, stateFilter: 'open' | 'closed' | 'all'): IssueItem[] {
   const tasksRoot = path.join(repoDir, '.claude', 'tasks');
   if (!fs.existsSync(tasksRoot)) return [];
@@ -232,18 +224,27 @@ function collectLocalTaskItems(repoName: string, repoDir: string, stateFilter: '
     let isDone = false;
     let updatedAt: string | undefined;
 
-    if (isPlainFile(runPath)) {
+    let runPathExists = false;
+    try {
+      fs.lstatSync(runPath);
+      runPathExists = true;
+    } catch {
+      runPathExists = false;
+    }
+    const runIsPlain = runPathExists && isPlainFile(runPath);
+    if (runIsPlain || (!runPathExists && hasRunState(taskDir))) {
       try {
-        const raw = JSON.parse(fs.readFileSync(runPath, 'utf8')) as {
+        const raw = readRunStateRolled<{
           workflow?: string;
           steps?: Record<string, { status?: string }>;
-        };
+          rev?: number;
+        }>(taskDir, { plainFilesOnly: true });
         if (raw.workflow === 'hotfix' || raw.workflow === 'bugfix' || raw.workflow === 'feature') {
           workflow = raw.workflow;
         }
         const vals = Object.values(raw.steps ?? {});
         isDone = vals.length > 0 && vals.every((s) => s.status === 'done' || s.status === 'skipped');
-        updatedAt = fs.statSync(runPath).mtime.toISOString();
+        if (isPlainFile(runPath)) updatedAt = fs.statSync(runPath).mtime.toISOString();
       } catch {
         // ignore invalid run.json
       }

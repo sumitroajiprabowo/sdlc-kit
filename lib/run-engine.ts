@@ -1,14 +1,17 @@
 import { execFileSync, spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
   checkRun,
+  checkRunState,
   computeRoleFingerprints,
   findSeparationViolations,
   isNonWriteRole,
   isReadOnlyRole,
   isSafeRelativeArtifact,
+  isSafeRelativePath,
   loadRoster,
   loadWorkflow,
   matchesWhenCondition,
@@ -19,13 +22,23 @@ import {
 } from './check-run.js';
 import { buildDispatchCommand, resolveSpawnCommand } from './cli-discovery.js';
 import { type ContextSummary, inspectContext } from './context-inspector.js';
-import { readJsonFile, writeFileAtomic } from './fs-utils.js';
+import {
+  assertSafeRev,
+  assertSafeRevsDir,
+  hasAnyRevMarker,
+  hasRunState,
+  readRunStateRolled,
+  refreshRunJsonBestEffort,
+  tryReadRevMarker,
+} from './fs-utils.js';
 import { DEFAULT_PACKAGE_ROOT, sha256 } from './manifest.js';
 import { runProcess } from './proc.js';
 
 export interface StepState {
   status: string;
   attempts: number;
+  /** Monotonic per-step version bumped automatically whenever step state changes (missing = 0 for legacy files). */
+  ver?: number;
   approvedBy?: string;
   route?: string | string[];
   skipReason?: string;
@@ -35,12 +48,18 @@ export interface StepState {
   durationMs?: number;
   exitCode?: number;
   timedOut?: boolean;
+  /** Explanatory failure message when a post-commit artifact/report write fails. */
+  error?: string;
   tokens?: { input?: number; output?: number; costUsd?: number };
   /** In-flight worker claim; a result is only accepted while its claim is still current. */
   claim?: { id: string; at: number; ttlMs: number };
 }
 
 export interface RunState {
+  /** Monotonic revision number for CAS fencing (missing = 0 for legacy files). */
+  rev?: number;
+  /** Unique epoch identifier generated per initRun (new or --force) so CAS retries never cross runs. */
+  runId?: string;
   slug: string;
   workflow: string;
   context?: ContextSummary;
@@ -82,14 +101,270 @@ function isRoleDisabled(
   return !cfg || cfg.enabled === false || skipRoles.includes(step.role);
 }
 
+const DEFAULT_CAS_MAX_ATTEMPTS = 200;
+const RUN_REINITIALIZED_MSG = 'run was re-initialized while the operation was in flight';
+
+interface StepIdentityCheck {
+  runId: string | undefined;
+  ver?: number | undefined;
+  status: string | undefined;
+  attempts: number | undefined;
+  /** When true, requires `step.claim` to be absent (e.g. after commitStep cleared it). */
+  expectNoClaim?: boolean;
+  /** When present, requires `step.approvedBy === approvedBy` (e.g. gate approval). */
+  approvedBy?: string | undefined;
+}
+
+/** Whether `stepId` in `state` still matches the exact run epoch and step identity we committed. */
+function stepIsStill(state: RunState, stepId: string, expected: StepIdentityCheck): boolean {
+  if (state.runId !== expected.runId) return false;
+  const step = state.steps[stepId];
+  if (!step) return false;
+  if ('ver' in expected && step.ver !== expected.ver) return false;
+  if (step.status !== expected.status) return false;
+  if (step.attempts !== expected.attempts) return false;
+  if (expected.expectNoClaim && step.claim) return false;
+  if ('approvedBy' in expected && step.approvedBy !== expected.approvedBy) return false;
+  return true;
+}
+
+export class RunStateConflict extends Error {
+  readonly expectedRev: number;
+  readonly nextRev: number;
+
+  constructor(taskDir: string, nextRev: number) {
+    super(`Run state conflict in ${taskDir}: revision ${nextRev} already exists`);
+    this.name = 'RunStateConflict';
+    this.expectedRev = nextRev - 1;
+    this.nextRev = nextRev;
+  }
+}
+
+const STEP_SNAPSHOT_SYM = Symbol('stepSnapshot');
+
+type StepSnapshotMap = Map<string, { json: string; ver: number }>;
+
+function canonicalizeForSnapshot(val: unknown): unknown {
+  if (val === null || typeof val !== 'object') return val;
+  if (Array.isArray(val)) return val.map(canonicalizeForSnapshot);
+  const out: Record<string, unknown> = {};
+  for (const k of Object.keys(val as Record<string, unknown>).sort()) {
+    const v = (val as Record<string, unknown>)[k];
+    if (v !== undefined) out[k] = canonicalizeForSnapshot(v);
+  }
+  return out;
+}
+
+function stepSnapshotJson(step: StepState): string {
+  const { ver: _ver, ...rest } = step;
+  return JSON.stringify(canonicalizeForSnapshot(rest));
+}
+
+function attachStepSnapshot(state: RunState): void {
+  if (!state || typeof state !== 'object') return;
+  const snap: StepSnapshotMap = new Map();
+  if (state.steps && typeof state.steps === 'object') {
+    for (const [id, step] of Object.entries(state.steps)) {
+      if (!step || typeof step !== 'object') continue;
+      const ver = typeof step.ver === 'number' && Number.isSafeInteger(step.ver) && step.ver >= 0 ? step.ver : 0;
+      snap.set(id, { json: stepSnapshotJson(step), ver });
+    }
+  }
+  Object.defineProperty(state, STEP_SNAPSHOT_SYM, {
+    value: snap,
+    writable: true,
+    enumerable: false,
+    configurable: true,
+  });
+}
+
+function getStepSnapshot(state: RunState): StepSnapshotMap | undefined {
+  return (state as unknown as Record<symbol, StepSnapshotMap | undefined>)[STEP_SNAPSHOT_SYM];
+}
+
+function existingMaxRev(taskDir: string): number {
+  let maxRev = 0;
+  try {
+    const cur = readRunState(taskDir);
+    const rev = assertSafeRev(cur.rev, taskDir);
+    if (rev > maxRev) maxRev = rev;
+  } catch {
+    // run.json absent or unreadable; still scan run.revs below so marker names are never reused
+  }
+  const revsDir = path.join(taskDir, 'run.revs');
+  if (assertSafeRevsDir(revsDir)) {
+    for (const entry of fs.readdirSync(revsDir)) {
+      const m = /^(\d+)\.json$/.exec(entry);
+      if (!m?.[1]) continue;
+      const n = Number(m[1]);
+      if (Number.isSafeInteger(n) && n > maxRev) maxRev = n;
+    }
+  }
+  return maxRev;
+}
+
 function readRunState(taskDir: string): RunState {
-  const runPath = path.join(taskDir, 'run.json');
-  if (!fs.existsSync(runPath)) throw new Error(`run.json not found in ${taskDir}`);
-  return readJsonFile<RunState>(runPath);
+  const state = readRunStateRolled<RunState>(taskDir);
+  attachStepSnapshot(state);
+  return state;
+}
+
+function assertSafeVer(ver: unknown, context: string): number {
+  if (ver === undefined) return 0;
+  if (typeof ver !== 'number' || !Number.isSafeInteger(ver) || ver < 0) {
+    throw new Error(`Invalid ver in ${context}: expected a non-negative safe integer, got ${String(ver)}`);
+  }
+  return ver;
+}
+
+function nextSafeVer(curVer: number, context: string): number {
+  const safe = assertSafeVer(curVer, context);
+  const next = safe + 1;
+  if (!Number.isSafeInteger(next)) {
+    throw new Error(`Step ver ${safe} in ${context} exceeds Number.MAX_SAFE_INTEGER`);
+  }
+  return next;
 }
 
 function writeRunState(taskDir: string, state: RunState): void {
-  writeFileAtomic(path.join(taskDir, 'run.json'), `${JSON.stringify(state, null, 2)}\n`);
+  const cur = assertSafeRev(state.rev, taskDir);
+  const next = cur + 1;
+  if (!Number.isSafeInteger(next)) {
+    throw new Error(`Run state rev ${cur} in ${taskDir} exceeds Number.MAX_SAFE_INTEGER`);
+  }
+  const revsDir = path.join(taskDir, 'run.revs');
+  assertSafeRevsDir(revsDir);
+  fs.mkdirSync(revsDir, { recursive: true });
+
+  const prevSnap = getStepSnapshot(state);
+  const nextSteps: Record<string, StepState> = {};
+  for (const [id, step] of Object.entries(state.steps ?? {})) {
+    const snap = prevSnap?.get(id);
+    const curJson = stepSnapshotJson(step);
+    const verContext = `${taskDir} step "${id}"`;
+    const explicitVer = step.ver !== undefined ? assertSafeVer(step.ver, verContext) : undefined;
+    let nextVer: number | undefined;
+    if (!snap) {
+      nextVer = explicitVer !== undefined && explicitVer >= 1 ? explicitVer : 1;
+    } else if (curJson !== snap.json) {
+      nextVer = explicitVer !== undefined && explicitVer > snap.ver ? explicitVer : nextSafeVer(snap.ver, verContext);
+    } else if (explicitVer !== undefined && explicitVer > snap.ver) {
+      nextVer = explicitVer;
+    } else if (snap.ver > 0) {
+      nextVer = snap.ver;
+    } else if (explicitVer !== undefined) {
+      nextVer = explicitVer;
+    }
+    nextSteps[id] = nextVer !== undefined ? { ...step, ver: nextVer } : { ...step };
+  }
+
+  let fileMode: number | undefined;
+  try {
+    const st = fs.lstatSync(path.join(taskDir, 'run.json'));
+    if (!st.isSymbolicLink() && st.isFile()) {
+      fileMode = st.mode & 0o777;
+    }
+  } catch {
+    // run.json absent; try prior revision marker
+  }
+  if (fileMode === undefined && cur >= 1) {
+    try {
+      const revSt = fs.lstatSync(path.join(revsDir, `${cur}.json`));
+      if (!revSt.isSymbolicLink() && revSt.isFile()) {
+        fileMode = revSt.mode & 0o777;
+      }
+    } catch {
+      // no prior marker; use default permissions
+    }
+  }
+
+  const nextState: RunState = { ...state, rev: next, steps: nextSteps };
+  const payload = `${JSON.stringify(nextState, null, 2)}\n`;
+  const tmp = path.join(revsDir, `.tmp-${process.pid}-${Date.now()}-${crypto.randomBytes(6).toString('hex')}`);
+  const target = path.join(revsDir, `${next}.json`);
+
+  try {
+    fs.writeFileSync(tmp, payload, { encoding: 'utf8', flag: 'wx', mode: fileMode ?? 0o666 });
+    if (fileMode !== undefined) fs.chmodSync(tmp, fileMode);
+    try {
+      fs.linkSync(tmp, target);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === 'EEXIST') throw new RunStateConflict(taskDir, next);
+      if (code === 'EPERM' || code === 'ENOTSUP' || code === 'ENOSYS' || code === 'EXDEV') {
+        let fd: number | null = null;
+        try {
+          fd = fs.openSync(target, 'wx', fileMode ?? 0o666);
+          if (fileMode !== undefined) fs.fchmodSync(fd, fileMode);
+          fs.writeFileSync(fd, payload, 'utf8');
+        } catch (e2) {
+          if ((e2 as NodeJS.ErrnoException).code === 'EEXIST') throw new RunStateConflict(taskDir, next);
+          throw e2;
+        } finally {
+          if (fd !== null) fs.closeSync(fd);
+        }
+      } else {
+        throw err;
+      }
+    }
+  } finally {
+    try {
+      fs.rmSync(tmp, { force: true });
+    } catch {
+      // the marker is already published; a leftover private tmp file must not fail the commit
+    }
+  }
+
+  state.rev = next;
+  for (const [id, nextStep] of Object.entries(nextSteps)) {
+    if (nextStep.ver !== undefined && state.steps[id]) {
+      state.steps[id].ver = nextStep.ver;
+    }
+  }
+  attachStepSnapshot(state);
+  refreshRunJsonBestEffort(taskDir, payload, next);
+}
+
+/**
+ * Run a read-mutate-write operation under CAS revision fencing, retrying on `RunStateConflict`.
+ * `body` must avoid irreversible external side effects until `writeRunState` succeeds.
+ * Captures `runId` from the first read (or uses `expectedRunId`) and aborts if the run is re-initialized mid-flight.
+ * Fails closed when an incomplete marker at `rev + 1` persists across retries (never skips it).
+ */
+function runWithCasRetry<T>(
+  taskDir: string,
+  body: (state: RunState) => T,
+  maxAttempts: number = DEFAULT_CAS_MAX_ATTEMPTS,
+  expectedRunId?: { value: string | undefined },
+): T {
+  let capturedRunId: { value: string | undefined } | undefined = expectedRunId;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const state = readRunState(taskDir);
+    if (capturedRunId === undefined) {
+      capturedRunId = { value: state.runId };
+    } else if (state.runId !== capturedRunId.value) {
+      throw new Error(RUN_REINITIALIZED_MSG);
+    }
+    try {
+      return body(state);
+    } catch (err) {
+      if (!(err instanceof RunStateConflict)) throw err;
+      if (attempt + 1 >= maxAttempts) {
+        if (attempt > 0) {
+          const marker = tryReadRevMarker(path.join(taskDir, 'run.revs', `${err.nextRev}.json`), err.nextRev);
+          if (marker.exists && !marker.state) {
+            throw new Error(
+              `run.revs/${err.nextRev}.json is incomplete (a writer crashed mid-publish on a filesystem without hard links); verify no writer is active, then remove it`,
+            );
+          }
+        }
+        throw err;
+      }
+      const baseMs = Math.min(10, 1 + Math.floor(attempt / 15));
+      sleepSync(baseMs + Math.floor(Math.random() * 4));
+    }
+  }
+  throw new RunStateConflict(taskDir, 0);
 }
 
 const heldRunLocks = new Set<string>();
@@ -167,7 +442,11 @@ function isClaimLive(claimPath: string): boolean {
  * and only one contender wins each claim generation (atomic hard-link, or O_EXCL fallback). The winner
  * re-verifies the lock's inode, mtime, and content before atomically replacing it with `renameSync`.
  *
- * Assumptions:
+ * Role of the lock: `run.json` integrity no longer depends on the lock lease or PID liveness — every
+ * state write is fenced by monotonic revision CAS (`run.revs/<rev>.json`). The lock only reduces
+ * contention and orders side effects (reports, logs, board appends) in the common case.
+ *
+ * Assumptions (for contention reduction only):
  * - Mutual exclusion holds unless a process is suspended longer than the 10-minute lease
  *   (`LOCK_LEASE_MS`) inside a short critical section (lease assumption).
  * - Owner liveness is a pid probe, so contenders must share one PID namespace (one host or container).
@@ -297,7 +576,10 @@ function tryCreateLock(lockPath: string, owner: string): boolean {
   }
 }
 
-/** Take the per-run mutation lock (`run.lock`). Only ever held across short synchronous sections. */
+/** Test-only flag to defeat `withRunLock` so tests can exercise CAS fencing without mutual exclusion. */
+let bypassRunLockForTests = false;
+
+/** Take the per-run advisory lock (`run.lock`) to reduce contention and order side effects. Only ever held across short synchronous sections. */
 function lockRun(taskDir: string): () => void {
   const lockPath = path.join(taskDir, 'run.lock');
   if (heldRunLocks.has(lockPath)) return () => {};
@@ -326,6 +608,7 @@ function lockRun(taskDir: string): () => void {
 }
 
 export function withRunLock<T>(taskDir: string, fn: () => T): T {
+  if (bypassRunLockForTests) return fn();
   const unlock = lockRun(taskDir);
   try {
     return fn();
@@ -334,36 +617,90 @@ export function withRunLock<T>(taskDir: string, fn: () => T): T {
   }
 }
 
-/** Atomic read-modify-write of run.json. */
-function updateRunState(taskDir: string, fn: (state: RunState) => void): void {
+/** Atomic read-modify-write of run.json with revision-CAS retry. */
+function updateRunState(
+  taskDir: string,
+  fn: (state: RunState) => void,
+  maxAttempts: number = DEFAULT_CAS_MAX_ATTEMPTS,
+  expectedRunId?: { value: string | undefined },
+): void {
   withRunLock(taskDir, () => {
-    const state = readRunState(taskDir);
-    fn(state);
-    writeRunState(taskDir, state);
+    runWithCasRetry(
+      taskDir,
+      (state) => {
+        fn(state);
+        writeRunState(taskDir, state);
+      },
+      maxAttempts,
+      expectedRunId,
+    );
   });
 }
 
-/** Claim a step for one worker. Throws when another worker holds a fresh claim. */
-function claimStep(taskDir: string, stepId: string, ttlMs: number): string {
+export interface ExpectedStepSelection {
+  runId: string | undefined;
+  ver?: number | undefined;
+  status?: string | undefined;
+  attempts?: number | undefined;
+  needs?: Array<{ id: string; ver: number | undefined; status: string | undefined; attempts: number | undefined }>;
+}
+
+/** Claim a step for one worker. Throws when another worker holds a fresh claim or expected selection no longer matches. */
+function claimStep(taskDir: string, stepId: string, ttlMs: number, expected?: ExpectedStepSelection): string {
   const token = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
   let claimed = false;
-  updateRunState(taskDir, (state) => {
-    state.steps[stepId] ??= { status: 'pending', attempts: 0 };
-    const cur = state.steps[stepId];
-    if (cur.claim && Date.now() - cur.claim.at < (cur.claim.ttlMs ?? ttlMs)) {
-      throw new Error(`Step "${stepId}" is already running (claimed by another worker)`);
-    }
-    cur.claim = { id: token, at: Date.now(), ttlMs };
-    claimed = true;
-  });
+  updateRunState(
+    taskDir,
+    (state) => {
+      if (expected && ('ver' in expected || 'status' in expected || 'attempts' in expected || 'needs' in expected)) {
+        const cur = state.steps[stepId];
+        if ('ver' in expected && cur?.ver !== expected.ver) {
+          throw new Error(
+            `step ${stepId} changed since selection (expected ver ${expected.ver ?? 0}, now ${cur?.ver ?? 0})`,
+          );
+        }
+        if ('status' in expected && cur?.status !== expected.status) {
+          throw new Error(
+            `step ${stepId} is no longer ${expected.status ?? 'uninitialized'} (now ${cur?.status ?? 'missing'})`,
+          );
+        }
+        if ('attempts' in expected && cur?.attempts !== expected.attempts) {
+          throw new Error(
+            `step ${stepId} is no longer ${expected.status ?? 'uninitialized'} at attempt ${expected.attempts ?? 0} (now attempt ${cur?.attempts ?? 0})`,
+          );
+        }
+        if (expected.needs) {
+          for (const n of expected.needs) {
+            const dep = state.steps[n.id];
+            if (dep?.ver !== n.ver || dep?.status !== n.status || dep?.attempts !== n.attempts) {
+              throw new Error(`step ${stepId} prerequisite "${n.id}" changed since selection`);
+            }
+          }
+        }
+      }
+      state.steps[stepId] ??= { status: 'pending', attempts: 0 };
+      const cur = state.steps[stepId];
+      if (cur.claim && Date.now() - cur.claim.at < (cur.claim.ttlMs ?? ttlMs)) {
+        throw new Error(`Step "${stepId}" is already running (claimed by another worker)`);
+      }
+      cur.claim = { id: token, at: Date.now(), ttlMs };
+      claimed = true;
+    },
+    DEFAULT_CAS_MAX_ATTEMPTS,
+    expected ? { value: expected.runId } : undefined,
+  );
   return claimed ? token : '';
 }
 
 function releaseClaim(taskDir: string, stepId: string, token: string): void {
   if (!token) return;
   try {
-    updateRunState(taskDir, (state) => {
-      if (state.steps[stepId]?.claim?.id === token) delete state.steps[stepId]?.claim;
+    withRunLock(taskDir, () => {
+      runWithCasRetry(taskDir, (state) => {
+        if (state.steps[stepId]?.claim?.id !== token) return;
+        delete state.steps[stepId]?.claim;
+        writeRunState(taskDir, state);
+      });
     });
   } catch {
     // run.json may be gone; nothing to release
@@ -371,7 +708,7 @@ function releaseClaim(taskDir: string, stepId: string, token: string): void {
 }
 
 function claimIsCurrent(taskDir: string, stepId: string, token: string): boolean {
-  if (!token) return true;
+  if (!token) return false;
   return readRunState(taskDir).steps[stepId]?.claim?.id === token;
 }
 
@@ -406,16 +743,163 @@ function carryPriorCost(state: RunState, stepId: string): void {
   if (typeof cost === 'number') state.carriedCostUsd = Number(((state.carriedCostUsd ?? 0) + cost).toFixed(6));
 }
 
-/** Apply a worker result only if its claim is still current; a reset or superseded attempt is discarded. */
-function commitStep(taskDir: string, stepId: string, token: string, mutate: (state: RunState) => void): void {
-  withRunLock(taskDir, () => {
-    const state = readRunState(taskDir);
-    if (token && state.steps[stepId]?.claim?.id !== token) {
-      throw new Error(`Step "${stepId}" was reset or superseded while running; its result was discarded`);
+/** Test-only hook fired after CAS commit and before `afterCommit` side effects. */
+let beforeAfterCommitHookForTests: ((taskDir: string, stepId: string, committedRev: number) => void) | null = null;
+/** Test-only hook fired in `approveGateLocked` before board append. */
+let gateHookForTests:
+  | ((stage: 'before-board-append', taskDir: string, stepId: string, committedRev: number) => void)
+  | null = null;
+
+/** Whether any transitive dependent of `stepId` has already progressed (approved, running, done, failed, blocked, or claimed). */
+function hasProgressedDependent(state: RunState, stepId: string, byId: Map<string, WorkflowStep>): boolean {
+  const dependents = new Set<string>();
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const [id, wfStep] of byId.entries()) {
+      if (dependents.has(id)) continue;
+      if ((wfStep.needs ?? []).some((dep) => dep === stepId || dependents.has(dep))) {
+        dependents.add(id);
+        changed = true;
+      }
     }
-    mutate(state);
-    delete state.steps[stepId]?.claim;
-    writeRunState(taskDir, state);
+  }
+  for (const depId of dependents) {
+    const dep = state.steps[depId];
+    if (!dep) continue;
+    if (
+      dep.status === 'done' ||
+      dep.status === 'running' ||
+      dep.status === 'failed' ||
+      dep.status === 'blocked' ||
+      dep.approvedBy !== undefined ||
+      dep.claim !== undefined
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Apply a worker result only if its claim is still current; a reset or superseded attempt is discarded. */
+function commitStep(
+  taskDir: string,
+  stepId: string,
+  token: string,
+  mutate: (state: RunState) => void,
+  afterCommit?: (isStillCurrent: () => boolean) => void,
+  maxAttempts: number = DEFAULT_CAS_MAX_ATTEMPTS,
+  opts: { packageRoot?: string; byId?: Map<string, WorkflowStep> } = {},
+): void {
+  withRunLock(taskDir, () => {
+    const committed = runWithCasRetry(
+      taskDir,
+      (state) => {
+        if (!token || state.steps[stepId]?.claim?.id !== token) {
+          throw new Error(`Step "${stepId}" was reset or superseded while running; its result was discarded`);
+        }
+        mutate(state);
+        delete state.steps[stepId]?.claim;
+        if (state.steps[stepId]?.status === 'done') {
+          delete state.steps[stepId]?.error;
+          // A prerequisite may have been retried or failed while this worker ran; never publish `done` over it.
+          let wf = opts.byId;
+          if (!wf) {
+            try {
+              wf = loadValidatedWorkflow(opts.packageRoot ?? DEFAULT_PACKAGE_ROOT, taskDir, state.workflow);
+            } catch {
+              wf = undefined;
+            }
+          }
+          // Only a prerequisite that is now failed or being retried counts; directly running a step whose
+          // prerequisites are merely pending stays allowed, as before.
+          const unmet = wf ? retryingPrerequisites(stepId, state, wf) : [];
+          if (unmet.length > 0) {
+            throw new Error(
+              `Step "${stepId}" was reset or superseded while running (prerequisite no longer satisfied: ${unmet.join(', ')}); its result was discarded`,
+            );
+          }
+        }
+        writeRunState(taskDir, state);
+        return {
+          committedRev: state.rev as number,
+          committedRunId: state.runId,
+          committedVer: state.steps[stepId]?.ver,
+          committedStatus: state.steps[stepId]?.status,
+          committedAttempts: state.steps[stepId]?.attempts,
+        };
+      },
+      maxAttempts,
+    );
+    beforeAfterCommitHookForTests?.(taskDir, stepId, committed.committedRev);
+    const isStillCurrent = (): boolean =>
+      stepIsStill(readRunState(taskDir), stepId, {
+        runId: committed.committedRunId,
+        ver: committed.committedVer,
+        status: committed.committedStatus,
+        attempts: committed.committedAttempts,
+        expectNoClaim: true,
+      });
+    // File side effects (reports, logs, board appends) run only after the CAS state commit succeeds
+    // and only while this step's committed identity & run epoch are still current.
+    // Read failures in isStillCurrent() propagate into the compensation path rather than looking superseded.
+    if (afterCommit) {
+      try {
+        if (isStillCurrent()) {
+          afterCommit(isStillCurrent);
+        }
+      } catch (err) {
+        const reason = err instanceof Error ? err.message : String(err);
+        if (committed.committedStatus === 'done') {
+          try {
+            runWithCasRetry(
+              taskDir,
+              (state) => {
+                if (
+                  !stepIsStill(state, stepId, {
+                    runId: committed.committedRunId,
+                    ver: committed.committedVer,
+                    status: 'done',
+                    attempts: committed.committedAttempts,
+                    expectNoClaim: true,
+                  })
+                ) {
+                  return;
+                }
+                let wfById = opts.byId;
+                if (!wfById) {
+                  try {
+                    wfById = loadValidatedWorkflow(opts.packageRoot ?? DEFAULT_PACKAGE_ROOT, taskDir, state.workflow);
+                  } catch {
+                    wfById = undefined;
+                  }
+                }
+                if (wfById && hasProgressedDependent(state, stepId, wfById)) {
+                  process.stderr.write(
+                    `[sdlc-kit] error: post-commit output write failed for step "${stepId}" (${reason}), ` +
+                      `but a dependent step has already progressed; leaving "${stepId}" as done\n`,
+                  );
+                  return;
+                }
+                const cur = state.steps[stepId];
+                if (!cur) return;
+                state.steps[stepId] = {
+                  ...cur,
+                  status: 'failed',
+                  exitCode: cur.exitCode === 0 || cur.exitCode === undefined ? 1 : cur.exitCode,
+                  error: `post-commit output write failed: ${reason}`,
+                };
+                writeRunState(taskDir, state);
+              },
+              maxAttempts,
+            );
+          } catch {
+            // best effort; rethrow the original write failure below
+          }
+        }
+        throw err;
+      }
+    }
   });
 }
 
@@ -471,11 +955,11 @@ export function initRun(
   if (opts.repo !== undefined) assertTargetRepo(opts.cwd ?? process.cwd(), opts.repo);
 
   const runPath = path.join(taskDir, 'run.json');
-  if (!opts.force && fs.existsSync(runPath)) {
+  if (!opts.force && (fs.existsSync(runPath) || hasAnyRevMarker(taskDir))) {
     throw new Error(`run.json already exists in ${taskDir} (use --force to overwrite)`);
   }
 
-  for (const name of ['run.json', 'board.md', 'contracts']) {
+  for (const name of ['run.json', 'board.md', 'contracts', 'run.revs']) {
     try {
       if (fs.lstatSync(path.join(taskDir, name)).isSymbolicLink()) {
         throw new Error(`${path.join(taskDir, name)} is a symlink; refusing to write through it`);
@@ -484,21 +968,17 @@ export function initRun(
       if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
     }
   }
-  fs.mkdirSync(path.join(taskDir, 'contracts'), { recursive: true });
+  fs.mkdirSync(taskDir, { recursive: true });
   const boardPath = path.join(taskDir, 'board.md');
-  if (opts.force && fs.existsSync(boardPath) && fs.existsSync(runPath)) {
-    fs.renameSync(boardPath, path.join(taskDir, `board.${Date.now()}.prev.md`));
-  }
-  if (!fs.existsSync(boardPath)) {
-    fs.writeFileSync(boardPath, '# Task Board\n', 'utf8');
-  }
 
   const steps: Record<string, StepState> = {};
   for (const [id, step] of byId.entries()) {
     steps[id] = { status: isRoleDisabled(step, roster, skipRoles) ? 'skipped' : 'pending', attempts: 0 };
   }
 
+  const runId = crypto.randomUUID();
   const state: RunState = {
+    runId,
     slug: path.basename(taskDir),
     workflow: workflowName,
     context: inspectContext(opts.cwd ?? process.cwd()),
@@ -513,7 +993,126 @@ export function initRun(
     sendbacks: [],
     artifactBaselines: {},
   };
-  withRunLock(taskDir, () => writeRunState(taskDir, state));
+
+  withRunLock(taskDir, () => {
+    if (!opts.force && (fs.existsSync(runPath) || hasAnyRevMarker(taskDir))) {
+      throw new Error(`run.json already exists in ${taskDir} (use --force to overwrite)`);
+    }
+
+    // Perform every fallible filesystem preparation before publishing the replacement revision,
+    // so a failed init leaves any previous run completely untouched.
+    for (const fileName of ['run.json', 'board.md']) {
+      const targetPath = path.join(taskDir, fileName);
+      try {
+        const st = fs.lstatSync(targetPath);
+        if (st.isSymbolicLink()) {
+          throw new Error(`${targetPath} is a symlink; refusing to write through it`);
+        }
+        if (!st.isFile()) {
+          throw new Error(`${targetPath} is not a regular file`);
+        }
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+      }
+    }
+    const contractsDir = path.join(taskDir, 'contracts');
+    try {
+      if (fs.lstatSync(contractsDir).isSymbolicLink()) {
+        throw new Error(`${contractsDir} is a symlink; refusing to write through it`);
+      }
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+    }
+    fs.mkdirSync(contractsDir, { recursive: true });
+
+    const revsDir = path.join(taskDir, 'run.revs');
+    assertSafeRevsDir(revsDir);
+    fs.mkdirSync(revsDir, { recursive: true });
+
+    const stagedBoard = stageTaskOutputSafe(taskDir, boardPath, '# Task Board\n', { required: true });
+    try {
+      if (!opts.force) {
+        // Publish exactly rev 1 via the CAS marker so a concurrent non-force init loses cleanly.
+        try {
+          writeRunState(taskDir, { ...state, rev: 0 });
+        } catch (err) {
+          if (err instanceof RunStateConflict) {
+            throw new Error(`run.json already exists in ${taskDir} (use --force to overwrite)`);
+          }
+          throw err;
+        }
+        if (readRunState(taskDir).runId !== runId) {
+          throw new Error(RUN_REINITIALIZED_MSG);
+        }
+        if (!fs.existsSync(boardPath) && readRunState(taskDir).runId === runId) {
+          stagedBoard?.publish();
+        }
+        return;
+      }
+
+      // Force init: continue from existing max rev so marker names are never reused,
+      // and rotate/replace board.md only if this init's runId is still the active run epoch.
+      const hadRun = fs.existsSync(runPath) || hasAnyRevMarker(taskDir);
+      // --force recovers an unusable plain run.json (bad JSON, wrong shape, invalid rev): it cannot be refreshed
+      // in place, so move it aside (never delete) before publishing. Read errors are not treated as corruption.
+      try {
+        const st = fs.lstatSync(runPath);
+        if (st.isFile()) {
+          let raw: string | undefined;
+          try {
+            raw = fs.readFileSync(runPath, 'utf8');
+          } catch (readErr) {
+            // A persistent read error is not corruption: fail before publishing anything.
+            throw readErr;
+          }
+          if (raw !== undefined) {
+            let usable = false;
+            try {
+              const parsed = JSON.parse(raw) as Record<string, unknown> | null;
+              usable =
+                parsed !== null &&
+                typeof parsed === 'object' &&
+                !Array.isArray(parsed) &&
+                (parsed.rev === undefined ||
+                  (typeof parsed.rev === 'number' && Number.isSafeInteger(parsed.rev) && parsed.rev >= 0));
+            } catch {
+              usable = false;
+            }
+            if (!usable) fs.renameSync(runPath, path.join(taskDir, `run.json.corrupt.${Date.now()}`));
+          }
+        }
+      } catch (statErr) {
+        if ((statErr as NodeJS.ErrnoException).code !== 'ENOENT') throw statErr;
+      }
+      for (let attempt = 0; attempt < DEFAULT_CAS_MAX_ATTEMPTS; attempt++) {
+        const nextState: RunState = { ...state, rev: existingMaxRev(taskDir) };
+        try {
+          writeRunState(taskDir, nextState);
+          break;
+        } catch (err) {
+          if (!(err instanceof RunStateConflict) || attempt + 1 >= DEFAULT_CAS_MAX_ATTEMPTS) throw err;
+          sleepSync(2 + Math.floor(Math.random() * 5));
+        }
+      }
+      if (readRunState(taskDir).runId !== runId) {
+        throw new Error(RUN_REINITIALIZED_MSG);
+      }
+      if (hadRun && fs.existsSync(boardPath)) {
+        if (readRunState(taskDir).runId !== runId) {
+          throw new Error(RUN_REINITIALIZED_MSG);
+        }
+        fs.renameSync(boardPath, path.join(taskDir, `board.${Date.now()}.prev.md`));
+      }
+      if (!fs.existsSync(boardPath)) {
+        if (readRunState(taskDir).runId !== runId) {
+          throw new Error(RUN_REINITIALIZED_MSG);
+        }
+        stagedBoard?.publish();
+      }
+    } finally {
+      stagedBoard?.cleanup();
+    }
+  });
   return { runPath: path.join(taskDir, 'run.json'), boardPath, workflow: workflowName, steps };
 }
 
@@ -560,25 +1159,100 @@ function boardSectionFor(taskDir: string, role: string): string {
 export function prepareStep(
   taskDir: string,
   stepId: string,
-  opts: { packageRoot?: string; homeDir?: string; rosterPath?: string } = {},
+  opts: {
+    packageRoot?: string;
+    homeDir?: string;
+    rosterPath?: string;
+    claimToken?: string;
+    expectedRunId?: { value: string | undefined };
+  } = {},
 ): { briefPath: string; baselines: Record<string, string> } {
   const packageRoot = opts.packageRoot ?? DEFAULT_PACKAGE_ROOT;
   const homeDir = opts.homeDir ?? os.homedir();
   const state = readRunState(taskDir);
+  const runEpoch = opts.expectedRunId ?? { value: state.runId };
+  if (state.runId !== runEpoch.value) {
+    throw new Error(RUN_REINITIALIZED_MSG);
+  }
   const byId = loadValidatedWorkflow(packageRoot, taskDir, state.workflow);
   const step = byId.get(stepId);
   if (!step) throw new Error(`Unknown step "${stepId}" in workflow "${state.workflow}"`);
-
-  const baselines: Record<string, string> = {};
-  for (const art of step.artifacts ?? []) {
-    if (!isSafeRelativeArtifact(art)) continue;
-    const artPath = path.join(taskDir, art);
-    baselines[art] = fs.existsSync(artPath) ? sha256(artPath) : '__missing__';
+  const briefPath = path.join(taskDir, `${stepId}-brief.md`);
+  const earlyBriefCheck = validateTaskOutputPath(taskDir, briefPath);
+  if (!earlyBriefCheck.ok) {
+    throw new Error(`Refusing to write ${briefPath}: ${earlyBriefCheck.reason}`);
   }
-  updateRunState(taskDir, (latest) => {
-    latest.artifactBaselines ??= {};
-    latest.artifactBaselines[stepId] = baselines;
-  });
+  const initialStep = state.steps[stepId];
+  let expectedStepVer = initialStep?.ver;
+  const initialNeeds = collectTransitiveNeeds(stepId, byId).map((id) => ({
+    id,
+    ver: state.steps[id]?.ver,
+    status: state.steps[id]?.status,
+    attempts: state.steps[id]?.attempts,
+  }));
+  const stepIdentityMatches = (cur: RunState): boolean => {
+    if (cur.runId !== runEpoch.value) return false;
+    const curStep = cur.steps[stepId];
+    if (
+      curStep?.ver !== expectedStepVer ||
+      curStep?.status !== initialStep?.status ||
+      curStep?.attempts !== initialStep?.attempts
+    ) {
+      return false;
+    }
+    for (const n of initialNeeds) {
+      const dep = cur.steps[n.id];
+      if (dep?.ver !== n.ver || dep?.status !== n.status || dep?.attempts !== n.attempts) {
+        return false;
+      }
+    }
+    return true;
+  };
+
+  let baselines: Record<string, string> = {};
+  let committedStepVer = expectedStepVer;
+  updateRunState(
+    taskDir,
+    (latest) => {
+      if (opts.claimToken !== undefined) {
+        if (latest.steps[stepId]?.claim?.id !== opts.claimToken) {
+          throw new Error(`Step "${stepId}" was reset or superseded while running; its result was discarded`);
+        }
+      } else {
+        const activeClaim = latest.steps[stepId]?.claim;
+        if (activeClaim && Date.now() - activeClaim.at < activeClaim.ttlMs) {
+          throw new Error(`Step "${stepId}" is already running (step has an active claim)`);
+        }
+        if (!stepIdentityMatches(latest)) {
+          throw new Error(`Step "${stepId}" changed while preparing; re-run --prepare-step`);
+        }
+        if (activeClaim && latest.steps[stepId]) {
+          // Expired claim: clear it in the same CAS commit so the old worker cannot commit later.
+          delete latest.steps[stepId].claim;
+          const bumpedVer = nextSafeVer(
+            assertSafeVer(latest.steps[stepId].ver, `${taskDir} step "${stepId}"`),
+            `${taskDir} step "${stepId}"`,
+          );
+          latest.steps[stepId].ver = bumpedVer;
+          committedStepVer = bumpedVer;
+        }
+      }
+      const nextBaselines: Record<string, string> = {};
+      for (const art of step.artifacts ?? []) {
+        if (!isSafeRelativeArtifact(art)) continue;
+        const artPath = path.join(taskDir, art);
+        nextBaselines[art] = fs.existsSync(artPath) ? sha256(artPath) : '__missing__';
+      }
+      latest.artifactBaselines ??= {};
+      latest.artifactBaselines[stepId] = nextBaselines;
+      baselines = nextBaselines;
+    },
+    DEFAULT_CAS_MAX_ATTEMPTS,
+    runEpoch,
+  );
+  if (opts.claimToken === undefined) {
+    expectedStepVer = committedStepVer;
+  }
 
   const rosterErrors: string[] = [];
   const roster = loadRoster(taskDir, homeDir, rosterErrors, opts.rosterPath);
@@ -692,8 +1366,26 @@ export function prepareStep(
     '',
   ].join('\n');
 
-  const briefPath = path.join(taskDir, `${stepId}-brief.md`);
-  fs.writeFileSync(briefPath, brief, 'utf8');
+  const cur = readRunState(taskDir);
+  if (cur.runId !== runEpoch.value) throw new Error(RUN_REINITIALIZED_MSG);
+  if (opts.claimToken !== undefined) {
+    if (cur.steps[stepId]?.claim?.id !== opts.claimToken) {
+      throw new Error(`Step "${stepId}" was reset or superseded while running; its result was discarded`);
+    }
+  } else if (!stepIdentityMatches(cur)) {
+    throw new Error(`Step "${stepId}" changed while preparing; re-run --prepare-step`);
+  }
+  const stagedBrief = stageTaskOutputSafe(taskDir, briefPath, brief, { required: true });
+  if (!stagedBrief) {
+    throw new Error(`Refusing to write ${briefPath}: path is unsafe`);
+  }
+  try {
+    if (!stagedBrief.publish()) {
+      throw new Error(`Refusing to write ${briefPath}: target path became unsafe`);
+    }
+  } finally {
+    stagedBrief.cleanup();
+  }
   return { briefPath, baselines };
 }
 
@@ -715,72 +1407,107 @@ function rerunFromStepLocked(
 ): { resetSteps: string[] } {
   const packageRoot = opts.packageRoot ?? DEFAULT_PACKAGE_ROOT;
   const homeDir = opts.homeDir ?? os.homedir();
-  const state = readRunState(taskDir);
-  const byId = loadValidatedWorkflow(packageRoot, taskDir, state.workflow);
-  if (!byId.has(stepId)) throw new Error(`Unknown step "${stepId}" in workflow "${state.workflow}"`);
-
   const rosterErrors: string[] = [];
   const roster = loadRoster(taskDir, homeDir, rosterErrors, opts.rosterPath);
   if (rosterErrors.length > 0) throw new Error(rosterErrors.join('; '));
 
-  const resetSet = new Set<string>([stepId]);
-  let changed = true;
-  while (changed) {
-    changed = false;
-    for (const [id, step] of byId.entries()) {
-      if (resetSet.has(id)) continue;
-      if ((step.needs ?? []).some((dep) => resetSet.has(dep))) {
-        resetSet.add(id);
-        changed = true;
+  // Wrap read-validate-mutate-write in CAS retry; board.md append happens only after the write commits.
+  const { resetSteps, committedRunId, committedSteps } = runWithCasRetry(taskDir, (state) => {
+    const byId = loadValidatedWorkflow(packageRoot, taskDir, state.workflow);
+    if (!byId.has(stepId)) throw new Error(`Unknown step "${stepId}" in workflow "${state.workflow}"`);
+
+    const resetSet = new Set<string>([stepId]);
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const [id, step] of byId.entries()) {
+        if (resetSet.has(id)) continue;
+        if ((step.needs ?? []).some((dep) => resetSet.has(dep))) {
+          resetSet.add(id);
+          changed = true;
+        }
       }
     }
-  }
 
-  state.artifactBaselines ??= {};
-  for (const id of resetSet) {
-    const wfStep = byId.get(id);
-    if (!wfStep) continue;
-    const prev = state.steps[id] ?? { status: 'pending', attempts: 0 };
-    if (typeof prev.tokens?.costUsd === 'number') {
-      state.carriedCostUsd = Number(((state.carriedCostUsd ?? 0) + prev.tokens.costUsd).toFixed(6));
+    state.artifactBaselines ??= {};
+    for (const id of resetSet) {
+      const wfStep = byId.get(id);
+      if (!wfStep) continue;
+      const prev = state.steps[id] ?? { status: 'pending', attempts: 0 };
+      const bumpedVer = nextSafeVer(assertSafeVer(prev.ver, `${taskDir} step "${id}"`), `${taskDir} step "${id}"`);
+      if (typeof prev.tokens?.costUsd === 'number') {
+        state.carriedCostUsd = Number(((state.carriedCostUsd ?? 0) + prev.tokens.costUsd).toFixed(6));
+      }
+      if (isRoleDisabled(wfStep, roster, state.skipRoles ?? [])) {
+        state.steps[id] = { status: 'skipped', attempts: prev.attempts ?? 0, ver: bumpedVer };
+        continue;
+      }
+      const next: StepState = {
+        status: 'pending',
+        attempts: prev.attempts ?? 0,
+        ver: bumpedVer,
+      };
+      if (prev.status === 'done') next.stale = true;
+      state.steps[id] = next;
+
+      if ((wfStep.artifacts ?? []).length > 0) {
+        const baselines: Record<string, string> = {};
+        for (const art of wfStep.artifacts ?? []) {
+          if (!isSafeRelativeArtifact(art)) continue;
+          const artPath = path.join(taskDir, art);
+          baselines[art] = fs.existsSync(artPath) ? sha256(artPath) : '__missing__';
+        }
+        state.artifactBaselines[id] = baselines;
+      }
     }
-    if (isRoleDisabled(wfStep, roster, state.skipRoles ?? [])) {
-      state.steps[id] = { status: 'skipped', attempts: prev.attempts ?? 0 };
-      continue;
-    }
-    const next: StepState = {
-      status: 'pending',
-      attempts: prev.attempts ?? 0,
+
+    state.sendbacks ??= [];
+    state.sendbacks.push({
+      from: opts.from ?? 'user',
+      to: stepId,
+      reason: opts.reason ?? 'rerun requested',
+    });
+    writeRunState(taskDir, state);
+    const resetList = [...resetSet];
+    return {
+      resetSteps: resetList,
+      committedRunId: state.runId,
+      committedSteps: resetList.map((id) => ({
+        id,
+        ver: state.steps[id]?.ver,
+        status: state.steps[id]?.status,
+        attempts: state.steps[id]?.attempts,
+      })),
     };
-    if (prev.status === 'done') next.stale = true;
-    state.steps[id] = next;
-
-    if ((wfStep.artifacts ?? []).length > 0) {
-      const baselines: Record<string, string> = {};
-      for (const art of wfStep.artifacts ?? []) {
-        if (!isSafeRelativeArtifact(art)) continue;
-        const artPath = path.join(taskDir, art);
-        baselines[art] = fs.existsSync(artPath) ? sha256(artPath) : '__missing__';
-      }
-      state.artifactBaselines[id] = baselines;
-    }
-  }
-
-  state.sendbacks ??= [];
-  state.sendbacks.push({
-    from: opts.from ?? 'user',
-    to: stepId,
-    reason: opts.reason ?? 'rerun requested',
   });
-  writeRunState(taskDir, state);
+
   // Marker so check-run counts strikes per attempt rather than across the whole board history.
+  // Read board.md first, then fence by reset step identity immediately before appending.
   const boardPath = path.join(taskDir, 'board.md');
-  if (fs.existsSync(boardPath)) {
-    const body = fs.readFileSync(boardPath, 'utf8');
-    const lead = body.length > 0 && !body.endsWith('\n') ? '\n' : '';
-    fs.appendFileSync(boardPath, `${lead}# rerun: ${[...resetSet].join(',')}\n`, 'utf8');
-  }
-  return { resetSteps: [...resetSet] };
+  appendTaskOutputSafe(
+    taskDir,
+    boardPath,
+    (body) => {
+      const lead = body.length > 0 && !body.endsWith('\n') ? '\n' : '';
+      return `${lead}# rerun: ${resetSteps.join(',')}\n`;
+    },
+    {
+      createIfMissing: false,
+      fence: () => {
+        const cur = readRunState(taskDir);
+        return committedSteps.every((s) =>
+          stepIsStill(cur, s.id, {
+            runId: committedRunId,
+            ver: s.ver,
+            status: s.status,
+            attempts: s.attempts,
+            expectNoClaim: true,
+          }),
+        );
+      },
+    },
+  );
+  return { resetSteps };
 }
 
 function normalizePath(p: string): string {
@@ -798,7 +1525,7 @@ function matchesOwnedPrefix(file: string, prefixRaw: string): boolean {
  * Resolve a role's target git directory when running in a multi-repo umbrella workspace.
  */
 export function resolveRoleRepoDir(targetDir: string, roleRepo?: string): string {
-  if (!roleRepo || !isSafeRelativeArtifact(roleRepo)) return targetDir;
+  if (!roleRepo || !isSafeRelativePath(roleRepo)) return targetDir;
   const nested = path.join(targetDir, roleRepo);
   if (fs.existsSync(path.join(nested, '.git'))) return nested;
   return targetDir;
@@ -1045,7 +1772,7 @@ export function runScriptStep(
   const cmd = opts.command ?? resolveChecksCommand(step, state, opts.cwd ?? process.cwd());
   if (!cmd) throw new Error(`Script step "${stepId}" has no command`);
 
-  const token = claimStep(taskDir, stepId, (opts.timeoutMs ?? 300_000) + 60_000);
+  const token = claimStep(taskDir, stepId, (opts.timeoutMs ?? 300_000) + 60_000, { runId: state.runId });
   try {
     const start = Date.now();
     const res = spawnSync(cmd, {
@@ -1062,12 +1789,27 @@ export function runScriptStep(
 
     const logPath = path.join(taskDir, `${stepId}.log`);
     const logBody = [res.stdout ?? '', res.stderr ?? '', timedOut ? '\n[TIMEOUT]\n' : ''].join('');
-    fs.writeFileSync(logPath, logBody, 'utf8');
+    const stagedLog = stageTaskOutputSafe(taskDir, logPath, logBody);
 
-    commitStep(taskDir, stepId, token, (latest) => {
-      const prev = latest.steps[stepId] ?? { status: 'pending', attempts: 0 };
-      latest.steps[stepId] = { ...prev, status, attempts: (prev.attempts ?? 0) + 1, durationMs, exitCode };
-    });
+    try {
+      commitStep(
+        taskDir,
+        stepId,
+        token,
+        (latest) => {
+          const prev = latest.steps[stepId] ?? { status: 'pending', attempts: 0 };
+          latest.steps[stepId] = { ...prev, status, attempts: (prev.attempts ?? 0) + 1, durationMs, exitCode };
+        },
+        (isStillCurrent) => {
+          if (!isStillCurrent()) return;
+          stagedLog?.publish();
+        },
+        DEFAULT_CAS_MAX_ATTEMPTS,
+        { packageRoot, byId },
+      );
+    } finally {
+      stagedLog?.cleanup();
+    }
     return { ok, status, exitCode, timedOut, durationMs, logPath };
   } finally {
     releaseClaim(taskDir, stepId, token);
@@ -1097,6 +1839,25 @@ function effectiveNeeds(
   return [...new Set(out)];
 }
 
+/**
+ * Prerequisites that a dependent must not complete over: failed, blocked, or being retried under a live claim.
+ * With `any_success`, only fails when no prerequisite remains that is done and not being retried.
+ */
+function retryingPrerequisites(stepId: string, state: RunState, byId: Map<string, WorkflowStep>): string[] {
+  const now = Date.now();
+  const bad = (dep: string): boolean => {
+    const d = state.steps[dep];
+    const liveClaim = d?.claim !== undefined && now - d.claim.at < d.claim.ttlMs;
+    return liveClaim || d?.status === 'failed' || d?.status === 'blocked';
+  };
+  const needs = effectiveNeeds(stepId, state, byId);
+  if (byId.get(stepId)?.join === 'any_success') {
+    const good = needs.some((dep) => state.steps[dep]?.status === 'done' && !bad(dep));
+    return good ? [] : needs.filter(bad);
+  }
+  return needs.filter(bad);
+}
+
 /** Prerequisites of `stepId` that are not satisfied yet (empty means the step may run or be approved). */
 function unmetPrerequisites(stepId: string, state: RunState, byId: Map<string, WorkflowStep>): string[] {
   const step = byId.get(stepId);
@@ -1118,6 +1879,7 @@ export function getRunStatus(
   taskDir: string,
   opts: { packageRoot?: string; homeDir?: string; rosterPath?: string } = {},
 ): {
+  runId?: string;
   workflow: string;
   steps: Record<string, StepState>;
   readySteps: string[];
@@ -1159,6 +1921,7 @@ export function getRunStatus(
   const budgetExceeded = typeof maxCost === 'number' && Number.isFinite(maxCost) && roundedCost >= maxCost;
 
   return {
+    ...(state.runId !== undefined ? { runId: state.runId } : {}),
     workflow: state.workflow,
     steps: state.steps,
     readySteps,
@@ -1187,6 +1950,10 @@ export interface RunStepAsyncOptions {
   signal?: AbortSignal;
   onData?: (chunk: string) => void;
   asyncRunner?: AsyncSpawnRunner;
+  /** Expected step selection snapshot from wave/status dispatch; claim aborts if state drifted. */
+  expectedSelection?: ExpectedStepSelection;
+  /** Expected run epoch for multi-wave invocations (`--run-all`). */
+  expectedRunId?: { value: string | undefined };
 }
 
 export interface RunStepResult {
@@ -1214,69 +1981,190 @@ export function approveGate(
   return withRunLock(taskDir, () => approveGateLocked(taskDir, stepId, opts));
 }
 
+/** Collect the transitive closure of `needs` for `stepId` (walking through skipped and gate steps). */
+function collectTransitiveNeeds(stepId: string, byId: Map<string, WorkflowStep>): string[] {
+  const visited = new Set<string>();
+  const stack = [...(byId.get(stepId)?.needs ?? [])];
+  while (stack.length > 0) {
+    const id = stack.pop();
+    if (!id || visited.has(id)) continue;
+    visited.add(id);
+    for (const dep of byId.get(id)?.needs ?? []) {
+      if (!visited.has(dep)) stack.push(dep);
+    }
+  }
+  return [...visited];
+}
+
 function approveGateLocked(
   taskDir: string,
   stepId: string,
   opts: { packageRoot?: string; homeDir?: string; rosterPath?: string; note?: string },
 ): { ok: boolean; errors: string[]; dissents: string[] } {
   const packageRoot = opts.packageRoot ?? DEFAULT_PACKAGE_ROOT;
-  const state = readRunState(taskDir);
-  const byId = loadValidatedWorkflow(packageRoot, taskDir, state.workflow);
-  const step = byId.get(stepId);
-  if (step?.type !== 'gate') {
-    throw new Error(`Step "${stepId}" is not a gate step in workflow "${state.workflow}"`);
-  }
 
-  const unmet = unmetPrerequisites(stepId, state, byId);
-  if (unmet.length > 0) {
-    return { ok: false, errors: [`gate "${stepId}" is not ready: waiting for ${unmet.join(', ')}`], dissents: [] };
+  interface GateSnapshot {
+    runId: string | undefined;
+    gate: { ver: number | undefined; status: string | undefined; attempts: number | undefined };
+    needs: Array<{ id: string; ver: number | undefined; status: string | undefined; attempts: number | undefined }>;
   }
-  // Validate the run before recording approval, so errors hidden by a closed run still block it.
-  const before = checkRun(taskDir, opts);
-  if (before.errors.length > 0) return { ok: false, errors: before.errors, dissents: before.dissents };
+  let snapshot: GateSnapshot | null = null;
 
-  const prev = state.steps[stepId] ?? { status: 'pending', attempts: 0 };
-  state.steps[stepId] = {
-    ...prev,
-    status: 'done',
-    attempts: Math.max(1, prev.attempts ?? 0),
-    approvedBy: 'user',
-  };
-  writeRunState(taskDir, state);
+  // Phase 1: validate and record approval via CAS retry (no external side effects yet).
+  const approval = runWithCasRetry(
+    taskDir,
+    (
+      state,
+    ):
+      | { committed: false; result: { ok: boolean; errors: string[]; dissents: string[] } }
+      | {
+          committed: true;
+          committedRev: number;
+          committedRunId: string | undefined;
+          committedVer: number | undefined;
+          committedAttempts: number;
+          dissents: string[];
+        } => {
+      if (snapshot !== null) {
+        const gateCur = state.steps[stepId];
+        const gateChanged =
+          state.runId !== snapshot.runId ||
+          gateCur?.ver !== snapshot.gate.ver ||
+          gateCur?.status !== snapshot.gate.status ||
+          gateCur?.attempts !== snapshot.gate.attempts;
+        const needsChanged = snapshot.needs.some((n) => {
+          const cur = state.steps[n.id];
+          return cur?.ver !== n.ver || cur?.status !== n.status || cur?.attempts !== n.attempts;
+        });
+        if (gateChanged || needsChanged) {
+          throw new Error('gate or its prerequisites changed while approving; re-run the approval');
+        }
+      }
 
-  let report: ReturnType<typeof checkRun>;
-  try {
-    report = checkRun(taskDir, opts);
-  } catch (err) {
-    state.steps[stepId] = prev;
-    writeRunState(taskDir, state);
-    throw err;
-  }
-  if (report.errors.length > 0) {
-    state.steps[stepId] = prev;
-    writeRunState(taskDir, state);
-    return { ok: false, errors: report.errors, dissents: report.dissents };
-  }
+      const byId = loadValidatedWorkflow(packageRoot, taskDir, state.workflow);
+      const step = byId.get(stepId);
+      if (step?.type !== 'gate') {
+        throw new Error(`Step "${stepId}" is not a gate step in workflow "${state.workflow}"`);
+      }
+
+      const unmet = [
+        ...new Set([...unmetPrerequisites(stepId, state, byId), ...retryingPrerequisites(stepId, state, byId)]),
+      ];
+      if (unmet.length > 0) {
+        return {
+          committed: false,
+          result: {
+            ok: false,
+            errors: [`gate "${stepId}" is not ready: waiting for ${unmet.join(', ')}`],
+            dissents: [],
+          },
+        };
+      }
+      // Validate the run before recording approval, so errors hidden by a closed run still block it.
+      const before = checkRunState(taskDir, state, opts);
+      if (before.errors.length > 0) {
+        return { committed: false, result: { ok: false, errors: before.errors, dissents: before.dissents } };
+      }
+
+      const prev = state.steps[stepId] ?? { status: 'pending', attempts: 0 };
+      const nextVer = nextSafeVer(
+        assertSafeVer(prev.ver, `${taskDir} step "${stepId}"`),
+        `${taskDir} step "${stepId}"`,
+      );
+      const committedAttempts = Math.max(1, prev.attempts ?? 0);
+      const approvedStep: StepState = {
+        ...prev,
+        ver: nextVer,
+        status: 'done',
+        attempts: committedAttempts,
+        approvedBy: 'user',
+      };
+      // Validate the proposed post-approval state in memory before publishing anything.
+      const candidateState: RunState = {
+        ...state,
+        steps: {
+          ...state.steps,
+          [stepId]: approvedStep,
+        },
+      };
+      const after = checkRunState(taskDir, candidateState, opts);
+      if (after.errors.length > 0) {
+        return { committed: false, result: { ok: false, errors: after.errors, dissents: after.dissents } };
+      }
+
+      if (snapshot === null) {
+        const gateCur = state.steps[stepId];
+        snapshot = {
+          runId: state.runId,
+          gate: { ver: gateCur?.ver, status: gateCur?.status, attempts: gateCur?.attempts },
+          needs: collectTransitiveNeeds(stepId, byId).map((id) => ({
+            id,
+            ver: state.steps[id]?.ver,
+            status: state.steps[id]?.status,
+            attempts: state.steps[id]?.attempts,
+          })),
+        };
+      }
+
+      state.steps[stepId] = approvedStep;
+      writeRunState(taskDir, state);
+      return {
+        committed: true,
+        committedRev: state.rev as number,
+        committedRunId: state.runId,
+        committedVer: state.steps[stepId]?.ver,
+        committedAttempts,
+        dissents: after.dissents,
+      };
+    },
+  );
+  if (!approval.committed) return approval.result;
+
+  gateHookForTests?.('before-board-append', taskDir, stepId, approval.committedRev);
 
   const boardPath = path.join(taskDir, 'board.md');
   const note = opts.note ? ` (${opts.note})` : '';
   const line = `[${stepId}] user → tech-lead: DECISION approved${note}\n`;
-  try {
-    if (fs.existsSync(boardPath)) {
-      fs.appendFileSync(boardPath, line, 'utf8');
+  const stillCurrent = (): boolean =>
+    stepIsStill(readRunState(taskDir), stepId, {
+      runId: approval.committedRunId,
+      ver: approval.committedVer,
+      status: 'done',
+      attempts: approval.committedAttempts,
+      approvedBy: 'user',
+      expectNoClaim: true,
+    });
+
+  if (fs.existsSync(boardPath) && stillCurrent()) {
+    let lastErr: unknown;
+    let appended = false;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (attempt > 0 && !stillCurrent()) {
+        appended = true;
+        break;
+      }
+      try {
+        appendTaskOutputSafe(taskDir, boardPath, line, { createIfMissing: false, fence: stillCurrent });
+        appended = true;
+        break;
+      } catch (err) {
+        lastErr = err;
+      }
     }
-  } catch (err) {
-    state.steps[stepId] = prev;
-    writeRunState(taskDir, state);
-    throw err;
+    if (!appended) {
+      const detail = lastErr instanceof Error ? lastErr.message : String(lastErr);
+      throw new Error(
+        `Gate "${stepId}" approval was recorded in run.json, but the board entry could not be written to ${boardPath}: ${detail}`,
+      );
+    }
   }
 
-  return { ok: true, errors: [], dissents: report.dissents };
+  return { ok: true, errors: [], dissents: approval.dissents };
 }
 
 /** A run-level `--repo` must be a relative, existing git repository inside the workspace. */
 export function assertTargetRepo(baseDir: string, repo: string): void {
-  if (!isSafeRelativeArtifact(repo) || !fs.existsSync(path.join(baseDir, repo, '.git'))) {
+  if (!isSafeRelativePath(repo) || !fs.existsSync(path.join(baseDir, repo, '.git'))) {
     throw new Error(`--repo: "${repo}" must be a relative git repository inside the workspace`);
   }
 }
@@ -1516,8 +2404,15 @@ export function resolveOwnerRoles(taskDir: string, roster: Map<string, RosterRol
 
 /**
  * Parse `- to: <role|all> | <TYPE> | <text>` lines from a worker report and append to `board.md`.
+ * When `fence` is provided, re-checks it after parsing and immediately before creating or appending to `board.md`.
  */
-export function routeMessagesToBoard(taskDir: string, stepId: string, fromRole: string, reportText: string): number {
+export function routeMessagesToBoard(
+  taskDir: string,
+  stepId: string,
+  fromRole: string,
+  reportText: string,
+  fence?: () => boolean,
+): number {
   const boardPath = path.join(taskDir, 'board.md');
   const linesToAdd: string[] = [];
   for (const raw of reportText.split(/\r?\n/)) {
@@ -1526,11 +2421,13 @@ export function routeMessagesToBoard(taskDir: string, stepId: string, fromRole: 
     linesToAdd.push(`[${stepId}] ${fromRole} → ${m[1]}: ${m[2]} ${m[3]}`);
   }
   if (linesToAdd.length === 0) return 0;
-  if (!fs.existsSync(boardPath)) {
-    fs.writeFileSync(boardPath, '# Task Board\n', 'utf8');
-  }
-  fs.appendFileSync(boardPath, `${linesToAdd.join('\n')}\n`, 'utf8');
-  return linesToAdd.length;
+  const payload = `${linesToAdd.join('\n')}\n`;
+  const res = appendTaskOutputSafe(taskDir, boardPath, payload, {
+    initPrefix: '# Task Board\n',
+    createIfMissing: true,
+    ...(fence ? { fence } : {}),
+  });
+  return res === 'written' ? linesToAdd.length : 0;
 }
 
 export interface AsyncRunnerResult {
@@ -1567,17 +2464,292 @@ function defaultAsyncSpawnRunner(...[command, args, opts]: Parameters<AsyncSpawn
 }
 
 const WORKER_LOG_CAP = 256 * 1024;
+const RESERVED_TASK_OUTPUT_NAMES = new Set(['run.json', 'run.revs', 'run.lock']);
 
-/** Persist a worker CLI's raw output (tail-capped) so failures stay diagnosable from the task dir. */
-function writeWorkerLog(
+function validateTaskOutputPath(
   taskDir: string,
-  name: string,
+  targetPath: string,
+): { ok: true; resolvedTarget: string } | { ok: false; reason: string } {
+  const resolvedTask = path.resolve(taskDir);
+  const resolvedTarget = path.resolve(targetPath);
+  const rel = path.relative(resolvedTask, resolvedTarget);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+    return { ok: false, reason: 'path escapes task directory' };
+  }
+  const segments = rel.split(/[\\/]+/).filter((s) => s.length > 0 && s !== '.');
+  const first = segments[0]?.toLowerCase();
+  if (!first || RESERVED_TASK_OUTPUT_NAMES.has(first) || first.startsWith('run.lock.')) {
+    return { ok: false, reason: 'path targets reserved run-state name' };
+  }
+  let cur = resolvedTask;
+  for (let i = 0; i < segments.length - 1; i++) {
+    cur = path.join(cur, segments[i] as string);
+    try {
+      const st = fs.lstatSync(cur);
+      if (st.isSymbolicLink()) {
+        return { ok: false, reason: `ancestor "${segments.slice(0, i + 1).join('/')}" is a symlink` };
+      }
+      if (!st.isDirectory()) {
+        return { ok: false, reason: `ancestor "${segments.slice(0, i + 1).join('/')}" is not a directory` };
+      }
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') break;
+      throw err;
+    }
+  }
+  try {
+    const st = fs.lstatSync(resolvedTarget);
+    if (st.isSymbolicLink()) return { ok: false, reason: 'target is a symlink' };
+    if (!st.isFile()) return { ok: false, reason: 'target is not a regular file' };
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+  }
+  try {
+    const realTask = fs.realpathSync(resolvedTask);
+    const realRevs = path.join(realTask, 'run.revs');
+    const parentDir = path.dirname(resolvedTarget);
+    if (fs.existsSync(parentDir)) {
+      const realParent = fs.realpathSync(parentDir);
+      const relParent = path.relative(realTask, realParent);
+      if (relParent.startsWith('..') || path.isAbsolute(relParent)) {
+        return { ok: false, reason: 'parent directory resolves outside task directory' };
+      }
+      const relToRevs = path.relative(realRevs, realParent);
+      if (relToRevs === '' || (!relToRevs.startsWith('..') && !path.isAbsolute(relToRevs))) {
+        return { ok: false, reason: 'parent directory resolves inside run.revs' };
+      }
+    }
+  } catch {
+    // parent or taskDir not yet on disk; lexical and ancestor lstat checks above still apply
+  }
+  return { ok: true, resolvedTarget };
+}
+
+interface StagedTaskOutput {
+  targetPath: string;
+  tmpPath: string;
+  /** Rename the staged tmp file into place after re-checking path safety. Returns false if target became unsafe. */
+  publish: () => boolean;
+  /** Remove the staged tmp file if not yet published. */
+  cleanup: () => void;
+}
+
+/**
+ * Validate and stage a task-dir output file into a `wx` temp file BEFORE publishing `done` via CAS.
+ * Refuses symlinks, realpath escapes, and reserved run-state names (`run.json`, `run.revs`, `run.lock*`).
+ * When `required` is true, throws on unsafe paths so callers never publish `done` with a missing artifact;
+ * when false/omitted, logs a stderr warning and returns `null`.
+ */
+function stageTaskOutputSafe(
+  taskDir: string,
+  targetPath: string,
+  content: string,
+  opts: { required?: boolean } = {},
+): StagedTaskOutput | null {
+  const check = validateTaskOutputPath(taskDir, targetPath);
+  if (!check.ok) {
+    if (opts.required) {
+      throw new Error(`Refusing to write ${targetPath}: ${check.reason}`);
+    }
+    process.stderr.write(`[sdlc-kit] warning: refusing to write ${targetPath}: ${check.reason}\n`);
+    return null;
+  }
+  const resolvedTarget = check.resolvedTarget;
+  const dir = path.dirname(resolvedTarget);
+  fs.mkdirSync(dir, { recursive: true });
+  const postMkdirCheck = validateTaskOutputPath(taskDir, resolvedTarget);
+  if (!postMkdirCheck.ok) {
+    if (opts.required) {
+      throw new Error(`Refusing to write ${targetPath}: ${postMkdirCheck.reason}`);
+    }
+    process.stderr.write(`[sdlc-kit] warning: refusing to write ${targetPath}: ${postMkdirCheck.reason}\n`);
+    return null;
+  }
+  const tmp = path.join(
+    dir,
+    `.${path.basename(resolvedTarget)}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`,
+  );
+  try {
+    fs.writeFileSync(tmp, content, { encoding: 'utf8', flag: 'wx' });
+    // Preserve a restrictive mode (e.g. 0600) of the file being replaced.
+    try {
+      const existing = fs.lstatSync(resolvedTarget);
+      if (existing.isFile()) fs.chmodSync(tmp, existing.mode & 0o777);
+    } catch {
+      // target absent: keep default mode
+    }
+  } catch (err) {
+    fs.rmSync(tmp, { force: true });
+    throw err;
+  }
+  let finished = false;
+  const cleanup = (): void => {
+    if (finished) return;
+    finished = true;
+    fs.rmSync(tmp, { force: true });
+  };
+  const publish = (): boolean => {
+    if (finished) return true;
+    const recheck = validateTaskOutputPath(taskDir, resolvedTarget);
+    if (!recheck.ok) {
+      cleanup();
+      process.stderr.write(`[sdlc-kit] warning: refusing to write ${targetPath}: ${recheck.reason}\n`);
+      return false;
+    }
+    fs.renameSync(tmp, resolvedTarget);
+    finished = true;
+    return true;
+  };
+  return { targetPath: resolvedTarget, tmpPath: tmp, publish, cleanup };
+}
+
+/**
+ * Safely read a task-dir file (such as `<step>-brief.md`) without ever following symlinks or
+ * escaping `taskDir`. Returns `null` when the file does not exist (`ENOENT`); throws on symlinks,
+ * non-regular files, or containment violations.
+ */
+function readTaskOutputSafe(taskDir: string, targetPath: string): string | null {
+  const check = validateTaskOutputPath(taskDir, targetPath);
+  if (!check.ok) {
+    throw new Error(`Refusing to read ${targetPath}: ${check.reason}`);
+  }
+  const noFollow = fs.constants.O_NOFOLLOW ?? 0;
+  let fd: number;
+  try {
+    fd = fs.openSync(check.resolvedTarget, fs.constants.O_RDONLY | noFollow);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT') return null;
+    if (code === 'ELOOP') {
+      throw new Error(`Refusing to read ${targetPath}: target is a symlink`);
+    }
+    throw err;
+  }
+  try {
+    const st = fs.fstatSync(fd);
+    if (!st.isFile()) {
+      throw new Error(`Refusing to read ${targetPath}: target is not a regular file`);
+    }
+    return fs.readFileSync(fd, 'utf8');
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/**
+ * Safely append text to a task-dir file (such as `board.md`) with true atomic `O_APPEND` semantics
+ * (never read-modify-rename, so concurrent appends cannot overwrite each other), while refusing
+ * symlinks, non-regular files, and paths outside `taskDir` via lstat/realpath containment + `O_NOFOLLOW`.
+ */
+function appendTaskOutputSafe(
+  taskDir: string,
+  targetPath: string,
+  append: string | ((existing: string) => string),
+  opts: { initPrefix?: string; createIfMissing?: boolean; fence?: () => boolean } = {},
+): 'written' | 'skipped' | 'refused' {
+  const check = validateTaskOutputPath(taskDir, targetPath);
+  if (!check.ok) {
+    process.stderr.write(`[sdlc-kit] warning: refusing to write ${targetPath}: ${check.reason}\n`);
+    return 'refused';
+  }
+  const resolvedTarget = check.resolvedTarget;
+  let exists = false;
+  try {
+    const st = fs.lstatSync(resolvedTarget);
+    if (st.isSymbolicLink() || !st.isFile()) {
+      process.stderr.write(`[sdlc-kit] warning: refusing to write ${targetPath}: target is not a regular file\n`);
+      return 'refused';
+    }
+    exists = true;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+  }
+  if (!exists && opts.createIfMissing === false) return 'skipped';
+
+  let addition: string;
+  if (typeof append === 'function') {
+    let existing = opts.initPrefix ?? '';
+    if (exists) {
+      const read = readTaskOutputSafe(taskDir, resolvedTarget);
+      if (read !== null) existing = read;
+    }
+    addition = append(existing);
+  } else {
+    addition = append;
+  }
+
+  if (opts.fence && !opts.fence()) return 'skipped';
+
+  // Re-validate containment & symlink status right before opening.
+  const recheck = validateTaskOutputPath(taskDir, resolvedTarget);
+  if (!recheck.ok) {
+    process.stderr.write(`[sdlc-kit] warning: refusing to write ${targetPath}: ${recheck.reason}\n`);
+    return 'refused';
+  }
+
+  const noFollow = fs.constants.O_NOFOLLOW ?? 0;
+
+  // When creating a new file with an initPrefix, use exclusive create (O_CREAT | O_EXCL | O_NOFOLLOW)
+  // so only one concurrent creator writes the header; any racer that hits EEXIST falls through to O_APPEND.
+  if (!exists && opts.createIfMissing !== false && opts.initPrefix) {
+    try {
+      const createFlags =
+        fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_APPEND | noFollow;
+      const fd = fs.openSync(resolvedTarget, createFlags, 0o666);
+      try {
+        fs.writeFileSync(fd, `${opts.initPrefix}${addition}`, 'utf8');
+      } finally {
+        fs.closeSync(fd);
+      }
+      return 'written';
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === 'ELOOP') {
+        process.stderr.write(`[sdlc-kit] warning: refusing to write ${targetPath}: target is a symlink\n`);
+        return 'refused';
+      }
+      if (code !== 'EEXIST') throw err;
+      // Created concurrently: fall through to atomic O_APPEND below.
+    }
+  }
+
+  const appendFlags =
+    fs.constants.O_WRONLY |
+    fs.constants.O_APPEND |
+    (opts.createIfMissing === false ? 0 : fs.constants.O_CREAT) |
+    noFollow;
+  let fd: number;
+  try {
+    fd = fs.openSync(resolvedTarget, appendFlags, 0o666);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' && opts.createIfMissing === false) return 'skipped';
+    if (code === 'ELOOP') {
+      process.stderr.write(`[sdlc-kit] warning: refusing to write ${targetPath}: target is a symlink\n`);
+      return 'refused';
+    }
+    throw err;
+  }
+  try {
+    const st = fs.fstatSync(fd);
+    if (!st.isFile()) {
+      process.stderr.write(`[sdlc-kit] warning: refusing to write ${targetPath}: target is not a regular file\n`);
+      return 'refused';
+    }
+    fs.appendFileSync(fd, addition, 'utf8');
+  } finally {
+    fs.closeSync(fd);
+  }
+  return 'written';
+}
+
+function formatWorkerLog(
   command: string,
   cwd: string,
   out: { status: number | null; timedOut?: boolean; aborted?: boolean; stdout: string; stderr: string },
 ): string {
   const tail = (t: string): string => (t.length > WORKER_LOG_CAP ? `[truncated]\n${t.slice(-WORKER_LOG_CAP)}` : t);
-  const body = [
+  return [
     `$ ${command} (cwd: ${cwd})`,
     `exit: ${out.status ?? 'null'}${out.timedOut ? ' [TIMEOUT]' : ''}${out.aborted ? ' [ABORTED]' : ''}`,
     '--- stdout ---',
@@ -1586,9 +2758,6 @@ function writeWorkerLog(
     tail(out.stderr),
     '',
   ].join('\n');
-  const logPath = path.join(taskDir, `${name}.log`);
-  fs.writeFileSync(logPath, body, 'utf8');
-  return logPath;
 }
 
 /** Refuse to run a write step directly on a default branch (main/master or origin/HEAD). */
@@ -1620,9 +2789,16 @@ export async function runStepAsync(
 ): Promise<RunStepResult> {
   const packageRoot = opts.packageRoot ?? DEFAULT_PACKAGE_ROOT;
   const state = readRunState(taskDir);
+  if (opts.expectedSelection && state.runId !== opts.expectedSelection.runId) {
+    throw new Error(RUN_REINITIALIZED_MSG);
+  }
   const known = loadValidatedWorkflow(packageRoot, taskDir, state.workflow).get(stepId);
   // Gates and unknown steps are rejected by the inner checks; only runnable steps take a claim.
-  const token = known && known.type !== 'gate' ? claimStep(taskDir, stepId, (opts.timeoutMs ?? 300_000) + 60_000) : '';
+  const claimExpected: ExpectedStepSelection = opts.expectedSelection ?? { runId: state.runId };
+  const token =
+    known && known.type !== 'gate'
+      ? claimStep(taskDir, stepId, (opts.timeoutMs ?? 300_000) + 60_000, claimExpected)
+      : '';
   try {
     return await runStepClaimed(taskDir, stepId, opts, token);
   } finally {
@@ -1718,17 +2894,29 @@ async function runStepClaimed(
     const ok = !timedOut && !aborted && exitCode === 0;
     const status = ok ? 'done' : 'failed';
     const logPath = path.join(taskDir, `${stepId}.log`);
-    if (!claimIsCurrent(taskDir, stepId, token)) {
-      throw new Error(`Step "${stepId}" was reset or superseded while running; its result was discarded`);
+    const stagedLog = stageTaskOutputSafe(taskDir, logPath, logBody);
+    try {
+      commitStep(
+        taskDir,
+        stepId,
+        token,
+        (latest) => {
+          const cur = latest.steps[stepId] ?? { status: 'pending', attempts: 0 };
+          latest.steps[stepId] = { ...cur, status, attempts: (cur.attempts ?? 0) + 1, durationMs, exitCode };
+          if (timedOut) latest.steps[stepId].timedOut = true;
+          else delete latest.steps[stepId].timedOut;
+          delete latest.steps[stepId].stale;
+        },
+        (isStillCurrent) => {
+          if (!isStillCurrent()) return;
+          stagedLog?.publish();
+        },
+        DEFAULT_CAS_MAX_ATTEMPTS,
+        { packageRoot, byId },
+      );
+    } finally {
+      stagedLog?.cleanup();
     }
-    fs.writeFileSync(logPath, logBody, 'utf8');
-    commitStep(taskDir, stepId, token, (latest) => {
-      const cur = latest.steps[stepId] ?? { status: 'pending', attempts: 0 };
-      latest.steps[stepId] = { ...cur, status, attempts: (cur.attempts ?? 0) + 1, durationMs, exitCode };
-      if (timedOut) latest.steps[stepId].timedOut = true;
-      else delete latest.steps[stepId].timedOut;
-      delete latest.steps[stepId].stale;
-    });
     return {
       ok,
       stepId,
@@ -1761,6 +2949,8 @@ async function runStepClaimed(
       packageRoot,
       homeDir,
       ...(opts.rosterPath ? { rosterPath: opts.rosterPath } : {}),
+      claimToken: token,
+      expectedRunId: { value: state.runId },
     });
   }
 
@@ -1769,7 +2959,11 @@ async function runStepClaimed(
   if (rosterErrors.length > 0) throw new Error(rosterErrors.join('; '));
   assertSeparationOfDuties(roster);
 
-  const prompt = fs.existsSync(briefPath) ? fs.readFileSync(briefPath, 'utf8') : `Execute workflow step "${stepId}".`;
+  const briefContent = readTaskOutputSafe(taskDir, briefPath);
+  if (briefContent === null && opts.prepare !== false) {
+    throw new Error(`Brief ${briefPath} was not written safely for step "${stepId}"`);
+  }
+  const prompt = briefContent ?? `Execute workflow step "${stepId}".`;
   const timeoutMs = opts.timeoutMs ?? 300_000;
   const baseDir = opts.cwd ?? process.cwd();
 
@@ -1888,36 +3082,68 @@ async function runStepClaimed(
     const reportBody = combinedSections.join('\n');
 
     const nextStatus = allOk ? 'done' : anyBlocked && !anyHardFail ? 'blocked' : 'failed';
-    commitStep(taskDir, stepId, token, (latest) => {
-      // Written under the run lock, after the claim is verified, so a superseded worker leaves nothing behind.
-      fs.writeFileSync(reportPath, `${reportBody}\n`, 'utf8');
-      for (const pr of fulfilled) {
-        // Best effort, and never over the step's own report or artifacts.
-        if (logCollides(pr.logPath)) continue;
-        try {
-          writeWorkerLog(taskDir, `${stepId}-${pr.member}`, pr.command, pr.workDir, pr.out);
-        } catch {
-          // a member log that cannot be written must not abort the commit
-        }
+    const stagedReport = stageTaskOutputSafe(taskDir, reportPath, `${reportBody}\n`, { required: true });
+    const stagedMemberLogs: StagedTaskOutput[] = [];
+    for (const pr of fulfilled) {
+      if (logCollides(pr.logPath)) continue;
+      try {
+        const staged = stageTaskOutputSafe(taskDir, pr.logPath, formatWorkerLog(pr.command, pr.workDir, pr.out));
+        if (staged) stagedMemberLogs.push(staged);
+      } catch {
+        // a member log that cannot be staged must not abort the commit
       }
-      for (const entry of boardEntries) routeMessagesToBoard(taskDir, stepId, entry.member, entry.body);
-      carryPriorCost(latest, stepId);
-      latest.steps[stepId] = {
-        ...prev,
-        tokens: undefined,
-        status: nextStatus,
-        attempts: (prev.attempts ?? 0) + 1,
-        durationMs,
-        exitCode: allOk ? 0 : 1,
-        ...(inSum > 0 || outSum > 0 || costSum > 0
-          ? { tokens: { input: inSum, output: outSum, costUsd: Number(costSum.toFixed(6)) } }
-          : {}),
-      };
-      if (anyTimedOut) latest.steps[stepId].timedOut = true;
-      else delete latest.steps[stepId].timedOut;
-      delete latest.steps[stepId].stale;
-      if (Object.keys(sessionUpdates).length > 0) latest.sessions = { ...(latest.sessions ?? {}), ...sessionUpdates };
-    });
+    }
+    try {
+      commitStep(
+        taskDir,
+        stepId,
+        token,
+        (latest) => {
+          carryPriorCost(latest, stepId);
+          latest.steps[stepId] = {
+            ...prev,
+            tokens: undefined,
+            status: nextStatus,
+            attempts: (prev.attempts ?? 0) + 1,
+            durationMs,
+            exitCode: allOk ? 0 : 1,
+            ...(inSum > 0 || outSum > 0 || costSum > 0
+              ? { tokens: { input: inSum, output: outSum, costUsd: Number(costSum.toFixed(6)) } }
+              : {}),
+          };
+          if (anyTimedOut) latest.steps[stepId].timedOut = true;
+          else delete latest.steps[stepId].timedOut;
+          delete latest.steps[stepId].stale;
+          if (Object.keys(sessionUpdates).length > 0) {
+            latest.sessions = { ...(latest.sessions ?? {}), ...sessionUpdates };
+          }
+        },
+        (isStillCurrent) => {
+          // Published under the run lock only after the CAS state commit succeeds and while still current.
+          if (!isStillCurrent()) return;
+          if (!stagedReport?.publish()) {
+            throw new Error(`Refusing to publish required report "${reportPath}"`);
+          }
+          for (const stagedLog of stagedMemberLogs) {
+            if (!isStillCurrent()) return;
+            try {
+              stagedLog.publish();
+            } catch {
+              // a member log that cannot be written must not abort the commit
+            }
+          }
+          for (const entry of boardEntries) {
+            if (!isStillCurrent()) return;
+            routeMessagesToBoard(taskDir, stepId, entry.member, entry.body, isStillCurrent);
+          }
+        },
+        DEFAULT_CAS_MAX_ATTEMPTS,
+        { packageRoot, byId },
+      );
+    } finally {
+      stagedReport?.cleanup();
+      for (const stagedLog of stagedMemberLogs) stagedLog.cleanup();
+    }
     return {
       ok: allOk,
       stepId,
@@ -1975,38 +3201,77 @@ async function runStepClaimed(
     exitCode !== 0 || runOut.timedOut || runOut.aborted || !extracted.hasStatusLine || extracted.status === 'FAIL';
   const nextStatus = blocked ? 'blocked' : failed ? 'failed' : 'done';
 
+  // Stage required report and optional worker log before publishing done.
+  const stagedReport = stageTaskOutputSafe(taskDir, reportPath, `${reportBody}\n`, { required: true });
+  let stagedWorkerLog: StagedTaskOutput | null = null;
+  try {
+    stagedWorkerLog = stageTaskOutputSafe(
+      taskDir,
+      path.join(taskDir, `${stepId}.log`),
+      formatWorkerLog(spec.command, workDir, runOut),
+    );
+  } catch (err) {
+    process.stderr.write(
+      `[sdlc-kit] warning: failed to stage worker log for "${stepId}": ${err instanceof Error ? err.message : String(err)}\n`,
+    );
+  }
   // Re-read after the await: sibling steps of the same parallel wave may have written run.json meanwhile.
-  commitStep(taskDir, stepId, token, (latestState) => {
-    // Written under the run lock, after the claim is verified, so a superseded worker leaves nothing behind.
-    writeWorkerLog(taskDir, stepId, spec.command, workDir, runOut);
-    fs.writeFileSync(reportPath, `${reportBody}\n`, 'utf8');
-    routeMessagesToBoard(taskDir, stepId, resolvedRole, reportBody);
-    carryPriorCost(latestState, stepId);
-    latestState.steps[stepId] = {
-      ...prev,
-      tokens: undefined,
-      status: nextStatus,
-      attempts: (prev.attempts ?? 0) + 1,
-      role: resolvedRole,
-      durationMs,
-      exitCode,
-      ...(extracted.tokens || extracted.costDeltaUsd !== undefined
-        ? {
-            tokens: {
-              ...(extracted.tokens?.input !== undefined ? { input: extracted.tokens.input } : {}),
-              ...(extracted.tokens?.output !== undefined ? { output: extracted.tokens.output } : {}),
-              ...(extracted.costDeltaUsd !== undefined ? { costUsd: extracted.costDeltaUsd } : {}),
-            },
-          }
-        : {}),
-    };
-    if (extracted.sessionId) {
-      latestState.sessions ??= {};
-      latestState.sessions[resolvedRole] = { cli, id: extracted.sessionId };
-    }
-    if (runOut.timedOut) latestState.steps[stepId].timedOut = true;
-    else delete latestState.steps[stepId].timedOut;
-  });
+  try {
+    commitStep(
+      taskDir,
+      stepId,
+      token,
+      (latestState) => {
+        carryPriorCost(latestState, stepId);
+        latestState.steps[stepId] = {
+          ...prev,
+          tokens: undefined,
+          status: nextStatus,
+          attempts: (prev.attempts ?? 0) + 1,
+          role: resolvedRole,
+          durationMs,
+          exitCode,
+          ...(extracted.tokens || extracted.costDeltaUsd !== undefined
+            ? {
+                tokens: {
+                  ...(extracted.tokens?.input !== undefined ? { input: extracted.tokens.input } : {}),
+                  ...(extracted.tokens?.output !== undefined ? { output: extracted.tokens.output } : {}),
+                  ...(extracted.costDeltaUsd !== undefined ? { costUsd: extracted.costDeltaUsd } : {}),
+                },
+              }
+            : {}),
+        };
+        if (extracted.sessionId) {
+          latestState.sessions ??= {};
+          latestState.sessions[resolvedRole] = { cli, id: extracted.sessionId };
+        }
+        if (runOut.timedOut) latestState.steps[stepId].timedOut = true;
+        else delete latestState.steps[stepId].timedOut;
+      },
+      (isStillCurrent) => {
+        // Published under the run lock only after the CAS state commit succeeds and while still current.
+        if (!isStillCurrent()) return;
+        try {
+          stagedWorkerLog?.publish();
+        } catch (err) {
+          process.stderr.write(
+            `[sdlc-kit] warning: failed to publish worker log for "${stepId}": ${err instanceof Error ? err.message : String(err)}\n`,
+          );
+        }
+        if (!isStillCurrent()) return;
+        if (!stagedReport?.publish()) {
+          throw new Error(`Refusing to publish required report "${reportPath}"`);
+        }
+        if (!isStillCurrent()) return;
+        routeMessagesToBoard(taskDir, stepId, resolvedRole, reportBody, isStillCurrent);
+      },
+      DEFAULT_CAS_MAX_ATTEMPTS,
+      { packageRoot, byId },
+    );
+  } finally {
+    stagedWorkerLog?.cleanup();
+    stagedReport?.cleanup();
+  }
 
   return {
     ok: nextStatus === 'done',
@@ -2043,6 +3308,10 @@ export async function runNextWave(taskDir: string, opts: RunStepAsyncOptions = {
     ...(opts.homeDir ? { homeDir: opts.homeDir } : {}),
     ...(opts.rosterPath ? { rosterPath: opts.rosterPath } : {}),
   });
+
+  if (opts.expectedRunId !== undefined && st.runId !== opts.expectedRunId.value) {
+    throw new Error(RUN_REINITIALIZED_MSG);
+  }
 
   if (st.errors.length > 0) {
     return {
@@ -2083,8 +3352,7 @@ export async function runNextWave(taskDir: string, opts: RunStepAsyncOptions = {
     };
   }
 
-  const state = readRunState(taskDir);
-  const byId = loadValidatedWorkflow(packageRoot, taskDir, state.workflow);
+  const byId = loadValidatedWorkflow(packageRoot, taskDir, st.workflow);
   const gateSteps = st.readySteps.filter((id) => byId.get(id)?.type === 'gate');
   const runnableSteps = st.readySteps.filter((id) => byId.get(id)?.type !== 'gate');
 
@@ -2096,13 +3364,29 @@ export async function runNextWave(taskDir: string, opts: RunStepAsyncOptions = {
   const forwardAbort = (): void => ac.abort();
   if (opts.signal?.aborted) ac.abort();
   else opts.signal?.addEventListener('abort', forwardAbort, { once: true });
+  const runnableSet = new Set(runnableSteps);
   const settled = await Promise.allSettled(
-    runnableSteps.map((id) =>
-      runStepAsync(taskDir, id, { ...opts, signal: ac.signal }).catch((err) => {
+    runnableSteps.map((id) => {
+      const snapStep = st.steps[id];
+      const expectedSelection: ExpectedStepSelection = {
+        ver: snapStep?.ver,
+        status: snapStep?.status,
+        attempts: snapStep?.attempts,
+        runId: opts.expectedRunId ? opts.expectedRunId.value : st.runId,
+        needs: collectTransitiveNeeds(id, byId)
+          .filter((depId) => !runnableSet.has(depId))
+          .map((depId) => ({
+            id: depId,
+            ver: st.steps[depId]?.ver,
+            status: st.steps[depId]?.status,
+            attempts: st.steps[depId]?.attempts,
+          })),
+      };
+      return runStepAsync(taskDir, id, { ...opts, signal: ac.signal, expectedSelection }).catch((err) => {
         ac.abort();
         throw err;
-      }),
-    ),
+      });
+    }),
   );
   opts.signal?.removeEventListener('abort', forwardAbort);
   const rejected = settled.find((r): r is PromiseRejectedResult => r.status === 'rejected');
@@ -2134,12 +3418,14 @@ export async function runUntilGate(
   totals: { durationMs: number; inputTokens: number; outputTokens: number; costUsd: number };
 }> {
   const maxWaves = opts.maxWaves ?? 20;
+  const expectedRunId = opts.expectedRunId ?? { value: readRunState(taskDir).runId };
+  const waveOpts: RunStepAsyncOptions = { ...opts, expectedRunId };
   const allResults: RunStepResult[] = [];
   let waves = 0;
   let lastWave: WaveResult = { status: 'idle', readySteps: [], gateSteps: [], results: [], dissents: [] };
 
   while (waves < maxWaves) {
-    lastWave = await runNextWave(taskDir, opts);
+    lastWave = await runNextWave(taskDir, waveOpts);
     allResults.push(...lastWave.results);
     if (lastWave.status !== 'progressed') break;
     waves += 1;
@@ -2150,6 +3436,9 @@ export async function runUntilGate(
     ...(opts.homeDir ? { homeDir: opts.homeDir } : {}),
     ...(opts.rosterPath ? { rosterPath: opts.rosterPath } : {}),
   });
+  if (finalStatus.runId !== expectedRunId.value) {
+    throw new Error(RUN_REINITIALIZED_MSG);
+  }
 
   return {
     status: lastWave.status === 'progressed' ? 'idle' : lastWave.status,
@@ -2198,10 +3487,10 @@ export function collectRunStats(cwd: string = process.cwd()): RunStatsSummary {
       .readdirSync(tasksDir, { withFileTypes: true })
       .sort((a, b) => a.name.localeCompare(b.name))) {
       if (!entry.isDirectory()) continue;
-      const runFile = path.join(tasksDir, entry.name, 'run.json');
-      if (!fs.existsSync(runFile)) continue;
+      const taskDir = path.join(tasksDir, entry.name);
+      if (!hasRunState(taskDir)) continue;
       try {
-        const parsed = JSON.parse(fs.readFileSync(runFile, 'utf8')) as RunState;
+        const parsed = readRunStateRolled<RunState>(taskDir);
         const steps = Object.values(parsed.steps ?? {});
         const doneSteps = steps.filter((s) => s.status === 'done' || s.status === 'skipped').length;
         const totalSteps = steps.length;
@@ -2244,3 +3533,24 @@ export function collectRunStats(cwd: string = process.cwd()): RunStatsSummary {
     runs,
   };
 }
+
+/** Minimal test seam for exercising revision-CAS fencing directly. */
+export const _runStateTestSeam = {
+  readRunState,
+  writeRunState,
+  updateRunState,
+  commitStep,
+  claimStep,
+  releaseClaim,
+  setBypassRunLock(bypass: boolean): void {
+    bypassRunLockForTests = bypass;
+  },
+  setBeforeAfterCommitHook(hook: ((taskDir: string, stepId: string, committedRev: number) => void) | null): void {
+    beforeAfterCommitHookForTests = hook;
+  },
+  setGateHook(
+    hook: ((stage: 'before-board-append', taskDir: string, stepId: string, committedRev: number) => void) | null,
+  ): void {
+    gateHookForTests = hook;
+  },
+};
