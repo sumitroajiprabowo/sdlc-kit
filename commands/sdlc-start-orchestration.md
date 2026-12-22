@@ -2,7 +2,7 @@
 description: "Orchestrate a multi-CLI, multi-model SDLC team across isolated worktrees from plan to ship"
 ---
 
-Orchestrate the task (`$ARGUMENTS` — `setup`, `resume <slug>`, optional `workflow=<name>` defaulting to `feature`, or a task) across a multi-CLI, multi-model team:
+Orchestrate the task (`$ARGUMENTS`, `setup`, `resume <slug>`, optional `workflow=<name>` defaulting to `feature`, or a task) across a multi-CLI, multi-model team:
 
 If no task was given, ask for an issue number/URL, one-line description, `setup`, or `resume <slug>`, and stop.
 

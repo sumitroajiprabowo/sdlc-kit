@@ -3,7 +3,7 @@
 Consult this checklist when touching authentication, authorization, payments, or external inputs (`/sdlc-spec`, `/sdlc-review`).
 
 ## 1. AuthN / AuthZ & Multi-Tenant Isolation
-- Enforce **server-side default-deny** RBAC/ABAC on every endpoint and mutation — never trust client-supplied role or tenant IDs.
+- Enforce **server-side default-deny** RBAC/ABAC on every endpoint and mutation, never trust client-supplied role or tenant IDs.
 - Scope every DB query (`WHERE tenant_id = ?`) and ownership check to prevent **IDOR** and cross-tenant data leaks.
 
 ## 2. Session & Token Hygiene

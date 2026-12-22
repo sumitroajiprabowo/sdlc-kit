@@ -5,7 +5,7 @@ Consult this reference during `/sdlc-qa`, `/sdlc-review`, and `/sdlc-ship`.
 ## 1. Auto-Detect Execution Order
 1. **Repo Scripts First**: Run existing `Makefile`, `Taskfile.yml`, `package.json`, or `.pre-commit-config.yaml` targets so local checks match CI.
 2. **Stack Auto-Detection**: Otherwise detect manifests below and run all 4 gates: **Formatter**, **Lint & Typecheck**, **Vulnerability Audit**, and **Secret Scan**.
-3. **Honest Reporting & Token Discipline**: If a tool is not installed locally, mark it `SKIPPED (not installed)` — never fake `PASS`. Pipe noisy logs through `| tail -n 50`, but judge pass/fail by the tool's own exit status (`set -o pipefail`, or `cmd >out 2>&1; echo $?` then tail the file) — a bare `| tail` reports tail's status, not the gate's.
+3. **Honest Reporting & Token Discipline**: If a tool is not installed locally, mark it `SKIPPED (not installed)`, never fake `PASS`. Pipe noisy logs through `| tail -n 50`, but judge pass/fail by the tool's own exit status (`set -o pipefail`, or `cmd >out 2>&1; echo $?` then tail the file), a bare `| tail` reports tail's status, not the gate's.
 
 ## 2. Multi-Language Quality Gates
 
@@ -29,8 +29,8 @@ Consult this reference during `/sdlc-qa`, `/sdlc-review`, and `/sdlc-ship`.
 - **Pagination & Bounds**: list endpoints enforce `limit`/`page` caps (no unbounded `SELECT *` dumps).
 - **Contract Alignment**: verify request/response shapes match OpenAPI / Protobuf / Pact specs.
 
-## 4. Performance & Stress Testing (Staging Only — `k6`, `Locust`, `Vegeta`)
-Run for high-traffic endpoints, batch jobs, or heavy DB changes — **never directly against Production** without explicit approval:
+## 4. Performance & Stress Testing (Staging Only: `k6`, `Locust`, `Vegeta`)
+Run for high-traffic endpoints, batch jobs, or heavy DB changes, **never directly against Production** without explicit approval:
 - **Smoke**: 1–5 VUs to verify test script and basic latency.
 - **Load**: expected peak traffic vs SLO thresholds (e.g. `p95 < 200ms`, `error rate < 0.1%`).
 - **Stress**: ramp beyond peak capacity to find breaking points and verify rate limits / autoscaling.

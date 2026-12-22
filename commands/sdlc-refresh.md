@@ -2,7 +2,7 @@
 description: "Refresh detected AI CLIs, model caches, and team.json roster config (with overwrite confirmation)"
 ---
 
-Refresh the multi-CLI orchestration roster (`$ARGUMENTS` — optional `--project`, `--global`, or `--force`):
+Refresh the multi-CLI orchestration roster (`$ARGUMENTS`, optional `--project`, `--global`, or `--force`):
 
 1. Run `sdlc-kit clis` to re-detect all installed terminal coding agents, live model caches, and per-model effort tiers.
 2. Compare against existing `.sdlc/team.json` or `~/.sdlc-kit/team.json` and summarize any new/missing CLIs, models, or separation-of-duties warnings.

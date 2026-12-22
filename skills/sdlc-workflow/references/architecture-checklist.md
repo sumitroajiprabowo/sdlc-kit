@@ -4,7 +4,7 @@ Consult this checklist when designing critical services (`/sdlc-spec`, `/sdlc-ad
 
 ## 1. Idempotency & Safe Retries
 - Require an **idempotency key** on all critical mutations (payments, billing, provisioning, webhooks, async jobs) so retries or double-clicks never duplicate state.
-- Set **explicit timeouts** on every outbound HTTP/RPC/DB call — never rely on infinite defaults.
+- Set **explicit timeouts** on every outbound HTTP/RPC/DB call, never rely on infinite defaults.
 - Use **bounded retries with exponential backoff + jitter** only for transient errors; add **circuit breakers** around flaky dependencies.
 
 ## 2. Design for Failure
@@ -22,5 +22,5 @@ Before coding any external integration or distributed workflow, answer:
 - Avoid premature abstractions or frameworks for single-use code.
 
 ## 5. Data Integrity & Security by Default
-- Enforce invariants at the **database/schema level** (unique constraints, foreign keys, transactions, tenant isolation) — not only in application memory.
+- Enforce invariants at the **database/schema level** (unique constraints, foreign keys, transactions, tenant isolation), not only in application memory.
 - Validate all external inputs at system boundaries and use least-privilege credentials/tokens.

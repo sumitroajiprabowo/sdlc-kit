@@ -15,7 +15,7 @@ Consult only when the task touches LLM/agent features (prompts, tool calling, RA
 
 ## 4. Agent Tool Access & Policy
 - Grant **least-privilege tools** and scoped credentials; require **human approval** for destructive or money-moving actions.
-- Enforce **authorization in code** (OPA, Cedar, OpenFGA) — never let the prompt decide authz; **bound loops, tokens, and cost**.
+- Enforce **authorization in code** (OPA, Cedar, OpenFGA), never let the prompt decide authz; **bound loops, tokens, and cost**.
 
 ## 5. Red Teaming & Evals
 - Run `promptfoo eval` / `promptfoo redteam` in CI on prompt or model changes; run **garak**, **PyRIT**, or **DeepTeam** before go-live.
@@ -28,4 +28,4 @@ Consult only when the task touches LLM/agent features (prompts, tool calling, RA
 - Trace LLM calls with **OpenTelemetry GenAI semantic conventions** (Langfuse, Arize Phoenix); alert on **cost spikes**, refusal/error rates, and injection detections.
 - Never log raw **secrets or PII** in prompts or traces.
 
-If a tool is not installed, report `SKIPPED (not installed)` — never a fake `PASS`.
+If a tool is not installed, report `SKIPPED (not installed)`, never a fake `PASS`.

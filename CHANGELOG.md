@@ -10,25 +10,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.17.8] - 2026-12-22
 
 ### Fixed
-- `run-engine`: final fencing hardening after another Codex review pass. Retrying a `done` or `skipped` step now fails closed at commit if any transitive dependent progressed meanwhile (attempt count, or `ver` for gates, so a gate re-approval is seen), including dependents that failed or blocked after consuming the old result; there is deliberately no `any_success` exemption there, so redo such a step with `--rerun-from <id>`. Gate readiness now sees live retries beneath a `when` step and under skipped `any_success` joins, and a skipped step run by role override counts as a live prerequisite. A retry of a failed or blocked branch is no longer treated as a first attempt. Ancestor and dependent traversals are memoized/indexed, fixing exponential time on long `when` chains under the run lock (#171, #172, #173, #174, #175, #176, #177).
+- `run-engine`: more fencing fixes (#171-#177).
+  - Retrying a `done` or `skipped` step now fails if any step downstream of it moved on in the meantime, including steps that failed or blocked after using the old result. To redo such a step, use `--rerun-from <id>`.
+  - Gate approval now notices retries that are still running under a `when` step or a skipped `any_success` join. A gate re-approval is noticed too.
+  - A retry of a failed or blocked branch is no longer counted as a first attempt.
+  - Walking long `when` chains no longer takes exponential time under the run lock.
 
 ## [0.17.7] - 2026-12-22
 
 ### Fixed
-- `run-engine`: closes the remaining fencing races left open in 0.17.6. A worker's commit is now validated against the state it built on, not just its claim: a claim records the `done` (and looked-through skipped) prerequisites it started from, and a `done`, `failed` or `blocked` commit is refused if any of them was redone or executed since ("prerequisite was redone"); a commit is also refused when a prerequisite is being retried, or when a dependent already progressed or is claimed in flight. Direct runs fence the step as read (`runId`, `ver`, status, attempts) so a claim taken after another worker finished is rejected, and claiming a `done` step whose dependents already progressed is refused atomically with a `--rerun-from <id>` hint. Gate readiness and scheduling now see live retries of transitive ancestors and of a `when.step`, and handle `any_success` joins and skipped branches (including nested skipped joins and role-overridden skipped steps) consistently (#161, #163, #164, #165, #166, #167).
-- Behaviour change: re-running a `done` step whose dependents already progressed now requires `--rerun-from <id>`.
-- Documented limit: a first-attempt failure of one `any_success` branch after the join already succeeded via another branch is intended semantics and does not invalidate the join.
+- `run-engine`: close the fencing races left over from 0.17.6 (#161, #163-#167).
+  - A worker's commit is checked against the state it started from. If a prerequisite was redone or retried, or a downstream step already moved on, the commit is refused.
+  - Direct runs fence the step as it was read, so a claim taken after another worker finished is rejected.
+  - Gate approval and scheduling now see live retries of indirect prerequisites and of a `when` step, and handle skipped `any_success` branches the same way everywhere.
+
+### Changed
+- Re-running a `done` step whose downstream steps already moved on now needs `--rerun-from <id>`.
+
+### Notes
+- If one `any_success` branch fails on its first attempt after the join already succeeded through another branch, the join stays valid. This is intended.
 
 ## [0.17.6] - 2026-12-22
 
 ### Fixed
-- `run-engine`: `run.json` integrity no longer depends on the lock lease or pid liveness. Every commit is a compare-and-swap on a revision (`rev`) published as an exclusive `run.revs/<rev>.json` marker (hard link, `wx` fallback); a loser gets a conflict and retries, so a second lock holder cannot lose or supersede an update. Readers roll forward from the highest complete marker and fail closed on unreadable state. Each run has a `runId` epoch and each step a `ver` counter, so stale claims, approvals and `--run-all` selections are rejected after a reset, rerun or `--force` init. File side effects (reports, logs, board) run after the winning commit through symlink-refusing, mode-preserving staged writes. `--force` init moves an unusable `run.json` aside instead of failing (#147, #148, #149, #150, #151).
-- Documented limits: a direct reader of `run.json` may briefly lag marker-aware readers; side effects outside `run.json` are best-effort fenced; a crash between publishing `done` and publishing artifacts is recovered with `--rerun-from`; a crashed `wx`-fallback writer on a filesystem without hard links fails closed with an explicit message; do not hand-edit `run.json` while an engine runs. Known open follow-ups (#161): a resumed or losing worker's `failed` commit can still land under an already-approved gate, and gate readiness does not yet consider retries of transitive ancestors or `any_success` through skipped branches.
+- `run-engine`: `run.json` no longer depends on the lock lease or pid checks for integrity (#147-#151).
+  - Every commit is a compare-and-swap on a revision, published as an exclusive `run.revs/<rev>.json` marker (hard link, with an exclusive-create fallback). The loser gets a conflict and retries.
+  - Each run has a `runId` and each step a `ver` counter, so stale claims, approvals and `--run-all` selections are rejected after a reset, rerun or `--force` init.
+  - Reports, logs and the board are written after the winning commit, through staged writes that refuse symlinks and keep file modes.
+  - `--force` init moves an unusable `run.json` aside instead of failing.
+
+### Notes
+- A direct reader of `run.json` may briefly lag behind the revision markers. Side effects outside `run.json` are fenced on a best-effort basis.
+- If a crash happens between publishing `done` and publishing artifacts, recover with `--rerun-from`.
+- Don't hand-edit `run.json` while an engine is running.
+- Known gaps at this release, fixed in 0.17.7 (#161): a resumed worker could still commit `failed` under an approved gate, and gate readiness ignored retries of indirect prerequisites.
 
 ## [0.17.5] - 2026-12-22
 
 ### Fixed
-- `run-engine`: stale `run.lock` takeover no longer uses a shared mutex. Contenders claim the takeover through identity-keyed claim files (`run.lock.claim-<ino>-<mtime>-<n>`) created atomically, so no shared file is ever removed to make progress and only one contender wins each generation; lock and claim publication are atomic with the lease counted from publication (#136, #137, #138, #139, #140, #141, #142, #143, #144). Mutual exclusion holds while no process is suspended longer than the 10-minute lease inside a short section and all contenders share one PID namespace; do not run sdlc-kit <=0.17.4 concurrently on the same run during upgrade.
+- `run-engine`: taking over a stale `run.lock` no longer uses a shared mutex (#136-#144). Each contender creates its own claim file (`run.lock.claim-<ino>-<mtime>-<n>`) atomically, so no shared file is deleted to make progress and only one contender wins per generation. The lease is counted from publication.
+
+### Notes
+- Don't run sdlc-kit 0.17.4 or older on the same run at the same time as this version while upgrading.
+- Mutual exclusion holds as long as no process stays suspended past the 10-minute lease inside a short critical section, and all contenders share one PID namespace.
 
 ## [0.17.4] - 2026-12-22
 

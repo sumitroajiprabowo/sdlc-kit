@@ -7,7 +7,7 @@ Prepare a clean team handoff (<40 lines, no long logs or code dumps):
 1. Run `git status -sb && git log --oneline -5` and check for an active PR/MR (`gh pr view --json number,url,title 2>/dev/null || glab mr view 2>/dev/null || true`).
 2. Draft the handoff in this exact format:
    ```markdown
-   ## Handoff — <branch or ticket>
+   ## Handoff: <branch or ticket>
    - **Goal**: ...
    - **Done**:
      - [x] ... (`path/to/file`)

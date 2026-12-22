@@ -2,7 +2,7 @@
 description: "Read, filter, and triage open issues across an existing project or multi-repo root workspace"
 ---
 
-Read and triage issues in the current repository or across all child repositories in a multi-repo root folder (`$ARGUMENTS` — optional `--repo <name>`, `--label <tag>`, `--milestone <m>`, or search query):
+Read and triage issues in the current repository or across all child repositories in a multi-repo root folder (`$ARGUMENTS`, optional `--repo <name>`, `--label <tag>`, `--milestone <m>`, or search query):
 
 1. Run `npx sdlc-kit issues --json` (forwarding any `--repo`, `--label`, `--milestone`, `--assignee`, `--state`, or `--search` filters from `$ARGUMENTS`) to fetch normalized GitHub (`gh`), GitLab (`glab`), and local `.claude/tasks/` items in one call.
 2. If any repo reports a tracker warning (e.g. `gh` unauthenticated or offline), surface it clearly in 1 line without aborting other repos.
