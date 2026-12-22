@@ -179,7 +179,14 @@ test('--dry-run writes nothing and --uninstall removes only sdlc-kit files', () 
 test('public repo leakage check: zero internal/company references in shipped files', () => {
   const forbidden = ['ckt', 'sidekem', 'bukaloker', 'misindo', 'llm-wiki-mcp', 'freeradius', '/Users/'];
   const dirsToScan = ['skills', 'commands', 'agents', 'templates', 'lib', 'bin', 'assets', '.claude-plugin'];
-  const rootFiles = ['README.md', 'CHANGELOG.md', 'CONTRIBUTING.md', 'SECURITY.md', 'package.json'];
+  const rootFiles = [
+    'README.md',
+    'CHANGELOG.md',
+    'CONTRIBUTING.md',
+    'SECURITY.md',
+    'CODE_OF_CONDUCT.md',
+    'package.json',
+  ];
 
   const checkFile = (file: string): void => {
     const content = fs.readFileSync(file, 'utf8');
@@ -1232,7 +1239,14 @@ test('secret scan: zero leaked credentials or private keys in repo files', () =>
     ['npm token', /\bnpm_[A-Za-z0-9]{36}\b/],
   ];
   const dirsToScan = ['skills', 'commands', 'agents', 'templates', 'lib', 'bin', 'assets', '.claude-plugin', '.github'];
-  const rootFiles = ['README.md', 'CHANGELOG.md', 'CONTRIBUTING.md', 'SECURITY.md', 'package.json'];
+  const rootFiles = [
+    'README.md',
+    'CHANGELOG.md',
+    'CONTRIBUTING.md',
+    'SECURITY.md',
+    'CODE_OF_CONDUCT.md',
+    'package.json',
+  ];
 
   const scanFile = (file: string): void => {
     const content = fs.readFileSync(file, 'utf8');

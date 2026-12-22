@@ -1,6 +1,15 @@
 # Contributing to `sdlc-kit`
 
-Keep this project small, with no runtime dependencies.
+Keep this project small, with no runtime dependencies. By participating you agree to the [Code of Conduct](CODE_OF_CONDUCT.md).
+
+## Development setup
+```bash
+git clone https://github.com/sumitroajiprabowo/sdlc-kit.git && cd sdlc-kit
+npm ci          # dev dependencies only (TypeScript, Biome, @types/node)
+npm test        # builds to dist/ and runs the hermetic test suite
+node dist/bin/cli.js --help
+```
+Requires Node.js >=20.
 
 ## Rules
 1. **Zero runtime dependencies**: use Node.js >=20 built-ins only (`node:*`). `typescript`, `@types/node`, and `@biomejs/biome` are dev-only.
@@ -14,6 +23,11 @@ Keep this project small, with no runtime dependencies.
 ## Workflow
 - Branch from `main`, open a pull request, keep it to one concern. Fill in the PR template.
 - Run before pushing: `npm run lint && npm run typecheck && npm test && node dist/bin/cli.js --help && node dist/bin/cli.js --inspect && node dist/bin/cli.js --doctor && npm pack --dry-run`.
+
+## Commit & PR conventions
+- Use [Conventional Commits](https://www.conventionalcommits.org) as in the history, e.g. `fix(run-engine): ...`, `docs: ...`, `chore(release): x.y.z`.
+- One concern per PR; PRs are squash-merged.
+- Close each issue explicitly: `Fixes #1, Fixes #2`. A range such as `Fixes #1-#3` closes only the first issue.
 
 ## Adding or changing things
 - **New subagent**: add `agents/<name>.md` (frontmatter `name`, quoted `description`, `tools`; <=30 lines) **and** list it in `AGENT_FILES` in `lib/manifest.ts` (re-exported by `lib/installer.ts`); update the counts in `README.md` and `bin/cli.ts`.
