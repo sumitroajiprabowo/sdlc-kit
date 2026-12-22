@@ -2,7 +2,7 @@
 description: "Audit an existing repository or multi-repo root folder for SDLC readiness, security, CI/CD, and architecture gaps"
 ---
 
-Audit the existing project or multi-repo root workspace (`$ARGUMENTS` — optional child repo name or focus area) without burning tokens:
+Audit the existing project or multi-repo root workspace (`$ARGUMENTS`, optional child repo name or focus area) without burning tokens:
 
 1. Run `npx sdlc-kit audit --json` (add `--repo <name>` if `$ARGUMENTS` names a child repo) to collect deterministic scores (`0–100`) and `P0`/`P1`/`P2` findings across secrets/ `.env`, CI/CD, tests, lockfiles, migrations, and instruction bloat.
 2. Open ONLY the relevant `sdlc-workflow` checklists (`references/architecture-checklist.md`, `references/security-checklist.md`, `references/database-hygiene.md`, `references/quality-gates.md`) matching the detected stacks/profiles.

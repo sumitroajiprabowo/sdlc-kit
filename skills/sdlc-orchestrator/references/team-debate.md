@@ -37,7 +37,7 @@ Supplements `team-protocol.md` with pre-implementation design review, bounded de
 
 - **Session per role per run**: on a role's first dispatch the lead records its session in `run.json` `sessions` (id captured from the first run's output for every CLI); later dispatches of that role resume it instead of starting fresh.
 - **Immediate relay**: when a report has a `QUESTION`/`OBJECTION` to a peer, the lead resumes the recipient's session at once with the original line verbatim, then resumes the asker's session with the reply; repeat until the thread closes (max 2 rounds, as in Threads); every turn goes to `board.md` as `[live-thread] <from> → <to>: <TYPE> <text>` (enum TYPE; the relay itself is not logged as a separate line).
-- **Mode preserved**: a resumed role keeps its mode—read-only stays read-only; a write role resumed for a question is told "answer only, do not edit".
+- **Mode preserved**: a resumed role keeps its mode: read-only stays read-only; a write role resumed for a question is told "answer only, do not edit".
 - **Fallback**: if resume fails (unknown/expired session) or setup's probe shows the CLI cannot resume, dispatch a fresh session with the thread lines inlined and note it on the board.
 
 ## Message Enum
