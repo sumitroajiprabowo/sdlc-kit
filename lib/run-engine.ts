@@ -645,8 +645,30 @@ export interface ExpectedStepSelection {
   needs?: Array<{ id: string; ver: number | undefined; status: string | undefined; attempts: number | undefined }>;
 }
 
+/** Per-process: claim token -> prerequisites that were already done (with their ver/attempts) when claimed. */
+const claimInputs = new Map<string, Map<string, number | 'skipped' | undefined>>();
+
+/** Prerequisites this worker built on that were redone (new attempt or reset) since its claim. */
+function staleInputs(token: string, state: RunState): string[] {
+  const seen = claimInputs.get(token);
+  if (!seen) return [];
+  const out: string[] = [];
+  for (const [dep, was] of seen) {
+    const d = state.steps[dep];
+    // A claim/release bumps `ver` without redoing work, so only status and the attempt count matter.
+    if (was === 'skipped' ? d?.status !== 'skipped' : d?.status !== 'done' || d.attempts !== was) out.push(dep);
+  }
+  return out;
+}
+
 /** Claim a step for one worker. Throws when another worker holds a fresh claim or expected selection no longer matches. */
-function claimStep(taskDir: string, stepId: string, ttlMs: number, expected?: ExpectedStepSelection): string {
+function claimStep(
+  taskDir: string,
+  stepId: string,
+  ttlMs: number,
+  expected?: ExpectedStepSelection,
+  byId?: Map<string, WorkflowStep>,
+): string {
   const token = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
   let claimed = false;
   updateRunState(
@@ -683,8 +705,40 @@ function claimStep(taskDir: string, stepId: string, ttlMs: number, expected?: Ex
       if (cur.claim && Date.now() - cur.claim.at < (cur.claim.ttlMs ?? ttlMs)) {
         throw new Error(`Step "${stepId}" is already running (claimed by another worker)`);
       }
+      if (byId && cur.status === 'done') {
+        // Atomic with taking the claim: never re-run a done step whose dependents already progressed.
+        const progressed = doneDependents(state, stepId, byId);
+        if (progressed.length > 0) {
+          throw new Error(
+            `Step "${stepId}" is done and its dependents already progressed (${progressed.join(', ')}); use --rerun-from ${stepId} to redo it`,
+          );
+        }
+      }
       cur.claim = { id: token, at: Date.now(), ttlMs };
       claimed = true;
+      if (byId) {
+        // Remember the prerequisites already done now; their results must still be current when this worker commits.
+        const seen = new Map<string, number | 'skipped' | undefined>();
+        const me = byId.get(stepId);
+        const inputs =
+          me?.join === 'any_success'
+            ? (me.needs ?? []).filter((dep) => state.steps[dep]?.status !== 'skipped')
+            : effectiveNeeds(stepId, state, byId);
+        for (const dep of inputs) {
+          const d = state.steps[dep];
+          if (d?.status === 'done') seen.set(dep, d.attempts);
+        }
+        // A skipped direct prerequisite was looked through; running it later changes what this step built on.
+        const skipWalk = (id: string): void => {
+          for (const dep of byId.get(id)?.needs ?? []) {
+            if (state.steps[dep]?.status !== 'skipped' || seen.has(dep)) continue;
+            seen.set(dep, 'skipped');
+            skipWalk(dep);
+          }
+        };
+        skipWalk(stepId);
+        claimInputs.set(token, seen);
+      }
     },
     DEFAULT_CAS_MAX_ATTEMPTS,
     expected ? { value: expected.runId } : undefined,
@@ -694,6 +748,7 @@ function claimStep(taskDir: string, stepId: string, ttlMs: number, expected?: Ex
 
 function releaseClaim(taskDir: string, stepId: string, token: string): void {
   if (!token) return;
+  claimInputs.delete(token);
   try {
     withRunLock(taskDir, () => {
       runWithCasRetry(taskDir, (state) => {
@@ -751,6 +806,55 @@ let gateHookForTests:
   | null = null;
 
 /** Whether any transitive dependent of `stepId` has already progressed (approved, running, done, failed, blocked, or claimed). */
+/**
+ * Dependents (walking through skipped intermediaries) that are `done` over `stepId`, so a result for `stepId`
+ * would contradict them. An `any_success` join that another branch still satisfies does not count.
+ */
+function hasLiveClaim(st: StepState | undefined): boolean {
+  return st?.claim !== undefined && Date.now() - st.claim.at < st.claim.ttlMs;
+}
+
+function doneDependents(
+  state: RunState,
+  stepId: string,
+  byId: Map<string, WorkflowStep>,
+  firstAttempt = false,
+): string[] {
+  const out = new Set<string>();
+  const seen = new Set<string>([stepId]);
+  const queue = [stepId];
+  while (queue.length > 0) {
+    const cur = queue.pop() as string;
+    for (const [id, st] of byId) {
+      if (seen.has(id) || !(st.needs ?? []).includes(cur)) continue;
+      // A skipped branch is not a success of an any_success join, so it never carries `stepId` into one.
+      const status = state.steps[id]?.status;
+      if (
+        cur !== stepId &&
+        status !== 'skipped' &&
+        st.join === 'any_success' &&
+        (st.needs ?? []).some((n) => n !== cur && state.steps[n]?.status === 'done')
+      )
+        continue;
+      seen.add(id);
+      if (status === 'skipped') {
+        queue.push(id);
+        if (hasLiveClaim(state.steps[id])) out.add(id);
+      } else if (status === 'done' || hasLiveClaim(state.steps[id])) {
+        const gatedOnThis = (st.when as { step?: string } | undefined)?.step === cur;
+        const otherDone =
+          firstAttempt &&
+          state.steps[id]?.approvedBy === undefined &&
+          !gatedOnThis &&
+          st.join === 'any_success' &&
+          (st.needs ?? []).some((n) => n !== cur && state.steps[n]?.status === 'done');
+        if (!otherDone) out.add(id);
+      }
+    }
+  }
+  return [...out];
+}
+
 function hasProgressedDependent(state: RunState, stepId: string, byId: Map<string, WorkflowStep>): boolean {
   const dependents = new Set<string>();
   let changed = true;
@@ -798,25 +902,49 @@ function commitStep(
         if (!token || state.steps[stepId]?.claim?.id !== token) {
           throw new Error(`Step "${stepId}" was reset or superseded while running; its result was discarded`);
         }
+        const prevStatus = state.steps[stepId]?.status;
         mutate(state);
         delete state.steps[stepId]?.claim;
-        if (state.steps[stepId]?.status === 'done') {
-          delete state.steps[stepId]?.error;
-          // A prerequisite may have been retried or failed while this worker ran; never publish `done` over it.
-          let wf = opts.byId;
-          if (!wf) {
-            try {
-              wf = loadValidatedWorkflow(opts.packageRoot ?? DEFAULT_PACKAGE_ROOT, taskDir, state.workflow);
-            } catch {
-              wf = undefined;
-            }
+        const newStatus = state.steps[stepId]?.status;
+        if (newStatus === 'done') delete state.steps[stepId]?.error;
+        let wf = opts.byId;
+        if (!wf) {
+          try {
+            wf = loadValidatedWorkflow(opts.packageRoot ?? DEFAULT_PACKAGE_ROOT, taskDir, state.workflow);
+          } catch {
+            wf = undefined;
           }
+        }
+        if (newStatus !== 'skipped') {
+          const stale = staleInputs(token, state);
+          if (stale.length > 0) {
+            throw new Error(
+              `Step "${stepId}" was reset or superseded while running (prerequisite was redone: ${stale.join(', ')}); its result was discarded`,
+            );
+          }
+        }
+        if (wf && newStatus === 'done') {
+          // A prerequisite may have been retried or failed while this worker ran; never publish `done` over it.
           // Only a prerequisite that is now failed or being retried counts; directly running a step whose
           // prerequisites are merely pending stays allowed, as before.
-          const unmet = wf ? retryingPrerequisites(stepId, state, wf) : [];
+          const unmet = retryingPrerequisites(stepId, state, wf);
           if (unmet.length > 0) {
             throw new Error(
               `Step "${stepId}" was reset or superseded while running (prerequisite no longer satisfied: ${unmet.join(', ')}); its result was discarded`,
+            );
+          }
+        }
+        if (
+          wf &&
+          newStatus !== 'skipped' &&
+          (newStatus !== 'done' || prevStatus === 'done' || prevStatus === 'skipped')
+        ) {
+          // Never replace progressed work: an expired worker resuming after another worker completed the step
+          // and its dependents progressed (or a gate was approved) must not publish over them.
+          const progressed = doneDependents(state, stepId, wf, prevStatus !== 'done');
+          if (progressed.length > 0) {
+            throw new Error(
+              `Step "${stepId}" was reset or superseded while running (dependent already progressed: ${progressed.join(', ')}); its result was discarded`,
             );
           }
         }
@@ -1771,8 +1899,23 @@ export function runScriptStep(
 
   const cmd = opts.command ?? resolveChecksCommand(step, state, opts.cwd ?? process.cwd());
   if (!cmd) throw new Error(`Script step "${stepId}" has no command`);
+  if (state.steps[stepId]?.status === 'done') {
+    const progressed = doneDependents(state, stepId, byId);
+    if (progressed.length > 0) {
+      throw new Error(
+        `Step "${stepId}" is done and its dependents already progressed (${progressed.join(', ')}); use --rerun-from ${stepId} to redo it`,
+      );
+    }
+  }
 
-  const token = claimStep(taskDir, stepId, (opts.timeoutMs ?? 300_000) + 60_000, { runId: state.runId });
+  const cur0 = state.steps[stepId];
+  const token = claimStep(
+    taskDir,
+    stepId,
+    (opts.timeoutMs ?? 300_000) + 60_000,
+    { runId: state.runId, ver: cur0?.ver, status: cur0?.status, attempts: cur0?.attempts },
+    byId,
+  );
   try {
     const start = Date.now();
     const res = spawnSync(cmd, {
@@ -1851,11 +1994,60 @@ function retryingPrerequisites(stepId: string, state: RunState, byId: Map<string
     return liveClaim || d?.status === 'failed' || d?.status === 'blocked';
   };
   const needs = effectiveNeeds(stepId, state, byId);
-  if (byId.get(stepId)?.join === 'any_success') {
-    const good = needs.some((dep) => state.steps[dep]?.status === 'done' && !bad(dep));
-    return good ? [] : needs.filter(bad);
+  const step = byId.get(stepId);
+  const whenId = (step?.when as { step?: string } | undefined)?.step;
+  if (whenId && hasLiveClaim(state.steps[whenId])) return [whenId];
+  if (step?.join === 'any_success') {
+    // A skipped branch is not a success and must not be replaced by its (done) upstream.
+    // A skipped branch is out unless it is being retried right now.
+    const pool = (step.needs ?? []).filter(
+      (dep) => state.steps[dep]?.status !== 'skipped' || hasLiveClaim(state.steps[dep]),
+    );
+    const good = pool.some((dep) => state.steps[dep]?.status === 'done' && !bad(dep));
+    return good ? [] : pool.filter(bad);
   }
-  return needs.filter(bad);
+  // effectiveNeeds looks through skipped steps, but one being executed right now (role override) still counts.
+  const retriedSkipped = (step?.needs ?? []).filter(
+    (dep) => state.steps[dep]?.status === 'skipped' && hasLiveClaim(state.steps[dep]),
+  );
+  return [...new Set([...needs, ...retriedSkipped])].filter(bad);
+}
+
+/**
+ * Transitive ancestors of `stepId` that are being retried right now (live claim). An `any_success` join only
+ * waits on its non-skipped branches, and not at all once one branch is done and clear of retries.
+ */
+function retryingAncestors(stepId: string, state: RunState, byId: Map<string, WorkflowStep>): string[] {
+  const out = new Set<string>();
+  const visiting = new Set<string>();
+  const walk = (id: string): string[] => {
+    if (visiting.has(id)) return [];
+    visiting.add(id);
+    const step = byId.get(id);
+    const needs = step?.needs ?? [];
+    const branch = (dep: string): string[] => {
+      const found = hasLiveClaim(state.steps[dep]) ? [dep] : [];
+      return [...found, ...walk(dep)];
+    };
+    let result: string[];
+    if (step?.join === 'any_success') {
+      const live = needs.filter((dep) => state.steps[dep]?.status !== 'skipped' || hasLiveClaim(state.steps[dep]));
+      const perBranch = live.map((dep) => ({ dep, bad: branch(dep) }));
+      const good = perBranch.some((b) => state.steps[b.dep]?.status === 'done' && b.bad.length === 0);
+      // A skipped join is already decided: another branch's success cannot hide a retry running under it.
+      result = good && state.steps[id]?.status !== 'skipped' ? [] : perBranch.flatMap((b) => b.bad);
+    } else {
+      result = needs.flatMap((dep) => {
+        return branch(dep);
+      });
+    }
+    visiting.delete(id);
+    const whenId = (step?.when as { step?: string } | undefined)?.step;
+    if (whenId && hasLiveClaim(state.steps[whenId])) result = [...result, whenId];
+    return result;
+  };
+  for (const r of walk(stepId)) out.add(r);
+  return [...out];
 }
 
 /** Prerequisites of `stepId` that are not satisfied yet (empty means the step may run or be approved). */
@@ -1866,10 +2058,11 @@ function unmetPrerequisites(stepId: string, state: RunState, byId: Map<string, W
   const settled = (dep: string): boolean =>
     state.steps[dep]?.status === 'done' && (byId.get(dep)?.type !== 'gate' || state.steps[dep]?.approvedBy === 'user');
   const unmet = needs.filter((dep) => !settled(dep));
-  if (step.join === 'any_success' && needs.length > 0) {
+  if (step.join === 'any_success' && (step.needs ?? []).length > 0) {
     // A skipped branch is not a success and must not be replaced by its (done) upstream.
     const live = (step.needs ?? []).filter((dep) => state.steps[dep]?.status !== 'skipped');
-    const pool = live.length > 0 ? live : needs;
+    // With every branch skipped no branch can succeed, so the join stays unmet.
+    const pool = live.length > 0 ? live : (step.needs ?? []);
     return pool.some(settled) ? [] : pool;
   }
   return unmet;
@@ -1901,6 +2094,9 @@ export function getRunStatus(
     // A step another worker is already running must not be scheduled a second time.
     if (cur.claim && Date.now() - cur.claim.at < cur.claim.ttlMs) continue;
     if (!matchesWhenCondition(step, state.steps as unknown as Record<string, unknown>)) continue;
+    // A live retry of the step this one is gated on may still change its route; wait for it.
+    const whenStep = (step.when as { step?: string } | undefined)?.step;
+    if (whenStep && hasLiveClaim(state.steps[whenStep])) continue;
     if (unmetPrerequisites(id, state, byId).length > 0) continue;
     readySteps.push(id);
   }
@@ -2048,7 +2244,11 @@ function approveGateLocked(
       }
 
       const unmet = [
-        ...new Set([...unmetPrerequisites(stepId, state, byId), ...retryingPrerequisites(stepId, state, byId)]),
+        ...new Set([
+          ...unmetPrerequisites(stepId, state, byId),
+          ...retryingPrerequisites(stepId, state, byId),
+          ...retryingAncestors(stepId, state, byId),
+        ]),
       ];
       if (unmet.length > 0) {
         return {
@@ -2792,12 +2992,22 @@ export async function runStepAsync(
   if (opts.expectedSelection && state.runId !== opts.expectedSelection.runId) {
     throw new Error(RUN_REINITIALIZED_MSG);
   }
-  const known = loadValidatedWorkflow(packageRoot, taskDir, state.workflow).get(stepId);
+  const wfById = loadValidatedWorkflow(packageRoot, taskDir, state.workflow);
+  const known = wfById.get(stepId);
   // Gates and unknown steps are rejected by the inner checks; only runnable steps take a claim.
-  const claimExpected: ExpectedStepSelection = opts.expectedSelection ?? { runId: state.runId };
+  const cur0 = state.steps[stepId];
+  // A partial selection (e.g. only a runId) is completed from the state just read, so the window between
+  // this read and the claim is always fenced.
+  const claimExpected: ExpectedStepSelection = {
+    runId: state.runId,
+    ver: cur0?.ver,
+    status: cur0?.status,
+    attempts: cur0?.attempts,
+    ...opts.expectedSelection,
+  };
   const token =
     known && known.type !== 'gate'
-      ? claimStep(taskDir, stepId, (opts.timeoutMs ?? 300_000) + 60_000, claimExpected)
+      ? claimStep(taskDir, stepId, (opts.timeoutMs ?? 300_000) + 60_000, claimExpected, wfById)
       : '';
   try {
     return await runStepClaimed(taskDir, stepId, opts, token);
@@ -2823,6 +3033,18 @@ async function runStepClaimed(
   }
   if (step.when && !matchesWhenCondition(step, state.steps as unknown as Record<string, unknown>)) {
     throw new Error(`Step "${stepId}" is not ready: its "when" condition is not met`);
+  }
+  if (state.steps[stepId]?.status === 'done') {
+    const progressed = doneDependents(state, stepId, byId);
+    if (progressed.length > 0) {
+      throw new Error(
+        `Step "${stepId}" is done and its dependents already progressed (${progressed.join(', ')}); use --rerun-from ${stepId} to redo it`,
+      );
+    }
+  }
+  const whenRetry = (step.when as { step?: string } | undefined)?.step;
+  if (whenRetry && hasLiveClaim(state.steps[whenRetry])) {
+    throw new Error(`Step "${stepId}" is not ready: its "when" step "${whenRetry}" is being retried`);
   }
   const unmet = unmetPrerequisites(stepId, state, byId);
   if (unmet.length > 0) {
