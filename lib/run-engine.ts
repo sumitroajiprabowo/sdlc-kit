@@ -805,15 +805,15 @@ let gateHookForTests:
   | ((stage: 'before-board-append', taskDir: string, stepId: string, committedRev: number) => void)
   | null = null;
 
-/** Whether any transitive dependent of `stepId` has already progressed (approved, running, done, failed, blocked, or claimed). */
-/**
- * Dependents (walking through skipped intermediaries) that are `done` over `stepId`, so a result for `stepId`
- * would contradict them. An `any_success` join that another branch still satisfies does not count.
- */
+/** Whether the step holds an unexpired claim (a worker is, or may still be, executing it). */
 function hasLiveClaim(st: StepState | undefined): boolean {
   return st?.claim !== undefined && Date.now() - st.claim.at < st.claim.ttlMs;
 }
 
+/**
+ * Dependents (walking through skipped intermediaries) that are `done` over `stepId`, so a result for `stepId`
+ * would contradict them. An `any_success` join that another branch still satisfies does not count.
+ */
 function doneDependents(
   state: RunState,
   stepId: string,
@@ -855,6 +855,7 @@ function doneDependents(
   return [...out];
 }
 
+/** Whether any transitive dependent of `stepId` has already progressed (approved, running, done, failed, blocked, or claimed). */
 function hasProgressedDependent(state: RunState, stepId: string, byId: Map<string, WorkflowStep>): boolean {
   const dependents = new Set<string>();
   let changed = true;
