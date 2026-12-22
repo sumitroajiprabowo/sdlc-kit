@@ -5,11 +5,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
 import { pathToFileURL } from 'node:url';
-import { checkRun, findSeparationViolations } from '../lib/check-run.js';
+import { checkRun, findSeparationViolations, isSafeRelativeArtifact, validateWorkflow } from '../lib/check-run.js';
+import { readRunStateRolled, refreshRunJsonBestEffort } from '../lib/fs-utils.js';
 import { parseArgs } from '../lib/installer.js';
 import { DEFAULT_PACKAGE_ROOT } from '../lib/manifest.js';
 import { runProcess } from '../lib/proc.js';
 import {
+  _runStateTestSeam,
   approveGate,
   assertTargetRepo,
   cleanRoleWorktrees,
@@ -18,6 +20,7 @@ import {
   getRunStatus,
   initRun,
   prepareStep,
+  RunStateConflict,
   rerunFromStep,
   resolveChecksCommand,
   resolveOwnerRoles,
@@ -2202,4 +2205,2268 @@ test('stress: 8 processes racing over one stale lock produce exact counter 160 w
     fs.readdirSync(taskDir).filter((f) => f.startsWith('run.lock.claim-') || f.endsWith('.tmp')),
     [],
   );
+});
+
+function initCasTask(): { home: string; proj: string; taskDir: string } {
+  const home = makeTempDir('sdlc-cas-home-');
+  const proj = makeTempDir('sdlc-cas-proj-');
+  const taskDir = path.join(proj, '.claude', 'tasks', 't');
+  fs.mkdirSync(path.join(proj, '.sdlc', 'workflows'), { recursive: true });
+  fs.writeFileSync(
+    path.join(proj, '.sdlc', 'team.json'),
+    JSON.stringify({ version: 1, roles: { backend: { cli: 'claude', model: 'opus', enabled: true } } }),
+  );
+  fs.writeFileSync(
+    path.join(proj, '.sdlc', 'workflows', 't.json'),
+    JSON.stringify({
+      name: 't',
+      steps: [
+        { id: 's1', type: 'agent', role: 'backend' },
+        { id: 'gate-ship', type: 'gate' },
+      ],
+    }),
+  );
+  initRun(taskDir, 't', { homeDir: home, cwd: proj });
+  return { home, proj, taskDir };
+}
+
+test('run-state CAS: two writers at same rev conflict on writeRunState, and updateRunState retries so both land', () => {
+  const { taskDir } = initCasTask();
+  const sA = _runStateTestSeam.readRunState(taskDir);
+  const sB = _runStateTestSeam.readRunState(taskDir);
+  assert.equal(sA.rev, 1);
+  assert.equal(sB.rev, 1);
+
+  sA.steps.s1 = { status: 'done', attempts: 1 };
+  _runStateTestSeam.writeRunState(taskDir, sA);
+  assert.equal(sA.rev, 2);
+
+  // Stale writer B targeting rev 1 -> 2 must conflict.
+  sB.carriedCostUsd = 1.25;
+  assert.throws(() => _runStateTestSeam.writeRunState(taskDir, sB), RunStateConflict);
+
+  // updateRunState with a simulated race on attempt 1 retries on fresh state so both updates land.
+  let racedOnce = false;
+  _runStateTestSeam.updateRunState(taskDir, (st) => {
+    if (!racedOnce) {
+      racedOnce = true;
+      // Another writer wins rev 3 before this attempt calls writeRunState.
+      const winner = _runStateTestSeam.readRunState(taskDir);
+      winner.sendbacks = [{ from: 'qa', to: 's1', reason: 'winner-update' }];
+      _runStateTestSeam.writeRunState(taskDir, winner);
+    }
+    st.carriedCostUsd = 1.25;
+  });
+
+  const finalState = _runStateTestSeam.readRunState(taskDir);
+  assert.equal(finalState.rev, 4);
+  assert.equal(finalState.steps.s1?.status, 'done');
+  assert.equal(finalState.sendbacks?.[0]?.reason, 'winner-update');
+  assert.equal(finalState.carriedCostUsd, 1.25);
+});
+
+test('run-state CAS: readRunState rolls forward and refreshes run.json after crash between marker publish and refresh', () => {
+  const { taskDir } = initCasTask();
+  const base = _runStateTestSeam.readRunState(taskDir);
+  assert.equal(base.rev, 1);
+
+  // Hand-create rev 2 marker as if writer crashed right after publishing run.revs/2.json before refreshing run.json.
+  const rev2 = { ...base, rev: 2, carriedCostUsd: 3.5 };
+  fs.writeFileSync(path.join(taskDir, 'run.revs', '2.json'), `${JSON.stringify(rev2, null, 2)}\n`);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(taskDir, 'run.json'), 'utf8')).rev, 1);
+
+  const rolled = _runStateTestSeam.readRunState(taskDir);
+  assert.equal(rolled.rev, 2);
+  assert.equal(rolled.carriedCostUsd, 3.5);
+
+  // run.json was healed on read.
+  const onDisk = JSON.parse(fs.readFileSync(path.join(taskDir, 'run.json'), 'utf8'));
+  assert.equal(onDisk.rev, 2);
+  assert.equal(onDisk.carriedCostUsd, 3.5);
+});
+
+test('run-state CAS: incomplete marker is never skipped; writer fails closed with clear message and no lost update', () => {
+  const { taskDir } = initCasTask();
+  const emptyMarker = path.join(taskDir, 'run.revs', '2.json');
+  fs.writeFileSync(emptyMarker, '');
+
+  // Read does not adopt empty marker and does not crash.
+  const cur = _runStateTestSeam.readRunState(taskDir);
+  assert.equal(cur.rev, 1);
+
+  // Direct write targeting rev 2 conflicts because 2.json is reserved.
+  assert.throws(() => _runStateTestSeam.writeRunState(taskDir, { ...cur }), RunStateConflict);
+  assert.equal(fs.readFileSync(emptyMarker, 'utf8'), '');
+
+  // updateRunState retries, never skips 2.json, and fails closed with a clear message.
+  assert.throws(
+    () =>
+      _runStateTestSeam.updateRunState(
+        taskDir,
+        (st) => {
+          st.carriedCostUsd = 7.25;
+        },
+        5,
+      ),
+    /run\.revs\/2\.json is incomplete \(a writer crashed mid-publish on a filesystem without hard links\); verify no writer is active, then remove it/,
+  );
+  const afterState = _runStateTestSeam.readRunState(taskDir);
+  assert.equal(afterState.rev, 1);
+  assert.equal(afterState.carriedCostUsd, undefined);
+  assert.equal(fs.readFileSync(emptyMarker, 'utf8'), '');
+  assert.equal(fs.existsSync(path.join(taskDir, 'run.revs', '3.json')), false);
+});
+
+test('run-state CAS: legacy state without slug rolls forward and safe-integer rev is enforced', () => {
+  const taskDir = makeTempDir('sdlc-legacy-no-slug-');
+  const legacy = {
+    workflow: 'feature',
+    steps: { clarify: { status: 'pending', attempts: 0 } },
+  };
+  fs.writeFileSync(path.join(taskDir, 'run.json'), `${JSON.stringify(legacy, null, 2)}\n`);
+  fs.mkdirSync(path.join(taskDir, 'run.revs'), { recursive: true });
+  const rev1 = {
+    rev: 1,
+    workflow: 'feature',
+    steps: { clarify: { status: 'done', attempts: 1 } },
+  };
+  fs.writeFileSync(path.join(taskDir, 'run.revs', '1.json'), `${JSON.stringify(rev1, null, 2)}\n`);
+
+  const rolled = _runStateTestSeam.readRunState(taskDir);
+  assert.equal(rolled.rev, 1);
+  assert.equal(rolled.steps.clarify?.status, 'done');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(taskDir, 'run.json'), 'utf8')).rev, 1);
+
+  // Unsafe integer rev is rejected on read and write.
+  const badDir = makeTempDir('sdlc-unsafe-rev-');
+  fs.writeFileSync(
+    path.join(badDir, 'run.json'),
+    JSON.stringify({ rev: Number.MAX_SAFE_INTEGER + 1, workflow: 'feature', steps: {} }),
+  );
+  assert.throws(() => _runStateTestSeam.readRunState(badDir), /Invalid rev/);
+  assert.throws(
+    () =>
+      _runStateTestSeam.writeRunState(badDir, {
+        slug: 'bad',
+        workflow: 'feature',
+        rev: Number.MAX_SAFE_INTEGER,
+        steps: {},
+      }),
+    /MAX_SAFE_INTEGER/,
+  );
+});
+
+test('run-state CAS: delayed refresh cannot regress run.json, and reader heals a regressed run.json', () => {
+  const { taskDir } = initCasTask();
+  const rev1Raw = fs.readFileSync(path.join(taskDir, 'run.json'), 'utf8');
+
+  _runStateTestSeam.updateRunState(taskDir, (st) => {
+    st.carriedCostUsd = 2;
+  });
+  _runStateTestSeam.updateRunState(taskDir, (st) => {
+    st.carriedCostUsd = 3;
+  });
+  assert.equal(_runStateTestSeam.readRunState(taskDir).rev, 3);
+
+  // Delayed refresh with older rev 1 must not regress run.json.
+  refreshRunJsonBestEffort(taskDir, rev1Raw, 1);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(taskDir, 'run.json'), 'utf8')).rev, 3);
+
+  // If run.json was regressed externally to rev 1, reading heals it back to rev 3 via intact markers.
+  fs.writeFileSync(path.join(taskDir, 'run.json'), rev1Raw);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(taskDir, 'run.json'), 'utf8')).rev, 1);
+  const healed = _runStateTestSeam.readRunState(taskDir);
+  assert.equal(healed.rev, 3);
+  assert.equal(healed.carriedCostUsd, 3);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(taskDir, 'run.json'), 'utf8')).rev, 3);
+});
+
+test('run-state CAS: checkRun sees rolled-forward state even when run.json lags behind run.revs', () => {
+  const { home, taskDir } = initCasTask();
+  const base = _runStateTestSeam.readRunState(taskDir);
+  // Hand-publish rev 2 with an unapproved done gate while run.json still has rev 1 (clean).
+  const rev2 = {
+    ...base,
+    rev: 2,
+    steps: { ...base.steps, 'gate-ship': { status: 'done', attempts: 1 } },
+  };
+  fs.writeFileSync(path.join(taskDir, 'run.revs', '2.json'), `${JSON.stringify(rev2, null, 2)}\n`);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(taskDir, 'run.json'), 'utf8')).rev, 1);
+
+  const report = checkRun(taskDir, { homeDir: home });
+  assert.ok(
+    report.errors.some((e) => e.includes('gate "gate-ship" is done without approvedBy "user"')),
+    `expected checkRun to see rolled-forward rev 2, got errors: ${JSON.stringify(report.errors)}`,
+  );
+  assert.equal(JSON.parse(fs.readFileSync(path.join(taskDir, 'run.json'), 'utf8')).rev, 2);
+});
+
+test('run-state CAS: concurrent non-force initRun lets only one win and loser gets already-exists error', async () => {
+  const home = makeTempDir('sdlc-init-race-home-');
+  const proj = makeTempDir('sdlc-init-race-proj-');
+  const taskDir = path.join(proj, '.claude', 'tasks', 'race');
+  fs.mkdirSync(path.join(proj, '.sdlc', 'workflows'), { recursive: true });
+  fs.writeFileSync(
+    path.join(proj, '.sdlc', 'team.json'),
+    JSON.stringify({ version: 1, roles: { backend: { cli: 'claude', model: 'opus', enabled: true } } }),
+  );
+  fs.writeFileSync(
+    path.join(proj, '.sdlc', 'workflows', 't.json'),
+    JSON.stringify({
+      name: 't',
+      steps: [
+        { id: 's1', type: 'agent', role: 'backend' },
+        { id: 'gate-ship', type: 'gate' },
+      ],
+    }),
+  );
+
+  const startAt = Date.now() + 300;
+  const engineUrl = pathToFileURL(path.join(DEFAULT_PACKAGE_ROOT, 'dist/lib/run-engine.js')).href;
+  const script = [
+    `import { _runStateTestSeam, initRun } from ${JSON.stringify(engineUrl)};`,
+    `const [taskDir, home, proj, startAtStr] = process.argv.slice(1);`,
+    `_runStateTestSeam.setBypassRunLock(true);`,
+    `const startAt = Number(startAtStr);`,
+    `const sab = new Int32Array(new SharedArrayBuffer(4));`,
+    `for (;;) { const rem = startAt - Date.now(); if (rem <= 0) break; Atomics.wait(sab, 0, 0, rem); }`,
+    `try {`,
+    `  initRun(taskDir, 't', { homeDir: home, cwd: proj });`,
+    `  process.stdout.write('OK\\n');`,
+    `} catch (err) {`,
+    `  process.stdout.write('ERR:' + (err instanceof Error ? err.message : String(err)) + '\\n');`,
+    `}`,
+  ].join('\n');
+
+  const outcomes = await Promise.all(
+    Array.from(
+      { length: 4 },
+      () =>
+        new Promise<string>((resolve, reject) => {
+          const child = spawn(
+            process.execPath,
+            ['--input-type=module', '-e', script, taskDir, home, proj, String(startAt)],
+            { stdio: ['ignore', 'pipe', 'pipe'] },
+          );
+          let out = '';
+          child.stdout.on('data', (c) => {
+            out += String(c);
+          });
+          child.on('error', reject);
+          child.on('exit', () => resolve(out.trim()));
+        }),
+    ),
+  );
+
+  const wins = outcomes.filter((o) => o === 'OK');
+  const losses = outcomes.filter((o) => o.startsWith('ERR:'));
+  assert.equal(wins.length, 1, `expected exactly 1 winner, got: ${JSON.stringify(outcomes)}`);
+  assert.equal(losses.length, 3);
+  for (const loss of losses) {
+    assert.match(loss, /already exists/);
+  }
+  assert.equal(_runStateTestSeam.readRunState(taskDir).rev, 1);
+
+  // Also reject non-force init when run.json is missing but run.revs/1.json exists.
+  fs.rmSync(path.join(taskDir, 'run.json'));
+  assert.throws(() => initRun(taskDir, 't', { homeDir: home, cwd: proj }), /already exists/);
+});
+
+test('run-state CAS: marker without run.json is readable and heals run.json', () => {
+  const { home, taskDir } = initCasTask();
+  _runStateTestSeam.updateRunState(taskDir, (st) => {
+    st.carriedCostUsd = 4.5;
+  });
+  // Simulate crash before run.json was created/persisted while run.revs/1.json and 2.json exist.
+  fs.rmSync(path.join(taskDir, 'run.json'));
+  assert.equal(fs.existsSync(path.join(taskDir, 'run.json')), false);
+
+  const rolled = _runStateTestSeam.readRunState(taskDir);
+  assert.equal(rolled.rev, 2);
+  assert.equal(rolled.carriedCostUsd, 4.5);
+  assert.equal(fs.existsSync(path.join(taskDir, 'run.json')), true);
+
+  // checkRun also reads cleanly when run.json is absent.
+  fs.rmSync(path.join(taskDir, 'run.json'));
+  const report = checkRun(taskDir, { homeDir: home });
+  assert.deepEqual(report.errors, []);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(taskDir, 'run.json'), 'utf8')).rev, 2);
+});
+
+test('run-state CAS: gate board append retries on failure without rolling back approval, and skips when superseded', () => {
+  const { home, taskDir } = initCasTask();
+  _runStateTestSeam.updateRunState(taskDir, (st) => {
+    st.steps.s1 = { status: 'done', attempts: 1 };
+  });
+
+  // Case 1: persistent board write failure retries 3 times, throws a clear error naming board.md,
+  // and leaves the approval committed in run.json (no destructive rollback).
+  const boardPath = path.join(taskDir, 'board.md');
+  const origAppend = fs.appendFileSync;
+  let appendCalls = 0;
+  fs.appendFileSync = (() => {
+    appendCalls += 1;
+    throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+  }) as typeof fs.appendFileSync;
+  try {
+    assert.throws(
+      () => approveGate(taskDir, 'gate-ship', { homeDir: home }),
+      (err: unknown) =>
+        err instanceof Error &&
+        err.message.includes('recorded in run.json') &&
+        err.message.includes(boardPath) &&
+        err.message.includes('disk full'),
+    );
+  } finally {
+    fs.appendFileSync = origAppend;
+  }
+  assert.equal(appendCalls, 3);
+  const afterFail = _runStateTestSeam.readRunState(taskDir);
+  assert.equal(afterFail.steps['gate-ship']?.status, 'done');
+  assert.equal(afterFail.steps['gate-ship']?.approvedBy, 'user');
+
+  // Case 2: transient board write failure recovers within 3 attempts.
+  _runStateTestSeam.updateRunState(taskDir, (st) => {
+    st.steps['gate-ship'] = { status: 'pending', attempts: 0 };
+  });
+  let transientCalls = 0;
+  fs.appendFileSync = ((target: fs.PathOrFileDescriptor, data: string | Uint8Array, options?: fs.WriteFileOptions) => {
+    transientCalls += 1;
+    if (transientCalls < 3) throw Object.assign(new Error('transient io'), { code: 'EIO' });
+    return origAppend(target, data, options);
+  }) as typeof fs.appendFileSync;
+  try {
+    const res = approveGate(taskDir, 'gate-ship', { homeDir: home });
+    assert.equal(res.ok, true);
+  } finally {
+    fs.appendFileSync = origAppend;
+  }
+  assert.equal(transientCalls, 3);
+  assert.match(fs.readFileSync(boardPath, 'utf8'), /\[gate-ship\] user → tech-lead: DECISION approved/);
+
+  // Case 3: superseded right before board append -> DECISION line must not be appended.
+  _runStateTestSeam.updateRunState(taskDir, (st) => {
+    st.steps.s1 = { status: 'done', attempts: 1 };
+    st.steps['gate-ship'] = { status: 'pending', attempts: 0 };
+  });
+  const boardBefore = fs.readFileSync(boardPath, 'utf8');
+  _runStateTestSeam.setGateHook((stage) => {
+    if (stage !== 'before-board-append') return;
+    _runStateTestSeam.updateRunState(taskDir, (st) => {
+      st.steps['gate-ship'] = { status: 'pending', attempts: 1 };
+    });
+  });
+  try {
+    approveGate(taskDir, 'gate-ship', { homeDir: home });
+    assert.equal(fs.readFileSync(boardPath, 'utf8'), boardBefore);
+  } finally {
+    _runStateTestSeam.setGateHook(null);
+  }
+});
+
+test('run-state CAS: empty-token commit is rejected after force-init makes the step valid', () => {
+  const { home, proj, taskDir } = initCasTask();
+  // Create a second workflow that includes a non-gate step `clarify` absent from `t`.
+  fs.writeFileSync(
+    path.join(proj, '.sdlc', 'workflows', 't2.json'),
+    JSON.stringify({
+      name: 't2',
+      steps: [
+        { id: 'clarify', type: 'agent', role: 'backend' },
+        { id: 'gate-ship', type: 'gate' },
+      ],
+    }),
+  );
+  // Force-init switches the task to `t2`, so `clarify` is now a valid step in state.
+  initRun(taskDir, 't2', { homeDir: home, cwd: proj, force: true });
+
+  let sideEffectRan = false;
+  assert.throws(
+    () =>
+      _runStateTestSeam.commitStep(
+        taskDir,
+        'clarify',
+        '',
+        (st) => {
+          st.steps.clarify = { status: 'done', attempts: 1 };
+        },
+        () => {
+          sideEffectRan = true;
+        },
+      ),
+    /reset or superseded/,
+  );
+  assert.equal(sideEffectRan, false);
+  assert.equal(_runStateTestSeam.readRunState(taskDir).steps.clarify?.status, 'pending');
+});
+
+test('run-state CAS: a superseded afterCommit writes nothing', () => {
+  const { taskDir } = initCasTask();
+  const reportPath = path.join(taskDir, 's1-report.md');
+  const logPath = path.join(taskDir, 's1.log');
+  const boardPath = path.join(taskDir, 'board.md');
+  const boardBefore = fs.readFileSync(boardPath, 'utf8');
+
+  const token = _runStateTestSeam.claimStep(taskDir, 's1', 60_000);
+  _runStateTestSeam.setBeforeAfterCommitHook(() => {
+    // Supersede s1 right after CAS commit succeeds, before afterCommit runs.
+    _runStateTestSeam.updateRunState(taskDir, (st) => {
+      st.steps.s1 = { status: 'pending', attempts: 1, stale: true };
+    });
+  });
+  try {
+    _runStateTestSeam.commitStep(
+      taskDir,
+      's1',
+      token,
+      (st) => {
+        st.steps.s1 = { status: 'done', attempts: 1 };
+      },
+      () => {
+        fs.writeFileSync(reportPath, 'stale report\n');
+        fs.writeFileSync(logPath, 'stale log\n');
+        routeMessagesToBoard(taskDir, 's1', 'backend', '- to: all | DECISION | stale\n');
+      },
+    );
+  } finally {
+    _runStateTestSeam.setBeforeAfterCommitHook(null);
+  }
+
+  assert.equal(fs.existsSync(reportPath), false);
+  assert.equal(fs.existsSync(logPath), false);
+  assert.equal(fs.readFileSync(boardPath, 'utf8'), boardBefore);
+});
+
+test('run-state CAS: legacy run.json without rev works and gets rev 1 on first write', () => {
+  const taskDir = makeTempDir('sdlc-legacy-rev-');
+  const legacy = {
+    slug: 'legacy',
+    workflow: 'feature',
+    steps: { clarify: { status: 'pending', attempts: 0 } },
+  };
+  fs.writeFileSync(path.join(taskDir, 'run.json'), `${JSON.stringify(legacy, null, 2)}\n`);
+
+  const read = _runStateTestSeam.readRunState(taskDir);
+  assert.equal(read.rev, undefined);
+
+  _runStateTestSeam.updateRunState(taskDir, (st) => {
+    st.steps.clarify = { status: 'done', attempts: 1 };
+  });
+
+  const updated = JSON.parse(fs.readFileSync(path.join(taskDir, 'run.json'), 'utf8'));
+  assert.equal(updated.rev, 1);
+  assert.equal(updated.steps.clarify.status, 'done');
+  assert.equal(fs.existsSync(path.join(taskDir, 'run.revs', '1.json')), true);
+});
+
+test('run-state CAS: losing commitStep (superseded claim or conflict exhausted) leaves no report, log, or board line', () => {
+  const { taskDir } = initCasTask();
+  const reportPath = path.join(taskDir, 's1-report.md');
+  const logPath = path.join(taskDir, 's1.log');
+  const boardPath = path.join(taskDir, 'board.md');
+  const initialBoard = fs.readFileSync(boardPath, 'utf8');
+
+  const sideEffects = () => {
+    fs.writeFileSync(reportPath, 'Status: DONE\n');
+    fs.writeFileSync(logPath, 'raw worker log\n');
+    routeMessagesToBoard(taskDir, 's1', 'backend', '- to: all | DECISION | should not appear\n');
+  };
+
+  // Case 1: claim superseded before commitStep runs.
+  const token1 = _runStateTestSeam.claimStep(taskDir, 's1', 60_000);
+  _runStateTestSeam.updateRunState(taskDir, (st) => {
+    if (st.steps.s1) st.steps.s1.claim = { id: 'other-worker', at: Date.now(), ttlMs: 60_000 };
+  });
+  assert.throws(
+    () =>
+      _runStateTestSeam.commitStep(
+        taskDir,
+        's1',
+        token1,
+        (st) => {
+          st.steps.s1 = { status: 'done', attempts: 1 };
+        },
+        sideEffects,
+      ),
+    /reset or superseded/,
+  );
+  assert.equal(fs.existsSync(reportPath), false);
+  assert.equal(fs.existsSync(logPath), false);
+  assert.equal(fs.readFileSync(boardPath, 'utf8'), initialBoard);
+
+  // Case 2: CAS conflict exhausted (maxAttempts = 1 with next rev already occupied).
+  _runStateTestSeam.updateRunState(taskDir, (st) => {
+    delete st.steps.s1?.claim;
+  });
+  const token2 = _runStateTestSeam.claimStep(taskDir, 's1', 60_000);
+  const curRev = _runStateTestSeam.readRunState(taskDir).rev ?? 0;
+  fs.writeFileSync(path.join(taskDir, 'run.revs', `${curRev + 1}.json`), '');
+  assert.throws(
+    () =>
+      _runStateTestSeam.commitStep(
+        taskDir,
+        's1',
+        token2,
+        (st) => {
+          st.steps.s1 = { status: 'done', attempts: 1 };
+        },
+        sideEffects,
+        1,
+      ),
+    RunStateConflict,
+  );
+  assert.equal(fs.existsSync(reportPath), false);
+  assert.equal(fs.existsSync(logPath), false);
+  assert.equal(fs.readFileSync(boardPath, 'utf8'), initialBoard);
+});
+
+test('run-state CAS: old markers are retained and block stale writers with RunStateConflict', () => {
+  const { home, proj, taskDir } = initCasTask();
+  const staleSnapshot = _runStateTestSeam.readRunState(taskDir);
+  assert.equal(staleSnapshot.rev, 1);
+
+  // Advance to rev 4; all markers 1..4 must remain intact (never truncated).
+  for (let i = 0; i < 3; i++) {
+    _runStateTestSeam.updateRunState(taskDir, (st) => {
+      st.carriedCostUsd = (st.carriedCostUsd ?? 0) + 1;
+    });
+  }
+  assert.equal(_runStateTestSeam.readRunState(taskDir).rev, 4);
+  for (let r = 1; r <= 4; r++) {
+    const marker = path.join(taskDir, 'run.revs', `${r}.json`);
+    assert.equal(fs.existsSync(marker), true);
+    assert.ok(fs.statSync(marker).size > 0, `marker ${r}.json should remain intact`);
+  }
+
+  // Stale writer targeting rev 1 -> 2 hits EEXIST on the retained 2.json marker.
+  assert.throws(() => _runStateTestSeam.writeRunState(taskDir, { ...staleSnapshot }), RunStateConflict);
+
+  // initRun --force continues from max existing rev (never reuses a marker name).
+  initRun(taskDir, 't', { homeDir: home, cwd: proj, force: true });
+  assert.equal(_runStateTestSeam.readRunState(taskDir).rev, 5);
+});
+
+test('stress: 8 processes updating run.json via CAS with lock defeated reach exact counter 160 and markers 1..N', async () => {
+  const { taskDir } = initCasTask();
+  const startRev = _runStateTestSeam.readRunState(taskDir).rev ?? 0;
+  assert.equal(startRev, 1);
+
+  const startAt = Date.now() + 400;
+  const engineUrl = pathToFileURL(path.join(DEFAULT_PACKAGE_ROOT, 'dist/lib/run-engine.js')).href;
+  const script = [
+    `import { _runStateTestSeam } from ${JSON.stringify(engineUrl)};`,
+    `const [taskDir, startAtStr] = process.argv.slice(1);`,
+    `_runStateTestSeam.setBypassRunLock(true);`,
+    `const startAt = Number(startAtStr);`,
+    `const sab = new Int32Array(new SharedArrayBuffer(4));`,
+    `for (;;) {`,
+    `  const rem = startAt - Date.now();`,
+    `  if (rem <= 0) break;`,
+    `  Atomics.wait(sab, 0, 0, rem);`,
+    `}`,
+    `for (let i = 0; i < 20; i++) {`,
+    `  _runStateTestSeam.updateRunState(taskDir, (st) => {`,
+    `    st.carriedCostUsd = (st.carriedCostUsd ?? 0) + 1;`,
+    `  });`,
+    `}`,
+  ].join('\n');
+
+  const workers = Array.from({ length: 8 }, () => {
+    return new Promise<void>((resolve, reject) => {
+      const child = spawn(process.execPath, ['--input-type=module', '-e', script, taskDir, String(startAt)], {
+        stdio: ['ignore', 'ignore', 'pipe'],
+      });
+      let stderr = '';
+      child.stderr.on('data', (chunk) => {
+        stderr += String(chunk);
+      });
+      child.on('error', reject);
+      child.on('exit', (code) => {
+        if (code === 0) resolve();
+        else reject(new Error(`worker exited with ${code}: ${stderr}`));
+      });
+    });
+  });
+
+  await Promise.all(workers);
+
+  const finalState = _runStateTestSeam.readRunState(taskDir);
+  assert.equal(finalState.carriedCostUsd, 160);
+  const finalRev = finalState.rev ?? 0;
+  assert.equal(finalRev, startRev + 160);
+
+  const revsDir = path.join(taskDir, 'run.revs');
+  for (let r = 1; r <= finalRev; r++) {
+    assert.equal(fs.existsSync(path.join(revsDir, `${r}.json`)), true, `missing revision marker ${r}.json`);
+  }
+  assert.deepEqual(
+    fs.readdirSync(revsDir).filter((f) => f.startsWith('.tmp-')),
+    [],
+  );
+  // Lock was bypassed throughout: run.lock was never left behind.
+  assert.equal(fs.existsSync(path.join(taskDir, 'run.lock')), false);
+});
+
+test('run-state CAS: runId mismatch after force-init aborts approveGate and claimStep without touching replacement run', () => {
+  const { home, proj, taskDir } = initCasTask();
+  const initialRunId = _runStateTestSeam.readRunState(taskDir).runId;
+  assert.ok(typeof initialRunId === 'string' && initialRunId.length > 0);
+
+  // Replacement workflow with ready gate-ship (no s1) for both approveGate and claimStep races.
+  fs.writeFileSync(
+    path.join(proj, '.sdlc', 'workflows', 't-replacement.json'),
+    JSON.stringify({
+      name: 't-replacement',
+      steps: [{ id: 'gate-ship', type: 'gate' }],
+    }),
+  );
+
+  // Make s1 done so gate-ship is ready in workflow `t`.
+  _runStateTestSeam.updateRunState(taskDir, (st) => {
+    st.steps.s1 = { status: 'done', attempts: 1 };
+  });
+
+  // Case 1: force-init races with approveGate's CAS publish -> approveGate aborts and does not approve replacement run.
+  const origLink = fs.linkSync;
+  let injected = false;
+  _runStateTestSeam.setBypassRunLock(true);
+  fs.linkSync = ((src: fs.PathLike, dest: fs.PathLike) => {
+    if (!injected && String(dest).startsWith(path.join(taskDir, 'run.revs'))) {
+      injected = true;
+      fs.linkSync = origLink;
+      initRun(taskDir, 't-replacement', { homeDir: home, cwd: proj, force: true });
+    }
+    return origLink(src, dest);
+  }) as typeof fs.linkSync;
+  try {
+    assert.throws(
+      () => approveGate(taskDir, 'gate-ship', { homeDir: home }),
+      /run was re-initialized while the operation was in flight/,
+    );
+  } finally {
+    fs.linkSync = origLink;
+    _runStateTestSeam.setBypassRunLock(false);
+  }
+  const afterGateRace = _runStateTestSeam.readRunState(taskDir);
+  assert.equal(afterGateRace.workflow, 't-replacement');
+  assert.notEqual(afterGateRace.runId, initialRunId);
+  assert.equal(afterGateRace.steps['gate-ship']?.status, 'pending');
+  assert.equal(afterGateRace.steps['gate-ship']?.approvedBy, undefined);
+
+  // Case 2: force-init races with claimStep's CAS publish -> claimStep aborts and does not recreate s1 on replacement run.
+  initRun(taskDir, 't', { homeDir: home, cwd: proj, force: true });
+  const runIdBeforeClaim = _runStateTestSeam.readRunState(taskDir).runId;
+  injected = false;
+  _runStateTestSeam.setBypassRunLock(true);
+  fs.linkSync = ((src: fs.PathLike, dest: fs.PathLike) => {
+    if (!injected && String(dest).startsWith(path.join(taskDir, 'run.revs'))) {
+      injected = true;
+      fs.linkSync = origLink;
+      initRun(taskDir, 't-replacement', { homeDir: home, cwd: proj, force: true });
+    }
+    return origLink(src, dest);
+  }) as typeof fs.linkSync;
+  try {
+    assert.throws(
+      () => _runStateTestSeam.claimStep(taskDir, 's1', 60_000),
+      /run was re-initialized while the operation was in flight/,
+    );
+  } finally {
+    fs.linkSync = origLink;
+    _runStateTestSeam.setBypassRunLock(false);
+  }
+  const afterClaimRace = _runStateTestSeam.readRunState(taskDir);
+  assert.equal(afterClaimRace.workflow, 't-replacement');
+  assert.notEqual(afterClaimRace.runId, runIdBeforeClaim);
+  assert.equal('s1' in afterClaimRace.steps, false);
+});
+
+test('run-state CAS: unrelated step commit does not drop report, log, or board effects', () => {
+  const { proj, taskDir } = writeTask(
+    [
+      { id: 'backend', type: 'agent', role: 'backend' },
+      { id: 'frontend', type: 'agent', role: 'backend' },
+    ],
+    { backend: { cli: 'claude', model: 'opus', enabled: true } },
+  );
+  const reportPath = path.join(taskDir, 'backend-report.md');
+  const logPath = path.join(taskDir, 'backend.log');
+  const boardPath = path.join(taskDir, 'board.md');
+
+  const backendToken = _runStateTestSeam.claimStep(taskDir, 'backend', 60_000);
+  _runStateTestSeam.setBeforeAfterCommitHook((_dir, committedStepId) => {
+    if (committedStepId !== 'backend') return;
+    // Unrelated step `frontend` is claimed and committed right after `backend` commits.
+    const feToken = _runStateTestSeam.claimStep(taskDir, 'frontend', 60_000);
+    _runStateTestSeam.commitStep(taskDir, 'frontend', feToken, (st) => {
+      st.steps.frontend = { status: 'done', attempts: 1 };
+    });
+  });
+  try {
+    _runStateTestSeam.commitStep(
+      taskDir,
+      'backend',
+      backendToken,
+      (st) => {
+        st.steps.backend = { status: 'done', attempts: 1 };
+      },
+      (isStillCurrent) => {
+        if (!isStillCurrent()) return;
+        fs.writeFileSync(reportPath, 'Status: DONE\n');
+        if (!isStillCurrent()) return;
+        fs.writeFileSync(logPath, 'backend log\n');
+        if (!isStillCurrent()) return;
+        routeMessagesToBoard(taskDir, 'backend', 'backend', '- to: all | DECISION | backend done\n', isStillCurrent);
+      },
+    );
+  } finally {
+    _runStateTestSeam.setBeforeAfterCommitHook(null);
+  }
+
+  assert.equal(fs.existsSync(reportPath), true);
+  assert.equal(fs.existsSync(logPath), true);
+  assert.match(fs.readFileSync(boardPath, 'utf8'), /DECISION backend done/);
+  assert.deepEqual(checkRun(taskDir, { homeDir: proj }).errors, []);
+});
+
+test('run-state CAS: approveGate aborts on retry if prerequisite attempt changed, but retries across unrelated rev', () => {
+  const { proj, taskDir } = writeTask(
+    [
+      { id: 's1', type: 'agent', role: 'backend', artifacts: ['s1-report.md'] },
+      { id: 's2', type: 'agent', role: 'backend' },
+      { id: 'gate-review', type: 'gate', needs: ['s1'] },
+    ],
+    { backend: { cli: 'claude', model: 'opus', enabled: true } },
+  );
+  const s1Report = path.join(taskDir, 's1-report.md');
+  fs.writeFileSync(s1Report, 'Status: DONE\n');
+  _runStateTestSeam.updateRunState(taskDir, (st) => {
+    st.steps.s1 = { status: 'done', attempts: 1 };
+    st.steps['gate-review'] = { status: 'pending', attempts: 0 };
+  });
+
+  // Case 1: prerequisite s1 advances to attempt 2 before approveGate's CAS publish -> must abort, not approve attempt 2.
+  const origLink = fs.linkSync;
+  let injected = false;
+  _runStateTestSeam.setBypassRunLock(true);
+  fs.linkSync = ((src: fs.PathLike, dest: fs.PathLike) => {
+    if (!injected && String(dest).startsWith(path.join(taskDir, 'run.revs'))) {
+      injected = true;
+      fs.linkSync = origLink;
+      _runStateTestSeam.updateRunState(taskDir, (st) => {
+        st.steps.s1 = { status: 'done', attempts: 2 };
+      });
+    }
+    return origLink(src, dest);
+  }) as typeof fs.linkSync;
+  try {
+    assert.throws(
+      () => approveGate(taskDir, 'gate-review', { homeDir: proj }),
+      /gate or its prerequisites changed while approving; re-run the approval/,
+    );
+  } finally {
+    fs.linkSync = origLink;
+    _runStateTestSeam.setBypassRunLock(false);
+  }
+  const afterAbort = _runStateTestSeam.readRunState(taskDir);
+  assert.equal(afterAbort.steps['gate-review']?.status, 'pending');
+  assert.equal(afterAbort.steps['gate-review']?.approvedBy, undefined);
+
+  // Case 2: unrelated step s2 advances rev during CAS conflict -> approveGate retries and succeeds, preserving s2.
+  injected = false;
+  _runStateTestSeam.setBypassRunLock(true);
+  fs.linkSync = ((src: fs.PathLike, dest: fs.PathLike) => {
+    if (!injected && String(dest).startsWith(path.join(taskDir, 'run.revs'))) {
+      injected = true;
+      fs.linkSync = origLink;
+      _runStateTestSeam.updateRunState(taskDir, (st) => {
+        st.steps.s2 = { status: 'done', attempts: 1 };
+        st.carriedCostUsd = 12.5;
+      });
+    }
+    return origLink(src, dest);
+  }) as typeof fs.linkSync;
+  try {
+    const res = approveGate(taskDir, 'gate-review', { homeDir: proj });
+    assert.equal(res.ok, true);
+  } finally {
+    fs.linkSync = origLink;
+    _runStateTestSeam.setBypassRunLock(false);
+  }
+  const afterRetry = _runStateTestSeam.readRunState(taskDir);
+  assert.equal(afterRetry.steps['gate-review']?.status, 'done');
+  assert.equal(afterRetry.steps['gate-review']?.approvedBy, 'user');
+  assert.equal(afterRetry.steps.s2?.status, 'done');
+  assert.equal(afterRetry.carriedCostUsd, 12.5);
+});
+
+test('run-state CAS: rolled reader never returns a rev lower than what it observed on disk', () => {
+  const { taskDir } = initCasTask();
+  const base = _runStateTestSeam.readRunState(taskDir);
+  assert.equal(base.rev, 1);
+
+  // Place rev 2 marker on disk while run.json is still at rev 1.
+  const rev2 = { ...base, rev: 2, carriedCostUsd: 2 };
+  fs.writeFileSync(path.join(taskDir, 'run.revs', '2.json'), `${JSON.stringify(rev2, null, 2)}\n`);
+
+  // When readRunStateRolled rolls forward to rev 2 and calls refreshRunJsonInternal (which reads run.json a 2nd time),
+  // simulate a concurrent writer publishing & refreshing rev 3 right before that 2nd read.
+  const runPath = path.join(taskDir, 'run.json');
+  const origReadFileSync = fs.readFileSync;
+  let runJsonReads = 0;
+  fs.readFileSync = ((p: fs.PathOrFileDescriptor, ...rest: unknown[]) => {
+    if (p === runPath) {
+      runJsonReads += 1;
+      if (runJsonReads === 2) {
+        const rev3 = { ...base, rev: 3, carriedCostUsd: 3 };
+        const rev3Raw = `${JSON.stringify(rev3, null, 2)}\n`;
+        fs.writeFileSync(path.join(taskDir, 'run.revs', '3.json'), rev3Raw);
+        fs.writeFileSync(runPath, rev3Raw);
+      }
+    }
+    return (origReadFileSync as (...args: unknown[]) => unknown)(p, ...rest);
+  }) as typeof fs.readFileSync;
+
+  let observed: { rev?: number; carriedCostUsd?: number };
+  try {
+    observed = readRunStateRolled(taskDir);
+  } finally {
+    fs.readFileSync = origReadFileSync;
+  }
+
+  assert.equal(observed.rev, 3);
+  assert.equal(observed.carriedCostUsd, 3);
+});
+
+test('run-state CAS: symlinked run.json is never written through on roll-forward or refresh', () => {
+  const taskA = makeTempDir('sdlc-symlink-a-');
+  const taskB = makeTempDir('sdlc-symlink-b-');
+  const stateB = { rev: 1, runId: 'run-b', slug: 'b', workflow: 'feature', carriedCostUsd: 1, steps: {} };
+  const runBPath = path.join(taskB, 'run.json');
+  fs.writeFileSync(runBPath, `${JSON.stringify(stateB, null, 2)}\n`);
+
+  // Point taskA/run.json symlink at taskB/run.json, and give taskA its own rev 2 marker.
+  const runAPath = path.join(taskA, 'run.json');
+  fs.symlinkSync(runBPath, runAPath);
+  fs.mkdirSync(path.join(taskA, 'run.revs'), { recursive: true });
+  const stateA2 = { rev: 2, runId: 'run-a', slug: 'a', workflow: 'bugfix', carriedCostUsd: 42, steps: {} };
+  fs.writeFileSync(path.join(taskA, 'run.revs', '2.json'), `${JSON.stringify(stateA2, null, 2)}\n`);
+
+  const rolledA = readRunStateRolled<{ rev?: number; carriedCostUsd?: number }>(taskA);
+  assert.equal(rolledA.rev, 2);
+  assert.equal(rolledA.carriedCostUsd, 42);
+
+  // Direct refreshRunJsonBestEffort also refuses to write through the symlink.
+  refreshRunJsonBestEffort(taskA, `${JSON.stringify(stateA2, null, 2)}\n`, 2);
+
+  // taskB/run.json must remain completely untouched, and taskA/run.json remains a symlink.
+  const afterB = JSON.parse(fs.readFileSync(runBPath, 'utf8'));
+  assert.equal(afterB.rev, 1);
+  assert.equal(afterB.runId, 'run-b');
+  assert.equal(afterB.carriedCostUsd, 1);
+  assert.equal(fs.lstatSync(runAPath).isSymbolicLink(), true);
+});
+
+test('run-state CAS: reserved artifact paths (including panel run.revs/5.json) are rejected at validation', () => {
+  for (const bad of [
+    'run.json',
+    './run.json',
+    'run.json/nested',
+    'run.revs',
+    'run.revs/5.json',
+    './run.revs/5.json',
+    'RUN.REVS/5.json',
+    'run.lock',
+    'run.lock.claim-1-2-0',
+    'run.lock.tmp/file',
+  ]) {
+    assert.equal(isSafeRelativeArtifact(bad), false, `expected reserved path "${bad}" to be rejected`);
+  }
+
+  const errors: string[] = [];
+  validateWorkflow(
+    'bad-panel',
+    [
+      {
+        id: 'review',
+        type: 'agent',
+        role: 'panel',
+        panel: ['backend'],
+        artifacts: ['run.revs/5.json'],
+      },
+      { id: 'gate-ship', type: 'gate', needs: ['review'] },
+    ],
+    errors,
+  );
+  assert.ok(
+    errors.some((e) => e.includes('invalid artifact path "run.revs/5.json"')),
+    `expected workflow validation error for run.revs/5.json, got: ${JSON.stringify(errors)}`,
+  );
+});
+
+test('run-state CAS: reading at Number.MAX_SAFE_INTEGER succeeds while writing beyond it throws clearly', () => {
+  const taskDir = makeTempDir('sdlc-max-safe-rev-');
+  const nearMax = {
+    rev: Number.MAX_SAFE_INTEGER - 1,
+    slug: 'max-safe',
+    workflow: 'feature',
+    steps: { clarify: { status: 'pending', attempts: 0 } },
+  };
+  fs.writeFileSync(path.join(taskDir, 'run.json'), `${JSON.stringify(nearMax, null, 2)}\n`);
+
+  // Writing from MAX_SAFE_INTEGER - 1 -> MAX_SAFE_INTEGER succeeds.
+  _runStateTestSeam.writeRunState(taskDir, nearMax);
+  assert.equal(nearMax.rev, Number.MAX_SAFE_INTEGER);
+
+  // Reading at MAX_SAFE_INTEGER treats rev+1 as "no next marker" and returns cleanly.
+  const readBack = readRunStateRolled<{ rev?: number }>(taskDir);
+  assert.equal(readBack.rev, Number.MAX_SAFE_INTEGER);
+
+  // Attempting to write beyond MAX_SAFE_INTEGER throws clearly.
+  assert.throws(() => _runStateTestSeam.writeRunState(taskDir, nearMax), /MAX_SAFE_INTEGER/);
+});
+
+test('run-state CAS: regressed run.json with empty marker between rev 2 and force-init rev 4 is harmless', () => {
+  const { home, proj, taskDir } = initCasTask();
+  // Advance to rev 2 and save its payload to simulate a delayed rename later.
+  _runStateTestSeam.updateRunState(taskDir, (st) => {
+    st.carriedCostUsd = 2;
+  });
+  const rev2Payload = fs.readFileSync(path.join(taskDir, 'run.json'), 'utf8');
+  assert.equal(JSON.parse(rev2Payload).rev, 2);
+
+  // Simulate a crashed fallback writer leaving an empty rev 3 marker.
+  fs.writeFileSync(path.join(taskDir, 'run.revs', '3.json'), '');
+
+  // Force-init publishes rev 4 with a new runId.
+  initRun(taskDir, 't', { homeDir: home, cwd: proj, force: true });
+  const rev4 = _runStateTestSeam.readRunState(taskDir);
+  assert.equal(rev4.rev, 4);
+  const rev4RunId = rev4.runId;
+
+  // Delayed rename overwrites run.json with stale rev 2.
+  fs.writeFileSync(path.join(taskDir, 'run.json'), rev2Payload);
+
+  // Rolled reader must find complete marker 4.json, ignore regressed run.json and empty 3.json, and heal run.json.
+  const observed = readRunStateRolled<{ rev?: number; runId?: string }>(taskDir);
+  assert.equal(observed.rev, 4);
+  assert.equal(observed.runId, rev4RunId);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(taskDir, 'run.json'), 'utf8')).rev, 4);
+
+  // Subsequent mutations must advance to rev 5 without wedging on empty 3.json.
+  _runStateTestSeam.updateRunState(taskDir, (st) => {
+    st.carriedCostUsd = 5;
+  });
+  const rev5 = _runStateTestSeam.readRunState(taskDir);
+  assert.equal(rev5.rev, 5);
+  assert.equal(rev5.runId, rev4RunId);
+  assert.equal(rev5.carriedCostUsd, 5);
+});
+
+test('run-state CAS: claimStep expectedSelection rejects finished step and force-init between selection and claim', async () => {
+  const { home, proj, taskDir } = initCasTask();
+  const initialState = _runStateTestSeam.readRunState(taskDir);
+
+  // Case 1: step finished by another process between selection and claim -> runStepAsync aborts without executing.
+  _runStateTestSeam.updateRunState(taskDir, (st) => {
+    st.steps.s1 = { status: 'done', attempts: 1 };
+  });
+  let runnerCalled = false;
+  await assert.rejects(
+    () =>
+      runStepAsync(taskDir, 's1', {
+        homeDir: home,
+        expectedSelection: { status: 'pending', attempts: 0, runId: initialState.runId },
+        asyncRunner: async () => {
+          runnerCalled = true;
+          return { status: 1, stdout: '', stderr: 'should not run', timedOut: false, aborted: false };
+        },
+      }),
+    /step s1 is no longer pending/,
+  );
+  assert.equal(runnerCalled, false);
+  assert.equal(_runStateTestSeam.readRunState(taskDir).steps.s1?.status, 'done');
+
+  // Case 2: force-init between selection and claim -> runStepAsync aborts without touching replacement run.
+  initRun(taskDir, 't', { homeDir: home, cwd: proj, force: true });
+  const snapBeforeForce = _runStateTestSeam.readRunState(taskDir);
+  initRun(taskDir, 't', { homeDir: home, cwd: proj, force: true });
+  const replacementRunId = _runStateTestSeam.readRunState(taskDir).runId;
+
+  await assert.rejects(
+    () =>
+      runStepAsync(taskDir, 's1', {
+        homeDir: home,
+        expectedSelection: { status: 'pending', attempts: 0, runId: snapBeforeForce.runId },
+        asyncRunner: async () => {
+          runnerCalled = true;
+          return { status: 0, stdout: 'Status: DONE\n', stderr: '', timedOut: false, aborted: false };
+        },
+      }),
+    /run was re-initialized/,
+  );
+  assert.equal(runnerCalled, false);
+  const afterForceRace = _runStateTestSeam.readRunState(taskDir);
+  assert.equal(afterForceRace.runId, replacementRunId);
+  assert.equal(afterForceRace.steps.s1?.status, 'pending');
+  assert.equal(afterForceRace.steps.s1?.claim, undefined);
+});
+
+test('run-state CAS: standalone prepareStep recomputes baselines on retry and aborts if step identity or runId changes', () => {
+  const { proj, taskDir } = writeTask(
+    [
+      { id: 's1', type: 'agent', role: 'backend', artifacts: ['out.md'] },
+      { id: 's2', type: 'agent', role: 'backend' },
+    ],
+    { backend: { cli: 'claude', model: 'opus', enabled: true } },
+  );
+  const outPath = path.join(taskDir, 'out.md');
+  const briefPath = path.join(taskDir, 's1-brief.md');
+
+  // Case 1: artifact is missing on first attempt; concurrent writer creates artifact and bumps unrelated step rev.
+  // Retry must recompute baseline from current disk (not reuse '__missing__').
+  const origLink = fs.linkSync;
+  let injected = false;
+  _runStateTestSeam.setBypassRunLock(true);
+  fs.linkSync = ((src: fs.PathLike, dest: fs.PathLike) => {
+    if (!injected && String(dest).startsWith(path.join(taskDir, 'run.revs'))) {
+      injected = true;
+      fs.linkSync = origLink;
+      fs.writeFileSync(outPath, 'created concurrently\n');
+      _runStateTestSeam.updateRunState(taskDir, (st) => {
+        st.steps.s2 = { status: 'done', attempts: 1 };
+      });
+    }
+    return origLink(src, dest);
+  }) as typeof fs.linkSync;
+  let prep: { briefPath: string; baselines: Record<string, string> };
+  try {
+    prep = prepareStep(taskDir, 's1', { homeDir: proj });
+  } finally {
+    fs.linkSync = origLink;
+    _runStateTestSeam.setBypassRunLock(false);
+  }
+  assert.notEqual(prep.baselines['out.md'], '__missing__');
+  assert.equal(_runStateTestSeam.readRunState(taskDir).artifactBaselines?.s1?.['out.md'], prep.baselines['out.md']);
+  fs.rmSync(briefPath, { force: true });
+
+  // Case 2: step status/attempts changes during CAS retry -> aborts without overwriting baseline or writing brief.
+  const baselineBefore = _runStateTestSeam.readRunState(taskDir).artifactBaselines?.s1?.['out.md'];
+  injected = false;
+  _runStateTestSeam.setBypassRunLock(true);
+  fs.linkSync = ((src: fs.PathLike, dest: fs.PathLike) => {
+    if (!injected && String(dest).startsWith(path.join(taskDir, 'run.revs'))) {
+      injected = true;
+      fs.linkSync = origLink;
+      fs.writeFileSync(outPath, 'newer artifact\n');
+      _runStateTestSeam.updateRunState(taskDir, (st) => {
+        st.steps.s1 = { status: 'done', attempts: 1 };
+        st.artifactBaselines ??= {};
+        st.artifactBaselines.s1 = { 'out.md': 'preserved-baseline' };
+      });
+    }
+    return origLink(src, dest);
+  }) as typeof fs.linkSync;
+  try {
+    assert.throws(() => prepareStep(taskDir, 's1', { homeDir: proj }), /changed while preparing/);
+  } finally {
+    fs.linkSync = origLink;
+    _runStateTestSeam.setBypassRunLock(false);
+  }
+  assert.notEqual(baselineBefore, 'preserved-baseline');
+  assert.equal(_runStateTestSeam.readRunState(taskDir).artifactBaselines?.s1?.['out.md'], 'preserved-baseline');
+  assert.equal(fs.existsSync(briefPath), false);
+
+  // Case 3: force-init happens after baseline commit and before brief publication -> aborts without writing brief.
+  _runStateTestSeam.updateRunState(taskDir, (st) => {
+    st.steps.s1 = { status: 'pending', attempts: 0 };
+  });
+  const origWrite = fs.writeFileSync;
+  const origExists = fs.existsSync;
+  let reinitInjected = false;
+  fs.existsSync = ((p: fs.PathLike) => {
+    if (!reinitInjected && String(p) === path.join(taskDir, 'board.md')) {
+      reinitInjected = true;
+      fs.existsSync = origExists;
+      initRun(taskDir, 't', { homeDir: proj, cwd: proj, force: true });
+    }
+    return origExists(p);
+  }) as typeof fs.existsSync;
+  try {
+    assert.throws(() => prepareStep(taskDir, 's1', { homeDir: proj }), /run was re-initialized/);
+  } finally {
+    fs.existsSync = origExists;
+    fs.writeFileSync = origWrite;
+  }
+  assert.equal(fs.existsSync(briefPath), false);
+});
+
+test('run-state CAS: unreadable marker (chmod 000) propagates EACCES instead of incomplete-marker message', (t) => {
+  if (process.platform === 'win32') {
+    t.skip('chmod 000 does not restrict reads on Windows');
+    return;
+  }
+  if (typeof process.getuid === 'function' && process.getuid() === 0) {
+    t.skip('chmod 000 is readable as root');
+    return;
+  }
+  const { taskDir } = initCasTask();
+  const base = _runStateTestSeam.readRunState(taskDir);
+  const rev2Path = path.join(taskDir, 'run.revs', '2.json');
+  fs.writeFileSync(rev2Path, `${JSON.stringify({ ...base, rev: 2 }, null, 2)}\n`);
+  fs.chmodSync(rev2Path, 0o000);
+  try {
+    assert.throws(
+      () => readRunStateRolled(taskDir),
+      (err: unknown) =>
+        err instanceof Error && (err as NodeJS.ErrnoException).code === 'EACCES' && !err.message.includes('incomplete'),
+    );
+    assert.throws(
+      () =>
+        _runStateTestSeam.updateRunState(
+          taskDir,
+          (st) => {
+            st.carriedCostUsd = 9;
+          },
+          3,
+        ),
+      (err: unknown) =>
+        err instanceof Error && (err as NodeJS.ErrnoException).code === 'EACCES' && !err.message.includes('incomplete'),
+    );
+  } finally {
+    fs.chmodSync(rev2Path, 0o644);
+  }
+});
+
+test('run-state CAS: approveGate aborts on retry when a transitive ancestor changes through a skipped step or gate', () => {
+  // Case 1: script -> skipped agent -> gate
+  const { proj, taskDir } = writeTask(
+    [
+      { id: 's1', type: 'script', run: 'true' },
+      { id: 'mid', type: 'agent', role: 'frontend', needs: ['s1'] },
+      { id: 'g', type: 'gate', needs: ['mid'] },
+    ],
+    {
+      backend: { cli: 'claude', model: 'opus', enabled: true },
+      frontend: { cli: 'claude', model: 'sonnet', enabled: false },
+    },
+  );
+  _runStateTestSeam.updateRunState(taskDir, (st) => {
+    st.steps.s1 = { status: 'done', attempts: 1 };
+    st.steps.mid = { status: 'skipped', attempts: 0 };
+    st.steps.g = { status: 'pending', attempts: 0 };
+  });
+
+  const origLink = fs.linkSync;
+  let injected = false;
+  _runStateTestSeam.setBypassRunLock(true);
+  fs.linkSync = ((src: fs.PathLike, dest: fs.PathLike) => {
+    if (!injected && String(dest).startsWith(path.join(taskDir, 'run.revs'))) {
+      injected = true;
+      fs.linkSync = origLink;
+      _runStateTestSeam.updateRunState(taskDir, (st) => {
+        st.steps.s1 = { status: 'done', attempts: 2 };
+      });
+    }
+    return origLink(src, dest);
+  }) as typeof fs.linkSync;
+  try {
+    assert.throws(() => approveGate(taskDir, 'g', { homeDir: proj }), /changed while approving/);
+  } finally {
+    fs.linkSync = origLink;
+    _runStateTestSeam.setBypassRunLock(false);
+  }
+  assert.equal(_runStateTestSeam.readRunState(taskDir).steps.g?.status, 'pending');
+
+  // Case 2: script -> intermediate gate -> final gate
+  const { proj: proj2, taskDir: taskDir2 } = writeTask(
+    [
+      { id: 's1', type: 'script', run: 'true' },
+      { id: 'g1', type: 'gate', needs: ['s1'] },
+      { id: 'g2', type: 'gate', needs: ['g1'] },
+    ],
+    { backend: { cli: 'claude', model: 'opus', enabled: true } },
+  );
+  _runStateTestSeam.updateRunState(taskDir2, (st) => {
+    st.steps.s1 = { status: 'done', attempts: 1 };
+    st.steps.g1 = { status: 'done', attempts: 1, approvedBy: 'user' };
+    st.steps.g2 = { status: 'pending', attempts: 0 };
+  });
+
+  injected = false;
+  _runStateTestSeam.setBypassRunLock(true);
+  fs.linkSync = ((src: fs.PathLike, dest: fs.PathLike) => {
+    if (!injected && String(dest).startsWith(path.join(taskDir2, 'run.revs'))) {
+      injected = true;
+      fs.linkSync = origLink;
+      _runStateTestSeam.updateRunState(taskDir2, (st) => {
+        st.steps.s1 = { status: 'done', attempts: 2 };
+      });
+    }
+    return origLink(src, dest);
+  }) as typeof fs.linkSync;
+  try {
+    assert.throws(() => approveGate(taskDir2, 'g2', { homeDir: proj2 }), /changed while approving/);
+  } finally {
+    fs.linkSync = origLink;
+    _runStateTestSeam.setBypassRunLock(false);
+  }
+  assert.equal(_runStateTestSeam.readRunState(taskDir2).steps.g2?.status, 'pending');
+});
+
+test('run-state CAS: approveGate rejects invalid post-approval states without publishing any revision', () => {
+  // Case 1: when-route mismatch rejected
+  {
+    const { proj, taskDir } = writeTask(
+      [
+        { id: 's', type: 'script', run: 'true' },
+        { id: 'g', type: 'gate', needs: ['s'], when: { step: 's', route: 'ship' } },
+      ],
+      { backend: { cli: 'claude', model: 'opus', enabled: true } },
+    );
+    _runStateTestSeam.updateRunState(taskDir, (st) => {
+      st.steps.s = { status: 'done', attempts: 1, route: 'hold' };
+      st.steps.g = { status: 'pending', attempts: 0 };
+    });
+    const revBefore = _runStateTestSeam.readRunState(taskDir).rev;
+    const res = approveGate(taskDir, 'g', { homeDir: proj });
+    assert.equal(res.ok, false);
+    assert.ok(
+      res.errors.some((e) => e.includes('"when" condition did not match')),
+      `expected when mismatch error, got: ${JSON.stringify(res.errors)}`,
+    );
+    const after = _runStateTestSeam.readRunState(taskDir);
+    assert.equal(after.rev, revBefore);
+    assert.equal(after.steps.g?.status, 'pending');
+  }
+
+  // Case 2: any_success with a pending prerequisite rejected
+  {
+    const { proj, taskDir } = writeTask(
+      [
+        { id: 's1', type: 'script', run: 'true' },
+        { id: 's2', type: 'script', run: 'true' },
+        { id: 'g', type: 'gate', needs: ['s1', 's2'], join: 'any_success' },
+      ],
+      { backend: { cli: 'claude', model: 'opus', enabled: true } },
+    );
+    _runStateTestSeam.updateRunState(taskDir, (st) => {
+      st.steps.s1 = { status: 'done', attempts: 1 };
+      st.steps.s2 = { status: 'pending', attempts: 0 };
+      st.steps.g = { status: 'pending', attempts: 0 };
+    });
+    const revBefore = _runStateTestSeam.readRunState(taskDir).rev;
+    const res = approveGate(taskDir, 'g', { homeDir: proj });
+    assert.equal(res.ok, false);
+    assert.ok(
+      res.errors.some((e) => e.includes('needed step "s2" is "pending"')),
+      `expected pending prerequisite error, got: ${JSON.stringify(res.errors)}`,
+    );
+    const after = _runStateTestSeam.readRunState(taskDir);
+    assert.equal(after.rev, revBefore);
+    assert.equal(after.steps.g?.status, 'pending');
+  }
+
+  // Case 3: missing required artifact on gate rejected
+  {
+    const { proj, taskDir } = writeTask(
+      [
+        { id: 's', type: 'script', run: 'true' },
+        { id: 'g', type: 'gate', needs: ['s'], artifacts: ['approval-notes.md'] },
+      ],
+      { backend: { cli: 'claude', model: 'opus', enabled: true } },
+    );
+    _runStateTestSeam.updateRunState(taskDir, (st) => {
+      st.steps.s = { status: 'done', attempts: 1 };
+      st.steps.g = { status: 'pending', attempts: 0 };
+    });
+    const revBefore = _runStateTestSeam.readRunState(taskDir).rev;
+    const res = approveGate(taskDir, 'g', { homeDir: proj });
+    assert.equal(res.ok, false);
+    assert.ok(
+      res.errors.some((e) => e.includes('missing artifact "approval-notes.md"')),
+      `expected missing artifact error, got: ${JSON.stringify(res.errors)}`,
+    );
+    const after = _runStateTestSeam.readRunState(taskDir);
+    assert.equal(after.rev, revBefore);
+    assert.equal(after.steps.g?.status, 'pending');
+  }
+});
+
+test('run-state CAS: releaseClaim after successful commitStep publishes no extra revision', () => {
+  const { taskDir } = initCasTask();
+  const token = _runStateTestSeam.claimStep(taskDir, 's1', 60_000);
+  _runStateTestSeam.commitStep(taskDir, 's1', token, (st) => {
+    st.steps.s1 = { status: 'done', attempts: 1 };
+  });
+  const revAfterCommit = _runStateTestSeam.readRunState(taskDir).rev;
+  const markersAfterCommit = fs.readdirSync(path.join(taskDir, 'run.revs')).sort();
+
+  _runStateTestSeam.releaseClaim(taskDir, 's1', token);
+
+  assert.equal(_runStateTestSeam.readRunState(taskDir).rev, revAfterCommit);
+  assert.deepEqual(fs.readdirSync(path.join(taskDir, 'run.revs')).sort(), markersAfterCommit);
+
+  // When a claim is still present, releaseClaim clears it and advances rev by 1.
+  const token2 = _runStateTestSeam.claimStep(taskDir, 's2', 60_000);
+  const revAfterClaim2 = _runStateTestSeam.readRunState(taskDir).rev as number;
+  _runStateTestSeam.releaseClaim(taskDir, 's2', token2);
+  const afterRelease2 = _runStateTestSeam.readRunState(taskDir);
+  assert.equal(afterRelease2.rev, revAfterClaim2 + 1);
+  assert.equal(afterRelease2.steps.s2?.claim, undefined);
+});
+
+test('run-state CAS: roster with role repo "." runs a wave without validation errors', async () => {
+  const { proj, taskDir } = writeTask(
+    [
+      { id: 's', type: 'script', run: 'true' },
+      { id: 'g', type: 'gate', needs: ['s'] },
+    ],
+    {
+      backend: { cli: 'claude', model: 'opus', enabled: true, repo: '.' },
+    },
+  );
+  fs.mkdirSync(path.join(proj, '.git'), { recursive: true });
+  _runStateTestSeam.updateRunState(taskDir, (st) => {
+    st.steps.s = { status: 'pending', attempts: 0 };
+    st.steps.g = { status: 'pending', attempts: 0 };
+  });
+
+  const wave = await runNextWave(taskDir, {
+    homeDir: proj,
+    cwd: proj,
+    asyncRunner: async () => ({ status: 0, stdout: '', stderr: '', timedOut: false, aborted: false }),
+  });
+  assert.deepEqual(wave.errors ?? [], []);
+  assert.notEqual(wave.status, 'failed');
+  assert.equal(_runStateTestSeam.readRunState(taskDir).steps.s?.status, 'done');
+});
+
+test('run-state CAS: per-step ver aborts approve->reset ABA on gate back to pending/1', () => {
+  const { proj, taskDir } = writeTask(
+    [
+      { id: 's', type: 'script', run: 'true' },
+      { id: 'g', type: 'gate', needs: ['s'] },
+    ],
+    { backend: { cli: 'claude', model: 'opus', enabled: true } },
+  );
+  _runStateTestSeam.updateRunState(taskDir, (st) => {
+    st.steps.s = { status: 'done', attempts: 1 };
+    st.steps.g = { status: 'pending', attempts: 0 };
+  });
+  // First approve and reset gate so g is pending/1 (stale: true).
+  assert.equal(approveGate(taskDir, 'g', { homeDir: proj }).ok, true);
+  rerunFromStep(taskDir, 'g', { homeDir: proj, reason: 'initial send-back' });
+  const before = _runStateTestSeam.readRunState(taskDir);
+  assert.equal(before.steps.g?.status, 'pending');
+  assert.equal(before.steps.g?.attempts, 1);
+  const verBefore = before.steps.g?.ver as number;
+  assert.ok(verBefore >= 1);
+
+  _runStateTestSeam.setBypassRunLock(true);
+  const origLink = fs.linkSync;
+  let injected = false;
+  try {
+    (fs as unknown as { linkSync: typeof fs.linkSync }).linkSync = ((a: fs.PathLike, b: fs.PathLike) => {
+      if (!injected && String(b).includes(`${path.sep}run.revs${path.sep}`)) {
+        injected = true;
+        // Restore linkSync before running B's approve + reset so B publishes cleanly.
+        (fs as unknown as { linkSync: typeof fs.linkSync }).linkSync = origLink;
+        assert.equal(approveGate(taskDir, 'g', { homeDir: proj }).ok, true);
+        rerunFromStep(taskDir, 'g', { homeDir: proj, reason: 'superseding send-back' });
+      }
+      return origLink(a, b);
+    }) as typeof fs.linkSync;
+
+    assert.throws(
+      () => approveGate(taskDir, 'g', { homeDir: proj }),
+      /gate or its prerequisites changed while approving/,
+    );
+  } finally {
+    (fs as unknown as { linkSync: typeof fs.linkSync }).linkSync = origLink;
+    _runStateTestSeam.setBypassRunLock(false);
+  }
+
+  const after = _runStateTestSeam.readRunState(taskDir);
+  assert.equal(after.steps.g?.status, 'pending');
+  assert.equal(after.steps.g?.attempts, 1);
+  assert.ok((after.steps.g?.ver as number) > verBefore);
+});
+
+test('run-state CAS: re-claiming a prerequisite (same status/attempts) aborts stale gate approval', () => {
+  const { proj, taskDir } = writeTask(
+    [
+      { id: 's', type: 'script', run: 'true' },
+      { id: 'g', type: 'gate', needs: ['s'] },
+    ],
+    { backend: { cli: 'claude', model: 'opus', enabled: true } },
+  );
+  _runStateTestSeam.updateRunState(taskDir, (st) => {
+    st.steps.s = { status: 'done', attempts: 1 };
+    st.steps.g = { status: 'pending', attempts: 0 };
+  });
+
+  _runStateTestSeam.setBypassRunLock(true);
+  const origLink = fs.linkSync;
+  let injected = false;
+  try {
+    (fs as unknown as { linkSync: typeof fs.linkSync }).linkSync = ((a: fs.PathLike, b: fs.PathLike) => {
+      if (!injected && String(b).includes(`${path.sep}run.revs${path.sep}`)) {
+        injected = true;
+        (fs as unknown as { linkSync: typeof fs.linkSync }).linkSync = origLink;
+        // Re-claim prerequisite s without changing its status/attempts.
+        _runStateTestSeam.claimStep(taskDir, 's', 60_000);
+      }
+      return origLink(a, b);
+    }) as typeof fs.linkSync;
+
+    assert.throws(
+      () => approveGate(taskDir, 'g', { homeDir: proj }),
+      /gate or its prerequisites changed while approving/,
+    );
+  } finally {
+    (fs as unknown as { linkSync: typeof fs.linkSync }).linkSync = origLink;
+    _runStateTestSeam.setBypassRunLock(false);
+  }
+
+  const after = _runStateTestSeam.readRunState(taskDir);
+  assert.equal(after.steps.g?.status, 'pending');
+  assert.ok(after.steps.s?.claim);
+});
+
+test('run-state CAS: standalone prepareStep does not overwrite an active worker baseline', () => {
+  const { proj, taskDir } = writeTask([{ id: 'work', type: 'agent', role: 'backend', artifacts: ['out.md'] }], {
+    backend: { cli: 'claude', model: 'opus', enabled: true },
+  });
+
+  _runStateTestSeam.setBypassRunLock(true);
+  const origLink = fs.linkSync;
+  let injected = false;
+  try {
+    (fs as unknown as { linkSync: typeof fs.linkSync }).linkSync = ((a: fs.PathLike, b: fs.PathLike) => {
+      if (!injected && String(b).includes(`${path.sep}run.revs${path.sep}`)) {
+        injected = true;
+        (fs as unknown as { linkSync: typeof fs.linkSync }).linkSync = origLink;
+        // Active worker claims step, records baseline (__missing__), and writes artifact.
+        const token = _runStateTestSeam.claimStep(taskDir, 'work', 60_000);
+        prepareStep(taskDir, 'work', { homeDir: proj, claimToken: token });
+        fs.writeFileSync(path.join(taskDir, 'out.md'), '# worker output\n');
+      }
+      return origLink(a, b);
+    }) as typeof fs.linkSync;
+
+    assert.throws(() => prepareStep(taskDir, 'work', { homeDir: proj }), /already running|changed while preparing/);
+  } finally {
+    (fs as unknown as { linkSync: typeof fs.linkSync }).linkSync = origLink;
+    _runStateTestSeam.setBypassRunLock(false);
+  }
+
+  const after = _runStateTestSeam.readRunState(taskDir);
+  assert.equal(after.artifactBaselines?.work?.['out.md'], '__missing__');
+});
+
+test('run-state CAS: runUntilGate (--run-all) aborts when runId changes between waves', async () => {
+  const { proj, taskDir } = writeTask(
+    [
+      { id: 's1', type: 'script', run: 'true' },
+      { id: 's2', type: 'script', run: 'true', needs: ['s1'] },
+      { id: 'g', type: 'gate', needs: ['s2'] },
+    ],
+    { backend: { cli: 'claude', model: 'opus', enabled: true } },
+  );
+  initRun(taskDir, 't', { homeDir: proj, cwd: proj, force: true });
+
+  const executed: string[] = [];
+  let reinitialized = false;
+  _runStateTestSeam.setBeforeAfterCommitHook((dir, stepId) => {
+    if (stepId === 's1' && !reinitialized) {
+      reinitialized = true;
+      initRun(dir, 't', { homeDir: proj, cwd: proj, force: true });
+    }
+  });
+
+  try {
+    await assert.rejects(
+      () =>
+        runUntilGate(taskDir, {
+          homeDir: proj,
+          cwd: proj,
+          asyncRunner: async () => {
+            executed.push('cmd');
+            return { status: 0, stdout: '', stderr: '', timedOut: false, aborted: false };
+          },
+        }),
+      /re-initialized/,
+    );
+  } finally {
+    _runStateTestSeam.setBeforeAfterCommitHook(null);
+  }
+
+  // Only wave 1's s1 ran; wave 2 aborted instead of executing in the replacement run epoch.
+  assert.equal(executed.length, 1);
+  assert.equal(_runStateTestSeam.readRunState(taskDir).steps.s1?.status, 'pending');
+  assert.equal(_runStateTestSeam.readRunState(taskDir).steps.s2?.status, 'pending');
+});
+
+test('run-state CAS: symlinked or non-directory run.revs is rejected in reader and writer paths', () => {
+  const { taskDir: taskA } = initCasTask();
+  const { taskDir: taskB } = initCasTask();
+  // Bump taskB to a higher revision so symlink adoption would otherwise pull B's state into A.
+  _runStateTestSeam.updateRunState(taskB, (st) => {
+    st.carriedCostUsd = 99;
+  });
+  const revBBefore = _runStateTestSeam.readRunState(taskB).rev;
+  const markersBBefore = fs.readdirSync(path.join(taskB, 'run.revs')).sort();
+
+  // Replace taskA/run.revs with a symlink to taskB/run.revs.
+  fs.rmSync(path.join(taskA, 'run.revs'), { recursive: true, force: true });
+  fs.symlinkSync(path.join(taskB, 'run.revs'), path.join(taskA, 'run.revs'), 'dir');
+
+  assert.throws(() => readRunStateRolled(taskA), /symlink/);
+  assert.throws(() => _runStateTestSeam.readRunState(taskA), /symlink/);
+  assert.throws(
+    () =>
+      _runStateTestSeam.writeRunState(taskA, {
+        rev: 1,
+        runId: 'a',
+        slug: 'a',
+        workflow: 'feature',
+        steps: {},
+      }),
+    /symlink/,
+  );
+
+  // taskB's revision history must be completely untouched.
+  assert.equal(_runStateTestSeam.readRunState(taskB).rev, revBBefore);
+  assert.deepEqual(fs.readdirSync(path.join(taskB, 'run.revs')).sort(), markersBBefore);
+
+  // Replace taskA/run.revs with a regular file -> rejected as not a directory.
+  fs.rmSync(path.join(taskA, 'run.revs'), { force: true });
+  fs.writeFileSync(path.join(taskA, 'run.revs'), 'not-a-dir');
+  assert.throws(() => readRunStateRolled(taskA), /not a directory/);
+  assert.throws(
+    () =>
+      _runStateTestSeam.writeRunState(taskA, {
+        rev: 1,
+        runId: 'a',
+        slug: 'a',
+        workflow: 'feature',
+        steps: {},
+      }),
+    /not a directory/,
+  );
+});
+
+test('run-state CAS: initRun --force leaves previous run untouched when contracts is a regular file', () => {
+  const { home, taskDir } = initCasTask();
+  const before = _runStateTestSeam.readRunState(taskDir);
+  const boardPath = path.join(taskDir, 'board.md');
+  fs.writeFileSync(boardPath, '# Task Board\n[s1] backend → all: HANDOFF original\n');
+
+  // Occupy contracts with a regular file so mkdirSync(contracts) fails.
+  const contractsPath = path.join(taskDir, 'contracts');
+  fs.rmSync(contractsPath, { recursive: true, force: true });
+  fs.writeFileSync(contractsPath, 'blocking-file');
+
+  assert.throws(() => initRun(taskDir, 'feature', { homeDir: home, force: true }));
+
+  const after = _runStateTestSeam.readRunState(taskDir);
+  assert.equal(after.runId, before.runId);
+  assert.equal(after.rev, before.rev);
+  assert.ok(fs.readFileSync(boardPath, 'utf8').includes('HANDOFF original'));
+});
+
+test('run-state CAS: revision markers inherit restrictive 0600 run.json mode', () => {
+  if (process.platform === 'win32') return;
+  const { taskDir } = initCasTask();
+  const runPath = path.join(taskDir, 'run.json');
+  fs.chmodSync(runPath, 0o600);
+
+  _runStateTestSeam.updateRunState(taskDir, (st) => {
+    st.carriedCostUsd = 1.25;
+  });
+  const rev1 = _runStateTestSeam.readRunState(taskDir).rev as number;
+  assert.equal(fs.statSync(runPath).mode & 0o777, 0o600);
+  assert.equal(fs.statSync(path.join(taskDir, 'run.revs', `${rev1}.json`)).mode & 0o777, 0o600);
+
+  // Also verify the non-hardlink fallback (openSync + fchmodSync) preserves 0600.
+  const origLink = fs.linkSync;
+  try {
+    (fs as unknown as { linkSync: typeof fs.linkSync }).linkSync = (() => {
+      throw Object.assign(new Error('EPERM'), { code: 'EPERM' });
+    }) as typeof fs.linkSync;
+    _runStateTestSeam.updateRunState(taskDir, (st) => {
+      st.carriedCostUsd = 2.5;
+    });
+  } finally {
+    (fs as unknown as { linkSync: typeof fs.linkSync }).linkSync = origLink;
+  }
+  const rev2 = _runStateTestSeam.readRunState(taskDir).rev as number;
+  assert.equal(fs.statSync(runPath).mode & 0o777, 0o600);
+  assert.equal(fs.statSync(path.join(taskDir, 'run.revs', `${rev2}.json`)).mode & 0o777, 0o600);
+});
+
+test('run-state CAS: rolled reader ignores symlinked run.json and honors plain run.json edits at equal rev', () => {
+  const { home: homeA, taskDir: taskA } = initCasTask();
+  const { home: homeB, taskDir: taskB } = initCasTask();
+
+  // Point A/run.json at B/run.json (both at rev 1).
+  fs.rmSync(path.join(taskA, 'run.json'));
+  fs.symlinkSync(path.join(taskB, 'run.json'), path.join(taskA, 'run.json'));
+
+  // Commit sendbacks independently in A (rev 2) and B (rev 2).
+  rerunFromStep(taskA, 's1', { homeDir: homeA, reason: 'A changed' });
+  rerunFromStep(taskB, 's1', { homeDir: homeB, reason: 'B changed' });
+
+  // Reading A must ignore the symlinked run.json (which points to B's rev 2) and return A's marker 2.
+  const stateA = readRunStateRolled<{ rev?: number; sendbacks?: Array<{ reason: string }> }>(taskA);
+  assert.deepEqual(
+    stateA.sendbacks?.map((s) => s.reason),
+    ['A changed'],
+  );
+
+  // Subsequent mutation in A must preserve A's sendback and never adopt B's.
+  rerunFromStep(taskA, 's1', { homeDir: homeA, reason: 'A changed again' });
+  const stateA2 = _runStateTestSeam.readRunState(taskA);
+  assert.deepEqual(
+    stateA2.sendbacks?.map((s) => s.reason),
+    ['A changed', 'A changed again'],
+  );
+
+  // Regular plain run.json with equal rev to run.revs/<rev>.json: manual edit in run.json must survive.
+  const revB = _runStateTestSeam.readRunState(taskB).rev as number;
+  const edited = JSON.parse(fs.readFileSync(path.join(taskB, 'run.json'), 'utf8'));
+  edited.steps.s1 = { ...edited.steps.s1, route: 'manual-route', skipReason: 'manual-note' };
+  edited.rev = revB;
+  fs.writeFileSync(path.join(taskB, 'run.json'), JSON.stringify(edited));
+  const rolledB = readRunStateRolled<{
+    rev?: number;
+    steps: Record<string, { route?: string; skipReason?: string }>;
+  }>(taskB);
+  assert.equal(rolledB.steps.s1?.route, 'manual-route');
+  assert.equal(rolledB.steps.s1?.skipReason, 'manual-note');
+
+  // Unreadable/corrupt plain run.json fails closed rather than silently falling back to a marker.
+  fs.writeFileSync(path.join(taskB, 'run.json'), '{corrupt json');
+  assert.throws(() => readRunStateRolled(taskB), /Invalid JSON/);
+
+  // Absent (ENOENT) run.json falls back to the highest complete marker.
+  fs.rmSync(path.join(taskB, 'run.json'));
+  const recoveredB = readRunStateRolled<{ rev?: number; sendbacks?: Array<{ reason: string }> }>(taskB);
+  assert.equal(recoveredB.rev, revB);
+  assert.deepEqual(
+    recoveredB.sendbacks?.map((s) => s.reason),
+    ['B changed'],
+  );
+});
+
+test('run-state CAS: rerun-from on a pending gate bumps ver and aborts in-flight approval', () => {
+  const { proj, taskDir } = writeTask([
+    { id: 'a', type: 'script', run: 'true' },
+    { id: 'g', type: 'gate', needs: ['a'] },
+  ]);
+  _runStateTestSeam.updateRunState(taskDir, (st) => {
+    st.steps.a = { status: 'done', attempts: 1 };
+  });
+  const verBefore = _runStateTestSeam.readRunState(taskDir).steps.g?.ver ?? 0;
+
+  // Simulate an in-flight approval colliding with a concurrent rerun-from targeting the pending gate itself.
+  _runStateTestSeam.setBypassRunLock(true);
+  let injected = false;
+  const origLink = fs.linkSync;
+  try {
+    (fs as unknown as { linkSync: typeof fs.linkSync }).linkSync = ((src: fs.PathLike, dst: fs.PathLike) => {
+      if (!injected && String(dst).endsWith('.json') && String(dst).includes('run.revs')) {
+        injected = true;
+        // Concurrent rerun-from on the pending gate (serialized status/attempts unchanged: pending/0).
+        (fs as unknown as { linkSync: typeof fs.linkSync }).linkSync = origLink;
+        rerunFromStep(taskDir, 'g', { homeDir: proj, reason: 'send back gate' });
+      }
+      return origLink(src, dst);
+    }) as typeof fs.linkSync;
+
+    assert.throws(() => approveGate(taskDir, 'g', { homeDir: proj }), /changed while approving/);
+  } finally {
+    (fs as unknown as { linkSync: typeof fs.linkSync }).linkSync = origLink;
+    _runStateTestSeam.setBypassRunLock(false);
+  }
+
+  const after = _runStateTestSeam.readRunState(taskDir);
+  assert.equal(after.steps.g?.status, 'pending');
+  assert.equal(after.steps.g?.approvedBy, undefined);
+  assert.ok((after.steps.g?.ver ?? 0) > verBefore, 'rerun-from on pending gate must bump ver');
+});
+
+test('run-state CAS: standalone prepareStep rejects live claims and invalidates expired claims', async () => {
+  const { proj, taskDir } = writeTask([{ id: 'work', type: 'agent', role: 'backend', artifacts: ['out.md'] }], {
+    backend: { cli: 'claude', model: 'opus', enabled: true, paths: [] },
+  });
+
+  let releaseWorker!: () => void;
+  const workerBlocked = new Promise<void>((resolve) => {
+    releaseWorker = resolve;
+  });
+  let workerStarted!: () => void;
+  const startedPromise = new Promise<void>((resolve) => {
+    workerStarted = resolve;
+  });
+
+  const workerPromise = runStepAsync(taskDir, 'work', {
+    cwd: proj,
+    homeDir: proj,
+    force: true,
+    timeoutMs: 5000,
+    asyncRunner: async () => {
+      fs.writeFileSync(path.join(taskDir, 'out.md'), '# Artifact produced by worker\n');
+      workerStarted();
+      await workerBlocked;
+      return { status: 0, stdout: 'Status: DONE\n', stderr: '' };
+    },
+  });
+
+  await startedPromise;
+  // Live claim must be refused with clear message.
+  assert.throws(() => prepareStep(taskDir, 'work', { homeDir: proj }), /step has an active claim/);
+
+  // Expire the claim on disk via CAS update, then run standalone prepareStep.
+  _runStateTestSeam.updateRunState(taskDir, (st) => {
+    if (st.steps.work?.claim) {
+      st.steps.work.claim.at = Date.now() - st.steps.work.claim.ttlMs - 10_000;
+    }
+  });
+  prepareStep(taskDir, 'work', { homeDir: proj });
+  assert.equal(_runStateTestSeam.readRunState(taskDir).steps.work?.claim, undefined);
+
+  // When the suspended worker resumes, its commit must be rejected as superseded.
+  releaseWorker();
+  await assert.rejects(workerPromise, /reset or superseded/);
+  assert.equal(_runStateTestSeam.readRunState(taskDir).steps.work?.status, 'pending');
+});
+
+test('run-state CAS: symlinked step log targeting run.revs/4.json is refused and never wedges publication', async () => {
+  const { proj, taskDir } = writeTask([
+    { id: 'a', type: 'script', run: 'true' },
+    { id: 'g', type: 'gate', needs: ['a'] },
+  ]);
+  initRun(taskDir, 't', { cwd: proj, homeDir: proj, force: true });
+  const rev4Path = path.join(taskDir, 'run.revs', '4.json');
+  const logPath = path.join(taskDir, 'a.log');
+  fs.symlinkSync(rev4Path, logPath);
+
+  const stderrChunks: string[] = [];
+  const origStderrWrite = process.stderr.write.bind(process.stderr);
+  (process.stderr as unknown as { write: (chunk: string | Uint8Array) => boolean }).write = (
+    chunk: string | Uint8Array,
+  ) => {
+    stderrChunks.push(String(chunk));
+    return true;
+  };
+  try {
+    const res = await runStepAsync(taskDir, 'a', {
+      cwd: proj,
+      homeDir: proj,
+      asyncRunner: async () => ({ status: 0, stdout: 'hello from script\n', stderr: '' }),
+    });
+    assert.equal(res.ok, true);
+  } finally {
+    process.stderr.write = origStderrWrite;
+  }
+
+  assert.equal(fs.existsSync(rev4Path), false, 'run.revs/4.json must not be created through symlinked a.log');
+  assert.ok(stderrChunks.some((c) => /refusing to write|symlink/i.test(c)));
+
+  // Subsequent CAS publication (rev 4) must succeed cleanly without encountering a corrupt marker.
+  const gateRes = approveGate(taskDir, 'g', { homeDir: proj });
+  assert.equal(gateRes.ok, true);
+  assert.equal(_runStateTestSeam.readRunState(taskDir).rev, 4);
+});
+
+test('run-state CAS: any_success wave does not self-invalidate when sibling prerequisite is claimed in same wave', async () => {
+  const { proj, taskDir } = writeTask([
+    { id: 'a', type: 'script', run: 'true' },
+    { id: 'c', type: 'script', run: 'true' },
+    { id: 'b', type: 'script', run: 'true', needs: ['c'] },
+    { id: 'j', type: 'script', run: 'true', join: 'any_success', needs: ['a', 'b'] },
+    { id: 'g', type: 'gate', needs: ['j'] },
+  ]);
+  initRun(taskDir, 't', { cwd: proj, homeDir: proj, force: true });
+  const runner = async () => ({ status: 0, stdout: 'ok\n', stderr: '' });
+
+  const wave1 = await runNextWave(taskDir, { cwd: proj, homeDir: proj, asyncRunner: runner });
+  assert.equal(wave1.status, 'progressed');
+  assert.deepEqual(
+    getRunStatus(taskDir, { homeDir: proj })
+      .readySteps.filter((id) => id !== 'gate-ship')
+      .sort(),
+    ['b', 'j'],
+  );
+
+  // Wave 2 runs b and j together; claiming b must not make j's selection stale.
+  const wave2 = await runNextWave(taskDir, { cwd: proj, homeDir: proj, asyncRunner: runner });
+  assert.equal(wave2.status, 'progressed');
+  const st = _runStateTestSeam.readRunState(taskDir);
+  assert.equal(st.steps.b?.status, 'done');
+  assert.equal(st.steps.j?.status, 'done');
+});
+
+test('run-state CAS: panel artifact sub/report.md creates missing parent dir and post-commit write failure rolls back to failed', async () => {
+  const { proj, taskDir } = writeTask(
+    [{ id: 'review', type: 'agent', role: 'panel', panel: ['backend'], artifacts: ['sub/report.md'] }],
+    { backend: { cli: 'claude', model: 'opus', enabled: true, paths: [] } },
+  );
+
+  // Part A: sub/ does not exist yet -> ensureSafeReportDir creates it before commitStep publishes done.
+  const okRes = await runStepAsync(taskDir, 'review', {
+    cwd: proj,
+    homeDir: proj,
+    force: true,
+    asyncRunner: async () => ({ status: 0, stdout: 'Status: DONE\n- looks good\n', stderr: '' }),
+  });
+  assert.equal(okRes.ok, true);
+  assert.equal(fs.existsSync(path.join(taskDir, 'sub', 'report.md')), true);
+  assert.deepEqual(checkRun(taskDir, { homeDir: proj }).errors, []);
+
+  // Part B: if report write still fails after commitStep, follow-up CAS commit marks step failed and rethrows.
+  rerunFromStep(taskDir, 'review', { homeDir: proj, reason: 'test write failure' });
+  const origRename = fs.renameSync;
+  _runStateTestSeam.setBeforeAfterCommitHook(() => {
+    (fs as unknown as { renameSync: typeof fs.renameSync }).renameSync = ((src: fs.PathLike, dst: fs.PathLike) => {
+      if (String(dst).endsWith(path.join('sub', 'report.md'))) {
+        throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+      }
+      return origRename(src, dst);
+    }) as typeof fs.renameSync;
+  });
+  try {
+    await assert.rejects(
+      runStepAsync(taskDir, 'review', {
+        cwd: proj,
+        homeDir: proj,
+        force: true,
+        asyncRunner: async () => ({ status: 0, stdout: 'Status: DONE\n- second pass\n', stderr: '' }),
+      }),
+      /ENOSPC/,
+    );
+  } finally {
+    (fs as unknown as { renameSync: typeof fs.renameSync }).renameSync = origRename;
+    _runStateTestSeam.setBeforeAfterCommitHook(null);
+  }
+  const afterFail = _runStateTestSeam.readRunState(taskDir);
+  assert.equal(afterFail.steps.review?.status, 'failed');
+  assert.match(afterFail.steps.review?.error ?? '', /ENOSPC/);
+});
+
+test('run-state CAS: ver overflow throws before publishing and keeps run valid for checkRun', () => {
+  const { proj, taskDir } = writeTask([
+    { id: 'a', type: 'script', run: 'true' },
+    { id: 'g', type: 'gate', needs: ['a'] },
+  ]);
+  _runStateTestSeam.updateRunState(taskDir, (st) => {
+    st.steps.a = { status: 'done', attempts: 1 };
+    st.steps.g = { status: 'pending', attempts: 0, ver: Number.MAX_SAFE_INTEGER };
+  });
+  // MAX_SAFE_INTEGER is a valid safe integer >= 0 in checkRun.
+  assert.deepEqual(checkRun(taskDir, { homeDir: proj }).errors, []);
+  const revBefore = _runStateTestSeam.readRunState(taskDir).rev;
+
+  // Bumping ver past MAX_SAFE_INTEGER during approveGate or rerunFromStep must throw before publishing.
+  assert.throws(() => approveGate(taskDir, 'g', { homeDir: proj }), /MAX_SAFE_INTEGER/);
+  assert.throws(() => rerunFromStep(taskDir, 'g', { homeDir: proj }), /MAX_SAFE_INTEGER/);
+
+  const after = _runStateTestSeam.readRunState(taskDir);
+  assert.equal(after.rev, revBefore);
+  assert.equal(after.steps.g?.ver, Number.MAX_SAFE_INTEGER);
+  assert.deepEqual(checkRun(taskDir, { homeDir: proj }).errors, []);
+});
+
+test('run-state CAS: gate approved between done commit and failing log write does not produce an invalid run', async () => {
+  const { proj, taskDir } = writeTask(
+    [
+      { id: 'a', type: 'script', run: 'true' },
+      { id: 'g', type: 'gate', needs: ['a'] },
+    ],
+    { 'tech-lead': { cli: 'claude', model: 'opus', enabled: true } },
+  );
+  initRun(taskDir, 't', { cwd: proj, homeDir: proj, force: true });
+  const logPath = path.join(taskDir, 'a.log');
+  const origRename = fs.renameSync;
+  const stderrChunks: string[] = [];
+  const origStderrWrite = process.stderr.write.bind(process.stderr);
+
+  _runStateTestSeam.setBypassRunLock(true);
+  _runStateTestSeam.setBeforeAfterCommitHook((_dir, stepId) => {
+    if (stepId !== 'a') return;
+    const gateRes = approveGate(taskDir, 'g', { homeDir: proj });
+    assert.equal(gateRes.ok, true);
+    fs.renameSync = ((src: fs.PathLike, dst: fs.PathLike) => {
+      if (String(dst) === logPath) {
+        throw Object.assign(new Error('EIO: simulated log rename failure'), { code: 'EIO' });
+      }
+      return origRename(src, dst);
+    }) as typeof fs.renameSync;
+  });
+  (process.stderr as unknown as { write: (chunk: string | Uint8Array) => boolean }).write = (
+    chunk: string | Uint8Array,
+  ) => {
+    stderrChunks.push(String(chunk));
+    return true;
+  };
+
+  try {
+    await assert.rejects(
+      runStepAsync(taskDir, 'a', {
+        cwd: proj,
+        homeDir: proj,
+        asyncRunner: async () => ({ status: 0, stdout: 'ok\n', stderr: '' }),
+      }),
+      /EIO/,
+    );
+  } finally {
+    fs.renameSync = origRename;
+    process.stderr.write = origStderrWrite;
+    _runStateTestSeam.setBeforeAfterCommitHook(null);
+    _runStateTestSeam.setBypassRunLock(false);
+  }
+
+  const st = getRunStatus(taskDir, { homeDir: proj });
+  assert.deepEqual(st.errors, []);
+  assert.equal(st.steps.a?.status, 'done');
+  assert.equal(st.steps.g?.status, 'done');
+  assert.ok(stderrChunks.some((c) => /dependent step has already progressed/i.test(c)));
+});
+
+test('run-state CAS: symlinked brief and board pointing at run.revs/<next>.json are not written through and CAS commits continue', () => {
+  const { proj, taskDir } = writeTask(
+    [
+      { id: 'a', type: 'script', run: 'true' },
+      { id: 'g', type: 'gate', needs: ['a'] },
+    ],
+    { 'tech-lead': { cli: 'claude', model: 'opus', enabled: true } },
+  );
+  initRun(taskDir, 't', { cwd: proj, homeDir: proj, force: true });
+  const revBefore = _runStateTestSeam.readRunState(taskDir).rev as number;
+  assert.equal(typeof revBefore, 'number');
+  // prepareStep itself commits revBefore + 1 (baselines), so the next marker after prepareStep is revBefore + 2.
+  const nextMarker = path.join(taskDir, 'run.revs', `${revBefore + 2}.json`);
+  const briefPath = path.join(taskDir, 'a-brief.md');
+  fs.symlinkSync(nextMarker, briefPath);
+
+  // prepareStep refuses to write through symlinked brief and throws before touching nextMarker.
+  assert.throws(() => prepareStep(taskDir, 'a', { homeDir: proj }), /Refusing to write|symlink/i);
+  assert.equal(fs.existsSync(nextMarker), false, 'next revision marker must not be written through symlinked brief');
+
+  // Subsequent CAS commits continue cleanly.
+  _runStateTestSeam.updateRunState(taskDir, (st) => {
+    st.steps.a = { status: 'done', attempts: 1 };
+  });
+
+  // Also verify symlinked board.md pointing at the next marker is never written through by approveGate or rerunFromStep.
+  const revAfterDone = _runStateTestSeam.readRunState(taskDir).rev as number;
+  const boardNextMarker = path.join(taskDir, 'run.revs', `${revAfterDone + 2}.json`);
+  const boardPath = path.join(taskDir, 'board.md');
+  fs.rmSync(boardPath, { force: true });
+  fs.symlinkSync(boardNextMarker, boardPath);
+
+  const gateRes = approveGate(taskDir, 'g', { homeDir: proj });
+  assert.equal(gateRes.ok, true);
+  assert.equal(fs.existsSync(boardNextMarker), false, 'next marker must not be written through symlinked board.md');
+
+  // Next CAS commit (rerunFromStep) succeeds cleanly on that marker revision.
+  const rerun = rerunFromStep(taskDir, 'g', { homeDir: proj, reason: 'verify board symlink safety' });
+  assert.deepEqual(rerun.resetSteps, ['g']);
+  assert.equal(_runStateTestSeam.readRunState(taskDir).rev, revAfterDone + 2);
+});
+
+test('run-state CAS: manual edit of run.json at equal rev is honored for conditional routing', () => {
+  const { proj, taskDir } = writeTask([
+    { id: 'a', type: 'script', run: 'true' },
+    { id: 'b', type: 'script', run: 'true', needs: ['a'], when: { step: 'a', route: 'x' } },
+    { id: 'g', type: 'gate', needs: ['a'] },
+  ]);
+  initRun(taskDir, 't', { cwd: proj, homeDir: proj, force: true });
+  _runStateTestSeam.updateRunState(taskDir, (st) => {
+    st.steps.a = { status: 'done', attempts: 1 };
+  });
+  const revAtDone = _runStateTestSeam.readRunState(taskDir).rev as number;
+
+  // Manually edit run.json without bumping rev (equal to run.revs/<revAtDone>.json).
+  const runPath = path.join(taskDir, 'run.json');
+  const raw = JSON.parse(fs.readFileSync(runPath, 'utf8'));
+  assert.equal(raw.rev, revAtDone);
+  raw.steps.a.route = 'x';
+  fs.writeFileSync(runPath, `${JSON.stringify(raw, null, 2)}\n`);
+
+  const status = getRunStatus(taskDir, { homeDir: proj });
+  assert.ok(status.readySteps.includes('b'), `expected "b" to be ready, got ${JSON.stringify(status.readySteps)}`);
+  assert.deepEqual(status.errors, []);
+});
+
+test('run-state CAS: dangling report symlink does not leave step done with a missing artifact', async () => {
+  const { proj, taskDir } = writeTask(
+    [
+      { id: 'a', type: 'agent', role: 'panel', panel: ['backend'], artifacts: ['out.md'] },
+      { id: 'g', type: 'gate', needs: ['a'] },
+    ],
+    { backend: { cli: 'claude', model: 'opus', enabled: true, paths: [] } },
+  );
+  initRun(taskDir, 't', { cwd: proj, homeDir: proj, force: true });
+  // Pre-existing dangling symlink at the required report/artifact path.
+  fs.symlinkSync(path.join(taskDir, 'absent.md'), path.join(taskDir, 'out.md'));
+
+  await assert.rejects(
+    runStepAsync(taskDir, 'a', {
+      cwd: proj,
+      homeDir: proj,
+      force: true,
+      asyncRunner: async () => ({ status: 0, stdout: 'Status: DONE\n- ok\n', stderr: '' }),
+    }),
+    /symlink|Refusing to write/i,
+  );
+
+  const st = getRunStatus(taskDir, { homeDir: proj });
+  assert.notEqual(st.steps.a?.status, 'done');
+  assert.deepEqual(st.errors, []);
+
+  // Also verify: if a dangling symlink is placed AFTER staging and BEFORE publish(), compensating CAS marks step failed.
+  fs.rmSync(path.join(taskDir, 'out.md'), { force: true });
+  _runStateTestSeam.setBeforeAfterCommitHook((_dir, stepId) => {
+    if (stepId === 'a') {
+      fs.symlinkSync(path.join(taskDir, 'absent-late.md'), path.join(taskDir, 'out.md'));
+    }
+  });
+  try {
+    await assert.rejects(
+      runStepAsync(taskDir, 'a', {
+        cwd: proj,
+        homeDir: proj,
+        force: true,
+        asyncRunner: async () => ({ status: 0, stdout: 'Status: DONE\n- ok\n', stderr: '' }),
+      }),
+      /Refusing to publish required report/i,
+    );
+  } finally {
+    _runStateTestSeam.setBeforeAfterCommitHook(null);
+  }
+
+  const stLate = getRunStatus(taskDir, { homeDir: proj });
+  assert.equal(stLate.steps.a?.status, 'failed');
+  assert.deepEqual(stLate.errors, []);
+});
+
+test('run-state CAS: transient run.json read error retries and preserves equal-rev manual edit; persistent error fails closed', () => {
+  const { proj, taskDir } = writeTask([
+    { id: 'a', type: 'script', run: 'true' },
+    { id: 'b', type: 'script', run: 'true', needs: ['a'], when: { step: 'a', route: 'left' } },
+  ]);
+  initRun(taskDir, 't', { cwd: proj, homeDir: proj, force: true });
+  _runStateTestSeam.updateRunState(taskDir, (st) => {
+    st.steps.a = { status: 'done', attempts: 1 };
+  });
+  const revAtDone = _runStateTestSeam.readRunState(taskDir).rev as number;
+  const runPath = path.join(taskDir, 'run.json');
+  const edited = JSON.parse(fs.readFileSync(runPath, 'utf8'));
+  edited.steps.a.route = 'left';
+  fs.writeFileSync(runPath, `${JSON.stringify(edited, null, 2)}\n`);
+
+  // Inject a transient EIO on the first read of run.json: retry must succeed and preserve the manual edit.
+  const origReadFile = fs.readFileSync;
+  let runReads = 0;
+  fs.readFileSync = ((p: fs.PathOrFileDescriptor, opts?: unknown) => {
+    if (typeof p === 'string' && p === runPath) {
+      runReads += 1;
+      if (runReads === 1) throw Object.assign(new Error('transient EIO'), { code: 'EIO' });
+    }
+    return origReadFile(p, opts as Parameters<typeof fs.readFileSync>[1]);
+  }) as typeof fs.readFileSync;
+  let rolled: { rev?: number; steps: Record<string, { route?: string; status: string }> };
+  try {
+    rolled = readRunStateRolled(taskDir);
+  } finally {
+    fs.readFileSync = origReadFile;
+  }
+  assert.equal(runReads, 2);
+  assert.equal(rolled.rev, revAtDone);
+  assert.equal(
+    rolled.steps.a?.route,
+    'left',
+    'transient read failure must not fall back to marker and drop manual edit',
+  );
+
+  // Next CAS commit must be based on the rolled state that includes the manual edit.
+  _runStateTestSeam.updateRunState(taskDir, (st) => {
+    st.steps.b = { status: 'done', attempts: 1 };
+  });
+  const afterCas = _runStateTestSeam.readRunState(taskDir);
+  assert.equal(afterCas.steps.a?.route, 'left');
+  assert.equal(afterCas.steps.b?.status, 'done');
+
+  // Persistent EIO on plain run.json must fail closed (throw) rather than silently falling back to the marker.
+  fs.readFileSync = ((p: fs.PathOrFileDescriptor, opts?: unknown) => {
+    if (typeof p === 'string' && p === runPath) {
+      throw Object.assign(new Error('persistent EIO'), { code: 'EIO' });
+    }
+    return origReadFile(p, opts as Parameters<typeof fs.readFileSync>[1]);
+  }) as typeof fs.readFileSync;
+  try {
+    assert.throws(() => readRunStateRolled(taskDir), /persistent EIO/);
+  } finally {
+    fs.readFileSync = origReadFile;
+  }
+});
+
+test('run-state CAS: isStillCurrent() read failure propagates and compensates instead of silently skipping report', async () => {
+  const { proj, taskDir } = writeTask(
+    [
+      { id: 'review', type: 'agent', role: 'panel', panel: ['backend'], artifacts: ['report.md'] },
+      { id: 'g', type: 'gate', needs: ['review'] },
+    ],
+    { backend: { cli: 'claude', model: 'opus', enabled: true, paths: [] } },
+  );
+  initRun(taskDir, 't', { cwd: proj, homeDir: proj, force: true });
+
+  const origReaddir = fs.readdirSync;
+  _runStateTestSeam.setBeforeAfterCommitHook((_dir, stepId) => {
+    if (stepId !== 'review') return;
+    // Inject a single read failure during isStillCurrent() right after commitStep publishes `done`.
+    (fs as unknown as { readdirSync: typeof fs.readdirSync }).readdirSync = (() => {
+      fs.readdirSync = origReaddir;
+      throw Object.assign(new Error('isStillCurrent EIO'), { code: 'EIO' });
+    }) as typeof fs.readdirSync;
+  });
+  try {
+    await assert.rejects(
+      runStepAsync(taskDir, 'review', {
+        cwd: proj,
+        homeDir: proj,
+        force: true,
+        asyncRunner: async () => ({ status: 0, stdout: 'Status: DONE\n- ok\n', stderr: '' }),
+      }),
+      /isStillCurrent EIO/,
+    );
+  } finally {
+    fs.readdirSync = origReaddir;
+    _runStateTestSeam.setBeforeAfterCommitHook(null);
+  }
+
+  // Compensating CAS must have marked review failed (not left done with a missing required report).
+  const st = getRunStatus(taskDir, { homeDir: proj });
+  assert.equal(st.steps.review?.status, 'failed');
+  assert.match(st.steps.review?.error ?? '', /isStillCurrent EIO/);
+  assert.equal(fs.existsSync(path.join(taskDir, 'report.md')), false);
+});
+
+test('run-state CAS: interleaved board appends both survive and symlinked board is refused', () => {
+  const { proj, taskDir } = writeTask([{ id: 'a', type: 'script', run: 'true' }]);
+  initRun(taskDir, 't', { cwd: proj, homeDir: proj, force: true });
+  const boardPath = path.join(taskDir, 'board.md');
+
+  // Interleaved append on existing board.md: outer fence triggers inner append before outer writes.
+  let innerCount = 0;
+  const outerCount = routeMessagesToBoard(taskDir, 'a', 'backend', '- to: all | HANDOFF | outer-msg', () => {
+    innerCount = routeMessagesToBoard(taskDir, 'b', 'frontend', '- to: all | HANDOFF | inner-msg', () => true);
+    return true;
+  });
+  assert.equal(innerCount, 1);
+  assert.equal(outerCount, 1);
+  const boardText = fs.readFileSync(boardPath, 'utf8');
+  assert.match(boardText, /HANDOFF inner-msg/);
+  assert.match(boardText, /HANDOFF outer-msg/);
+
+  // Interleaved append when board.md does not exist yet: header written once, both entries survive.
+  fs.rmSync(boardPath);
+  const outerCreate = routeMessagesToBoard(taskDir, 'a', 'backend', '- to: all | HANDOFF | first-create', () => {
+    routeMessagesToBoard(taskDir, 'b', 'frontend', '- to: all | HANDOFF | second-create', () => true);
+    return true;
+  });
+  assert.equal(outerCreate, 1);
+  const createdBoard = fs.readFileSync(boardPath, 'utf8');
+  assert.equal(createdBoard.match(/^# Task Board$/gm)?.length, 1);
+  assert.match(createdBoard, /HANDOFF first-create/);
+  assert.match(createdBoard, /HANDOFF second-create/);
+
+  // Symlinked board.md pointing outside taskDir is refused without modifying the target.
+  const outside = path.join(proj, 'outside-secret.txt');
+  fs.writeFileSync(outside, 'SECRET-CONTENT\n');
+  fs.rmSync(boardPath);
+  fs.symlinkSync(outside, boardPath);
+  const refusedCount = routeMessagesToBoard(taskDir, 'a', 'backend', '- to: all | HANDOFF | should-not-write');
+  assert.equal(refusedCount, 0);
+  assert.equal(fs.readFileSync(outside, 'utf8'), 'SECRET-CONTENT\n');
+});
+
+test('run-state CAS: symlinked brief pointing at secret file is refused on prepare and never used as worker prompt', async () => {
+  const { proj, taskDir } = writeTask([{ id: 'a', type: 'agent', role: 'backend', artifacts: ['out.md'] }], {
+    backend: { cli: 'claude', model: 'opus', enabled: true, paths: [] },
+  });
+  initRun(taskDir, 't', { cwd: proj, homeDir: proj, force: true });
+
+  const secretPath = path.join(proj, 'top-secret.txt');
+  fs.writeFileSync(secretPath, 'TOP_SECRET_TOKEN_12345\n');
+  const briefPath = path.join(taskDir, 'a-brief.md');
+  fs.symlinkSync(secretPath, briefPath);
+
+  // prepareStep must throw and leave secret untouched.
+  assert.throws(() => prepareStep(taskDir, 'a', { homeDir: proj }), /Refusing to write|symlink/i);
+  assert.equal(fs.readFileSync(secretPath, 'utf8'), 'TOP_SECRET_TOKEN_12345\n');
+
+  // runStepAsync (default prepare: true) must reject and never invoke the worker.
+  let invoked = false;
+  await assert.rejects(
+    runStepAsync(taskDir, 'a', {
+      cwd: proj,
+      homeDir: proj,
+      force: true,
+      asyncRunner: async () => {
+        invoked = true;
+        return { status: 0, stdout: 'Status: DONE\n', stderr: '' };
+      },
+    }),
+    /Refusing to write|symlink/i,
+  );
+  assert.equal(invoked, false);
+
+  // runStepAsync with prepare: false must also refuse to read the symlinked brief as the worker prompt.
+  await assert.rejects(
+    runStepAsync(taskDir, 'a', {
+      cwd: proj,
+      homeDir: proj,
+      force: true,
+      prepare: false,
+      asyncRunner: async () => {
+        invoked = true;
+        return { status: 0, stdout: 'Status: DONE\n', stderr: '' };
+      },
+    }),
+    /Refusing to read|symlink/i,
+  );
+  assert.equal(invoked, false);
+  assert.equal(fs.readFileSync(secretPath, 'utf8'), 'TOP_SECRET_TOKEN_12345\n');
+});
+
+test('--force init recovers a malformed run.json', () => {
+  const home = makeTempDir('sdlc-re-mal-home-');
+  const proj = makeTempDir('sdlc-re-mal-proj-');
+  const taskDir = path.join(proj, '.claude', 'tasks', 'mal');
+  initRun(taskDir, 'hotfix', { homeDir: home, cwd: proj });
+  fs.writeFileSync(path.join(taskDir, 'run.json'), '{not json');
+  assert.doesNotThrow(() => initRun(taskDir, 'hotfix', { homeDir: home, cwd: proj, force: true }));
+  assert.equal(readRunStateRolled(taskDir)?.workflow, 'hotfix');
+});
+
+test('a panel report replacement keeps the restrictive mode of the existing file', async () => {
+  if (process.platform === 'win32') return;
+  const { proj, taskDir } = writeTask(
+    [{ id: 'review', type: 'agent', role: 'panel', panel: ['QA'], artifacts: ['review.md'] }],
+    { QA: { cli: 'claude', model: 'opus', enabled: true } },
+  );
+  const artifact = path.join(taskDir, 'review.md');
+  fs.writeFileSync(artifact, 'old\n', { mode: 0o600 });
+  fs.chmodSync(artifact, 0o600);
+  const res = await runStepAsync(taskDir, 'review', {
+    cwd: proj,
+    homeDir: proj,
+    asyncRunner: async () => okRun('Status: PASS'),
+  });
+  assert.equal(res.status, 'done');
+  assert.equal(fs.statSync(artifact).mode & 0o777, 0o600);
 });

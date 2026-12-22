@@ -190,3 +190,43 @@ test('scanWorkspaceIssues strips terminal control sequences from local task head
   assert.equal(item.title, 'Clean red title');
   assert.ok(!formatIssuesReport(report, false).includes('\x1b'));
 });
+
+test('scanWorkspaceIssues skips symlinked and FIFO run.json without following or blocking', () => {
+  const root = makeTempDir('sdlc-issues-plain-');
+  execFileSync('git', ['init'], { cwd: root, stdio: 'pipe' });
+
+  const outside = makeTempDir('sdlc-issues-outside-');
+  const outsideRun = path.join(outside, 'secret-run.json');
+  fs.writeFileSync(
+    outsideRun,
+    JSON.stringify({ rev: 1, workflow: 'hotfix', steps: { s1: { status: 'done', attempts: 1 } } }),
+  );
+
+  // Symlinked run.json must not be followed (even if run.revs/1.json exists).
+  const symlinkTask = path.join(root, '.claude', 'tasks', 'symlink-task');
+  fs.mkdirSync(path.join(symlinkTask, 'run.revs'), { recursive: true });
+  fs.symlinkSync(outsideRun, path.join(symlinkTask, 'run.json'));
+  fs.writeFileSync(path.join(symlinkTask, 'plan.md'), '# Symlink task\n');
+
+  // FIFO run.json must not be opened (would block forever with no writer).
+  if (process.platform !== 'win32') {
+    const fifoTask = path.join(root, '.claude', 'tasks', 'fifo-task');
+    fs.mkdirSync(fifoTask, { recursive: true });
+    execFileSync('mkfifo', [path.join(fifoTask, 'run.json')], { stdio: 'pipe' });
+    fs.writeFileSync(path.join(fifoTask, 'plan.md'), '# FIFO task\n');
+  }
+
+  const report = scanWorkspaceIssues(root, { state: 'all' });
+  const symItem = report.issues.find((i) => i.title === 'Symlink task');
+  assert.ok(symItem);
+  // Since symlinked run.json was skipped, workflow stays default 'feature' and state stays 'open'.
+  assert.equal(symItem.suggestedWorkflow, 'feature');
+  assert.equal(symItem.state, 'open');
+
+  if (process.platform !== 'win32') {
+    const fifoItem = report.issues.find((i) => i.title === 'FIFO task');
+    assert.ok(fifoItem);
+    assert.equal(fifoItem.suggestedWorkflow, 'feature');
+    assert.equal(fifoItem.state, 'open');
+  }
+});

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- `run-engine`: `run.json` integrity no longer depends on the lock lease or pid liveness. Every commit is a compare-and-swap on a revision (`rev`) published as an exclusive `run.revs/<rev>.json` marker (hard link, `wx` fallback); a loser gets a conflict and retries, so a second lock holder cannot lose or supersede an update. Readers roll forward from the highest complete marker and fail closed on unreadable state. Each run has a `runId` epoch and each step a `ver` counter, so stale claims, approvals and `--run-all` selections are rejected after a reset, rerun or `--force` init. File side effects (reports, logs, board) run after the winning commit through symlink-refusing, mode-preserving staged writes. `--force` init moves an unusable `run.json` aside instead of failing (#147, #148, #149, #150, #151).
+- Documented limits: a direct reader of `run.json` may briefly lag marker-aware readers; side effects outside `run.json` are best-effort fenced; a crash between publishing `done` and publishing artifacts is recovered with `--rerun-from`; a crashed `wx`-fallback writer on a filesystem without hard links fails closed with an explicit message; do not hand-edit `run.json` while an engine runs.
+
 ## [0.17.5] - 2026-12-22
 
 ### Fixed

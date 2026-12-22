@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { readRunStateRolled } from './fs-utils.js';
 import { DEFAULT_PACKAGE_ROOT, sha256 } from './manifest.js';
 
 export interface CheckRunResult {
@@ -170,13 +171,13 @@ export function findMissingRolePaths(roster: Map<string, RosterRole>, cwd: strin
   const missing: string[] = [];
   for (const [role, cfg] of roster.entries()) {
     if (NON_WRITE_ROLES.has(role) || cfg.enabled === false || !Array.isArray(cfg.paths)) continue;
-    const repo = isSafeRelativeArtifact(cfg.repo) ? cfg.repo : undefined;
+    const repo = isSafeRelativePath(cfg.repo) ? cfg.repo : undefined;
     const base = path.join(cwd, repo ?? '');
     // A bad or absent role repo is reported on its own.
     if (cfg.repo !== undefined && (!repo || !fs.existsSync(base))) continue;
     for (const entry of cfg.paths) {
       if (DEFAULT_ROLE_PATHS[role]?.includes(entry)) continue;
-      if (isSafeRelativeArtifact(entry) && fs.existsSync(path.join(base, entry))) continue;
+      if (isSafeRelativePath(entry) && fs.existsSync(path.join(base, entry))) continue;
       missing.push(`${role} path "${String(entry)}" does not exist${repo ? ` in ${repo}` : ''}`);
     }
   }
@@ -200,15 +201,33 @@ export function computeRoleFingerprints(roster: Map<string, RosterRole>): Record
   return out;
 }
 
-export function isSafeRelativeArtifact(artifact: unknown): artifact is string {
+const RESERVED_ARTIFACT_NAMES = new Set(['run.json', 'run.revs', 'run.lock']);
+
+function isReservedArtifactPath(artifact: string): boolean {
+  const segments = artifact
+    .trim()
+    .split(/[\\/]+/)
+    .filter((seg) => seg.length > 0 && seg !== '.');
+  const first = segments[0]?.toLowerCase();
+  if (!first) return true;
+  return RESERVED_ARTIFACT_NAMES.has(first) || first.startsWith('run.lock.');
+}
+
+/** Check that a path is a safe relative path (no absolute, drive-letter, or `..` traversal). */
+export function isSafeRelativePath(value: unknown): value is string {
   return (
-    typeof artifact === 'string' &&
-    artifact.trim().length > 0 &&
-    !artifact.startsWith('/') &&
-    !artifact.startsWith('\\') &&
-    !/^[A-Za-z]:/.test(artifact) &&
-    !artifact.split(/[\\/]/).includes('..')
+    typeof value === 'string' &&
+    value.trim().length > 0 &&
+    !value.startsWith('/') &&
+    !value.startsWith('\\') &&
+    !/^[A-Za-z]:/.test(value) &&
+    !value.split(/[\\/]/).includes('..')
   );
+}
+
+/** Check that a workflow task artifact path is a safe relative path and not a reserved run-state file. */
+export function isSafeRelativeArtifact(artifact: unknown): artifact is string {
+  return isSafeRelativePath(artifact) && !isReservedArtifactPath(artifact);
 }
 
 export function validateWorkflow(
@@ -348,6 +367,32 @@ export function checkRun(
   taskDir: string,
   opts: { packageRoot?: string; rosterPath?: string; homeDir?: string } = {},
 ): CheckRunResult {
+  const errors: string[] = [];
+  const warnings: string[] = [];
+  const strikes: string[] = [];
+  const dissents: string[] = [];
+
+  let rawRun: unknown;
+  try {
+    rawRun = readRunStateRolled(taskDir);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+      errors.push('run.json: file not found');
+    } else {
+      errors.push(`run.json: invalid JSON (${err instanceof Error ? err.message : String(err)})`);
+    }
+    return { errors, warnings, strikes, dissents };
+  }
+
+  return checkRunState(taskDir, rawRun, opts);
+}
+
+/** Validate an in-memory run state object against `taskDir`'s workflow, roster, artifacts, and board without writing it. */
+export function checkRunState(
+  taskDir: string,
+  rawRun: unknown,
+  opts: { packageRoot?: string; rosterPath?: string; homeDir?: string } = {},
+): CheckRunResult {
   const packageRoot = opts.packageRoot ?? DEFAULT_PACKAGE_ROOT;
   const homeDir = opts.homeDir ?? os.homedir();
   const errors: string[] = [];
@@ -356,20 +401,6 @@ export function checkRun(
   const closedRunSoftErrors: string[] = [];
   const strikes: string[] = [];
   const dissents: string[] = [];
-
-  const runPath = path.join(taskDir, 'run.json');
-  if (!fs.existsSync(runPath)) {
-    errors.push('run.json: file not found');
-    return { errors, warnings, strikes, dissents };
-  }
-
-  let rawRun: unknown;
-  try {
-    rawRun = JSON.parse(fs.readFileSync(runPath, 'utf8'));
-  } catch (err) {
-    errors.push(`run.json: invalid JSON (${err instanceof Error ? err.message : String(err)})`);
-    return { errors, warnings, strikes, dissents };
-  }
 
   if (!isRecord(rawRun)) {
     errors.push('run.json: root must be a JSON object');
@@ -396,7 +427,7 @@ export function checkRun(
   }
   if (roster) {
     for (const [role, cfg] of roster.entries()) {
-      if (cfg.repo !== undefined && !isSafeRelativeArtifact(cfg.repo)) {
+      if (cfg.repo !== undefined && !isSafeRelativePath(cfg.repo)) {
         errors.push(`team.json: role "${role}" has invalid repo "${String(cfg.repo)}"`);
       }
     }
@@ -445,6 +476,12 @@ export function checkRun(
       }
       if (typeof stepVal.attempts !== 'number' || !Number.isInteger(stepVal.attempts) || stepVal.attempts < 0) {
         errors.push(`run.json: step "${stepId}" attempts must be an integer >= 0`);
+      }
+      if (
+        stepVal.ver !== undefined &&
+        (typeof stepVal.ver !== 'number' || !Number.isSafeInteger(stepVal.ver) || stepVal.ver < 0)
+      ) {
+        errors.push(`run.json: step "${stepId}" ver must be a non-negative integer`);
       }
 
       if (

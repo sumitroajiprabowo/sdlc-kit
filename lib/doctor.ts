@@ -5,7 +5,7 @@ import {
   findMissingRolePaths,
   findSdlcFile,
   findSeparationViolations,
-  isSafeRelativeArtifact,
+  isSafeRelativePath,
   READ_ONLY_ROLES,
   type RosterRole,
 } from './check-run.js';
@@ -329,7 +329,7 @@ export function runDoctor(
       );
       if (repoRoles.length > 0) {
         const badRepos = repoRoles
-          .filter(([, cfg]) => !isSafeRelativeArtifact(cfg.repo) || !fs.existsSync(path.join(cwd, cfg.repo, '.git')))
+          .filter(([, cfg]) => !isSafeRelativePath(cfg.repo) || !fs.existsSync(path.join(cwd, cfg.repo, '.git')))
           .map(([role, cfg]) => `${role} (${String(cfg.repo)})`);
         if (badRepos.length > 0) {
           add('WARN', 'team-repos', `Missing or non-git role repo(s): ${badRepos.join(', ')}`);
